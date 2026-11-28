@@ -31,11 +31,15 @@
     "sources": [
       {
         "key": "board",
-        "url": "https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard?limit=50"
+        "url": "https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard?limit=6"
       },
       {
         "key": "chn",
-        "url": "https://site.api.espn.com/apis/site/v2/sports/soccer/chn.1/scoreboard?limit=20"
+        "url": "https://site.api.espn.com/apis/site/v2/sports/soccer/chn.1/scoreboard?limit=4"
+      },
+      {
+        "key": "ucl",
+        "url": "https://site.api.espn.com/apis/site/v2/sports/soccer/uefa.champions/scoreboard?limit=4"
       }
     ],
     "minRefreshSeconds": 60
@@ -62,3 +66,7 @@
     }
   }
 }
+
+
+
+
