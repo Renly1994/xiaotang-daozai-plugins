@@ -1,4 +1,5 @@
 {
+  "status": "ok",
   "camera": [],
   "microphone": [{"name": "Chrome"}],
   "updated_at": 1764150000

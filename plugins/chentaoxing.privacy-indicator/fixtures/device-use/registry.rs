@@ -1,7 +1,10 @@
 //! Windows 注册表只读访问（advapi32 直调，不引入第三方依赖）。
 //!
 //! 只做三件事：打开键、枚举子键、读一个整数型值。
-//! 不含任何业务判断，业务判断在 `device_use.rs`。
+//! 不含任何业务判断，业务判断在 `device_use.rs`。读取失败必须返回 `Err`，
+//! 调用方不能把访问失败伪装成"没有程序正在使用"。
+
+use crate::device_use::ReadError;
 
 /// 一条原始记录：子键名 + 两个时间戳。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,7 +19,7 @@ pub struct RawEntry {
 
 #[cfg(windows)]
 mod imp {
-    use super::RawEntry;
+    use super::{RawEntry, ReadError};
     use std::ffi::c_void;
 
     type Hkey = *mut c_void;
@@ -26,7 +29,9 @@ mod imp {
     const REG_DWORD: u32 = 4;
     const REG_QWORD: u32 = 11;
     const ERROR_SUCCESS: i32 = 0;
-    const ERROR_MORE_DATA: i32 = 234;
+    const ERROR_NO_MORE_ITEMS: i32 = 259;
+    const REGISTRY_READ_ERROR: ReadError = "registry_read_failed";
+    const REGISTRY_ACCESS_DENIED: ReadError = "registry_access_denied";
 
     #[link(name = "advapi32")]
     extern "system" {
@@ -63,7 +68,7 @@ mod imp {
     }
 
     /// 打开 `HKCU` 下的多级路径，返回已打开的键（调用方负责关闭）。
-    fn open_path(path: &str) -> Option<Hkey> {
+    fn open_path(path: &str) -> Result<Hkey, ReadError> {
         let mut key = HKEY_CURRENT_USER;
         let mut owned = false;
         for part in path.split('\\').filter(|part| !part.is_empty()) {
@@ -76,7 +81,7 @@ mod imp {
                 if owned {
                     unsafe { RegCloseKey(key) };
                 }
-                return None;
+                return Err(if status == 5 { REGISTRY_ACCESS_DENIED } else { REGISTRY_READ_ERROR });
             }
             if owned {
                 unsafe { RegCloseKey(key) };
@@ -85,14 +90,14 @@ mod imp {
             owned = true;
         }
         if owned {
-            Some(key)
+            Ok(key)
         } else {
-            None
+            Err(REGISTRY_READ_ERROR)
         }
     }
 
-    /// 枚举第 `index` 个子键名。
-    fn enum_subkey(key: Hkey, index: u32) -> Option<String> {
+    /// 枚举第 `index` 个子键名。`Ok(None)` 表示已到列表末尾。
+    fn enum_subkey(key: Hkey, index: u32) -> Result<Option<String>, ReadError> {
         let mut buffer = [0u16; 1024];
         let mut length = buffer.len() as u32;
         let status = unsafe {
@@ -107,11 +112,14 @@ mod imp {
                 std::ptr::null_mut(),
             )
         };
-        if status != ERROR_SUCCESS && status != ERROR_MORE_DATA {
-            return None;
+        if status == ERROR_NO_MORE_ITEMS {
+            return Ok(None);
+        }
+        if status != ERROR_SUCCESS {
+            return Err(if status == 5 { REGISTRY_ACCESS_DENIED } else { REGISTRY_READ_ERROR });
         }
         let end = (length as usize).min(buffer.len());
-        Some(String::from_utf16_lossy(&buffer[..end]))
+        Ok(Some(String::from_utf16_lossy(&buffer[..end])))
     }
 
     /// 读一个整数型值；类型不符或不存在时返回 `None`。
@@ -141,19 +149,27 @@ mod imp {
     }
 
     /// 列出指定路径下的全部子键及其两个时间戳。
-    pub fn read_subkeys(path: &str) -> Vec<RawEntry> {
+    pub fn read_subkeys(path: &str) -> Result<Vec<RawEntry>, ReadError> {
         let mut out = Vec::new();
-        let root = match open_path(path) {
-            Some(key) => key,
-            None => return out,
-        };
+        let root = open_path(path)?;
         let mut index: u32 = 0;
-        while let Some(name) = enum_subkey(root, index) {
+        loop {
+            let name = match enum_subkey(root, index) {
+                Ok(Some(name)) => name,
+                Ok(None) => break,
+                Err(error) => {
+                    unsafe { RegCloseKey(root) };
+                    return Err(error);
+                }
+            };
             index += 1;
             let child_path = format!("{}\\{}", path, name);
             let child = match open_path(&child_path) {
-                Some(key) => key,
-                None => continue,
+                Ok(key) => key,
+                Err(error) => {
+                    unsafe { RegCloseKey(root) };
+                    return Err(error);
+                }
             };
             let start = query_u64(child, "LastUsedTimeStart");
             let stop = query_u64(child, "LastUsedTimeStop");
@@ -161,17 +177,17 @@ mod imp {
             out.push(RawEntry { key: name, start, stop });
         }
         unsafe { RegCloseKey(root) };
-        out
+        Ok(out)
     }
 }
 
 #[cfg(not(windows))]
 mod imp {
-    use super::RawEntry;
+    use super::{RawEntry, ReadError};
 
-    /// 非 Windows 平台没有这份账本，返回空列表。
-    pub fn read_subkeys(_path: &str) -> Vec<RawEntry> {
-        Vec::new()
+    /// 非 Windows 平台没有这份占用账本。返回失败，不能当成设备空闲。
+    pub fn read_subkeys(_path: &str) -> Result<Vec<RawEntry>, ReadError> {
+        Err("unsupported_platform")
     }
 }
 

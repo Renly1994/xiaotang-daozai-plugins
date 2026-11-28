@@ -2,12 +2,17 @@
 //
 // 数据来源按优先级：
 //   1) input.devices —— 宿主代读系统占用账本后注入（SDK 提案 1 落地后的正式路径）
-//   2) input.source  —— 用户授权的本地数据文件（路线 C 自用，由伴随程序写入）
+//   2) input.source  —— 用户授权的本地数据文件（由桥接程序写入）
 //   3) 两者都没有     —— 未知态。读不到不等于没占用，绝不显示成"一切正常"。
+//
+// 文件来源必须带 status、camera、microphone 和 updated_at。桥接停止、文件过期、
+// 空对象或注册表读取失败都返回未知态，并清除上一次占用记忆，避免旧读数继续告警。
 
 const MAX_PER_DEVICE = 3;
 const MAX_ITEMS = 8;
 const MAX_TAGS = 4;
+const MAX_SOURCE_AGE_SECONDS = 300;
+const MAX_SOURCE_FUTURE_SECONDS = 60;
 
 const LIMITS = {
     label: 28,
@@ -18,11 +23,17 @@ const LIMITS = {
     pinnedValue: 24,
     noticeId: 128,
     noticeTitle: 40,
-    noticeBody: 120
+    noticeBody: 120,
+    note: 240
 };
 
 const DEVICE_TEXT = { camera: "摄像头", microphone: "麦克风" };
 const DEVICE_ORDER = ["camera", "microphone"];
+const UNKNOWN_SUMMARY = "未获得系统占用状态";
+const DEFAULT_UNKNOWN_NOTE = "未读到有效的系统占用数据。需要宿主注入设备占用信息，或在「设置 → 插件 → 已安装」授权仍在更新的桥接数据文件。";
+const INVALID_SOURCE_NOTE = "系统占用数据格式无效或缺少读数时间，不能据此判断设备空闲。";
+const STALE_SOURCE_NOTE = "读数已过期：系统占用数据超过 300 秒未更新，桥接程序可能已停止；旧占用读数不会继续显示。";
+const READ_ERROR_NOTE = "桥接程序读取失败：无法访问系统占用账本。请确认当前用户有权读取 CapabilityAccessManager 账本，并重新启动 device_use。";
 
 // 强提醒亮光：摄像头用红、麦克风用绿，都是高反差的饱和色。
 const ALERT_COLOR = { camera: "#FF3B30", microphone: "#30C853" };
@@ -57,47 +68,86 @@ function uniqueNames(names) {
     return out;
 }
 
-// 取出设备列表里的程序名，元素可以是字符串或 {name}。
-function readNames(list) {
-    if (!Array.isArray(list)) return [];
+// 严格校验设备列表：元素可以是字符串或 {name}，任意无效元素都不能静默忽略。
+function normalizeNames(list) {
+    if (!Array.isArray(list)) return null;
     const names = [];
     for (const item of list) {
-        const raw = typeof item === "string" ? item
-            : (item && typeof item.name === "string" ? item.name : "");
+        let raw = "";
+        if (typeof item === "string") {
+            raw = item;
+        } else if (item && typeof item === "object" && typeof item.name === "string") {
+            raw = item.name;
+        } else {
+            return null;
+        }
         const name = clean(raw);
-        if (name) names.push(name);
+        if (!name) return null;
+        names.push(name);
     }
     return uniqueNames(names);
 }
 
-// 宿主注入的设备信息。
+// 宿主注入的设备信息。没有设备键时返回 null，交给文件来源继续判断。
 function fromDevices(devices) {
     if (!devices || typeof devices !== "object") return null;
-    const known = "camera" in devices || "microphone" in devices;
-    if (!known) return null;
-    return {
-        camera: Array.isArray(devices.camera) ? devices.camera : [],
-        microphone: Array.isArray(devices.microphone) ? devices.microphone : []
-    };
+    if (!Object.prototype.hasOwnProperty.call(devices, "camera")
+        && !Object.prototype.hasOwnProperty.call(devices, "microphone")) return null;
+    const camera = Object.prototype.hasOwnProperty.call(devices, "camera")
+        ? normalizeNames(devices.camera) : [];
+    const microphone = Object.prototype.hasOwnProperty.call(devices, "microphone")
+        ? normalizeNames(devices.microphone) : [];
+    if (!camera || !microphone) return { note: INVALID_SOURCE_NOTE };
+    return { devices: { camera, microphone } };
 }
 
-// 用户授权的本地数据文件。
-function fromSource(source) {
-    if (!source || typeof source !== "object") return null;
-    if (source.status !== "ready" || typeof source.text !== "string") return null;
+// 读数时间必须是有限的过去 Unix 秒，且不能明显超前宿主时钟。
+function hasFreshTimestamp(value, now) {
+    return Number.isInteger(value)
+        && value > 0
+        && value <= now + MAX_SOURCE_FUTURE_SECONDS
+        && now - value <= MAX_SOURCE_AGE_SECONDS;
+}
+
+// 用户授权的本地数据文件。status=error 表示桥接确实读取失败，不能当成设备空闲。
+function fromFileSource(source, now) {
+    if (!source || typeof source !== "object"
+        || source.status !== "ready" || typeof source.text !== "string") {
+        return { note: DEFAULT_UNKNOWN_NOTE };
+    }
     let parsed;
     try {
         parsed = JSON.parse(source.text);
     } catch (error) {
-        return null;
+        return { note: DEFAULT_UNKNOWN_NOTE };
     }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-    return parsed;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return { note: INVALID_SOURCE_NOTE };
+    }
+    if (!hasFreshTimestamp(parsed.updated_at, now)) {
+        const timestamp = parsed.updated_at;
+        if (typeof timestamp === "number" && Number.isFinite(timestamp)
+            && timestamp > 0 && now - timestamp > MAX_SOURCE_AGE_SECONDS) {
+            return { note: STALE_SOURCE_NOTE };
+        }
+        return { note: INVALID_SOURCE_NOTE };
+    }
+    if (parsed.status !== "ok" && parsed.status !== "error") {
+        return { note: INVALID_SOURCE_NOTE };
+    }
+    if (parsed.status === "error") {
+        return { note: READ_ERROR_NOTE };
+    }
+    const camera = normalizeNames(parsed.camera);
+    const microphone = normalizeNames(parsed.microphone);
+    if (!camera || !microphone) return { note: INVALID_SOURCE_NOTE };
+    return { devices: { camera, microphone } };
 }
 
-function readPayload(input) {
+function readPayload(input, now) {
     if (input && input.devices) return fromDevices(input.devices);
-    return fromSource(input && input.source);
+    if (input && input.source) return fromFileSource(input.source, now);
+    return { note: DEFAULT_UNKNOWN_NOTE };
 }
 
 function summarize(devices) {
@@ -242,6 +292,23 @@ function previousNames(previous, device) {
     return list.filter(item => typeof item === "string").map(clean).filter(Boolean);
 }
 
+// 未知态不保留旧的占用名单；桥接恢复后若同一程序仍在占用，会重新形成一次隐私提醒。
+function unknownOutput(now, note) {
+    return {
+        status: {
+            state: "offline",
+            label: "隐私指示",
+            summary: UNKNOWN_SUMMARY,
+            items: [],
+            tags: [],
+            observed_at: now,
+            note: clip(note || DEFAULT_UNKNOWN_NOTE, LIMITS.note)
+        },
+        pinned: null,
+        storage: { last: { camera: [], microphone: [] } }
+    };
+}
+
 function refresh(input) {
     const source = input || {};
     const settings = source.settings && typeof source.settings === "object" ? source.settings : {};
@@ -249,6 +316,11 @@ function refresh(input) {
     const cameraAlert = settings.camera_alert !== "false";
     const micAlert = settings.mic_alert !== "false";
     const now = typeof source.now === "number" ? Math.floor(source.now / 1000) : Math.floor(Date.now() / 1000);
+    const payload = readPayload(source, now);
+    if (!payload.devices) return unknownOutput(now, payload.note);
+
+    const devices = payload.devices;
+    const occupied = devices.camera.length + devices.microphone.length;
     const saved = source.storage && typeof source.storage === "object" && !Array.isArray(source.storage)
         ? source.storage : {};
     const previous = saved.last && typeof saved.last === "object" && !Array.isArray(saved.last)
@@ -257,30 +329,6 @@ function refresh(input) {
         camera: previousNames(previous, "camera"),
         microphone: previousNames(previous, "microphone")
     };
-
-    const payload = readPayload(source);
-    if (!payload) {
-        // 未知态：读不到就说明读不到，不显示成"未被占用"。
-        return {
-            status: {
-                state: "offline",
-                label: "隐私指示",
-                summary: "未获得系统占用状态",
-                items: [],
-                tags: [],
-                observed_at: now,
-                note: "未读到系统占用账本。需要宿主注入设备占用信息，或在「设置 → 插件 → 已安装」授权本机数据文件。"
-            },
-            pinned: null,
-            storage: { last }
-        };
-    }
-
-    const devices = {
-        camera: readNames(payload.camera),
-        microphone: readNames(payload.microphone)
-    };
-    const occupied = devices.camera.length + devices.microphone.length;
     const output = {
         status: {
             state: occupied ? "running" : "idle",
@@ -296,8 +344,6 @@ function refresh(input) {
     if (occupied) {
         const pageCanvas = buildStatusCanvas(devices, cameraAlert, micAlert);
         if (pageCanvas) output.canvas = pageCanvas;
-    }
-    if (occupied) {
         const notice = buildNotice(devices, last);
         if (notice) output.notice = notice;
     }

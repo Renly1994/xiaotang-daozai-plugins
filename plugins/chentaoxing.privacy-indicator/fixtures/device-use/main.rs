@@ -14,32 +14,6 @@ mod registry;
 use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-fn json_string(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 2);
-    out.push('"');
-    for ch in text.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
-fn users_json(names: &[String]) -> String {
-    let items: Vec<String> = names
-        .iter()
-        .map(|name| format!("{{\"name\":{}}}", json_string(name)))
-        .collect();
-    format!("[{}]", items.join(","))
-}
-
 fn now_seconds() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -53,15 +27,9 @@ fn default_path() -> String {
     format!("{}\\IslandPrivacy\\devices.json", base)
 }
 
-/// 生成一份占用读数 JSON（带 updated_at）。
-fn report_json() -> String {
-    let report = device_use::read_all();
-    format!(
-        "{{\"camera\":{},\"microphone\":{},\"updated_at\":{}}}\n",
-        users_json(&report.camera),
-        users_json(&report.microphone),
-        now_seconds()
-    )
+/// 生成一份占用读数 JSON（带 status、errors 和 updated_at）。
+fn current_report_json() -> String {
+    device_use::report_json(&device_use::read_all(), now_seconds())
 }
 
 fn write_report(target: &str) -> Result<(), String> {
@@ -71,7 +39,7 @@ fn write_report(target: &str) -> Result<(), String> {
                 .map_err(|e| format!("创建目录 {} 失败：{}", parent.display(), e))?;
         }
     }
-    let json = report_json();
+    let json = current_report_json();
     std::fs::write(target, json.as_bytes()).map_err(|e| format!("写入 {} 失败：{}", target, e))?;
     print!("{}", json);
     Ok(())
@@ -170,16 +138,24 @@ fn main() {
     }
 
     if verbose {
-        for device in [device_use::DEVICE_CAMERA, device_use::DEVICE_MICROPHONE] {
+        for (error, device) in [
+            (device_use::CAMERA_READ_ERROR, device_use::DEVICE_CAMERA),
+            (device_use::MICROPHONE_READ_ERROR, device_use::DEVICE_MICROPHONE),
+        ] {
             eprintln!("== {} ==", device);
-            for (key, packaged, start, stop) in device_use::read_raw(device) {
-                eprintln!(
-                    "  [{}] start={:?} stop={:?} key={}",
-                    if packaged { "packaged" } else { "nonpackaged" },
-                    start,
-                    stop,
-                    key
-                );
+            match device_use::read_raw(error, device) {
+                Ok(entries) => {
+                    for (key, packaged, start, stop) in entries {
+                        eprintln!(
+                            "  [{}] start={:?} stop={:?} key={}",
+                            if packaged { "packaged" } else { "nonpackaged" },
+                            start,
+                            stop,
+                            key
+                        );
+                    }
+                }
+                Err(reason) => eprintln!("  读取失败：{}", reason),
             }
         }
     }

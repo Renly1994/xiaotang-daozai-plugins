@@ -9,9 +9,9 @@ vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "main.js"), "utf8"), 
 
 const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "plugin.json"), "utf8"));
 const raw = name => fs.readFileSync(path.join(__dirname, name), "utf8");
-const json = name => JSON.parse(raw(name));
 const run = input => JSON.parse(JSON.stringify(sdk.refresh(input)));
 const now = 1764150000000;
+const at = seconds => now + seconds * 1000;
 
 // 文件源：模拟宿主把已授权的本地数据文件交给插件。
 const source = (name, status = "ready") => ({ source: { status, text: raw(name) } });
@@ -144,14 +144,12 @@ test("无人占用时常驻位为 null，不占位也不闪", () => {
     assert.equal(output.pinned, null);
 });
 
-test("读到无人占用时是空闲态且不占位", () => {
-    for (const name of ["idle.json", "empty.json"]) {
-        const output = run({ now, ...source(name) });
-        assert.equal(output.status.state, "idle");
-        assert.equal(output.status.summary, "摄像头与麦克风均未被占用");
-        assert.equal(output.pinned, null);
-        assert.deepEqual(output.status.items, []);
-    }
+test("读到有效空闲数据时是空闲态且不占位", () => {
+    const output = run({ now, ...source("idle.json") });
+    assert.equal(output.status.state, "idle");
+    assert.equal(output.status.summary, "摄像头与麦克风均未被占用");
+    assert.equal(output.pinned, null);
+    assert.deepEqual(output.status.items, []);
 });
 
 test("数据损坏时退回未知态", () => {
@@ -231,7 +229,7 @@ test("只在新出现占用时提醒一次，释放后不提醒", () => {
     assert.equal(occupied.notice.body, "Zoom");
     const same = run({ now, ...source("normal.json"), storage: occupied.storage });
     assert.equal(same.notice, undefined);
-    const released = run({ now, ...idle(), storage: same.storage });
+    const released = run({ now: at(360), ...source("fresh-idle.json"), storage: same.storage });
     assert.equal(released.notice, undefined);
     assert.equal(released.status.state, "idle");
     assert.deepEqual(released.storage.last, { camera: [], microphone: [] });
@@ -249,4 +247,88 @@ test("单次输出不超过 16 KiB", () => {
     const output = run({ now, ...source("many.json") });
     const { storage, ...display } = output;
     assert.ok(Buffer.byteLength(JSON.stringify(display), "utf8") <= 16 * 1024);
+});
+
+test("空对象不是有效读数，显示未知且清除旧占用记忆", () => {
+    const output = run({
+        now,
+        ...source("empty.json"),
+        storage: { last: { camera: ["Zoom"], microphone: ["Chrome"] } }
+    });
+    assert.equal(output.status.state, "offline");
+    assert.equal(output.status.summary, "未获得系统占用状态");
+    assert.equal(output.pinned, null);
+    assert.equal(output.canvas, undefined);
+    assert.equal(output.notice, undefined);
+    assert.deepEqual(output.storage.last, { camera: [], microphone: [] });
+});
+
+test("缺少读数时间不是有效读数", () => {
+    const output = run({
+        now,
+        source: { status: "ready", text: '{"status":"ok","camera":[{"name":"Zoom"}],"microphone":[]}' }
+    });
+    assert.equal(output.status.state, "offline");
+    assert.equal(output.pinned, null);
+    assert.deepEqual(output.storage.last, { camera: [], microphone: [] });
+});
+
+test("设备列表格式无效不是有效读数", () => {
+    const invalidPayloads = [
+        '{"status":"ok","camera":"Zoom","microphone":[],"updated_at":1764150000}',
+        '{"status":"ok","camera":[123],"microphone":[],"updated_at":1764150000}',
+        '{"status":"ok","camera":[],"microphone":[],"updated_at":null}'
+    ];
+    for (const text of invalidPayloads) {
+        const output = run({ now, source: { status: "ready", text } });
+        assert.equal(output.status.state, "offline", text);
+        assert.equal(output.pinned, null);
+        assert.deepEqual(output.storage.last, { camera: [], microphone: [] });
+    }
+});
+
+test("桥接报注册表读取失败时显示未知，不显示空闲", () => {
+    const output = run({ now, ...source("read-error.json") });
+    assert.equal(output.status.state, "offline");
+    assert.equal(output.status.summary, "未获得系统占用状态");
+    assert.match(output.status.note, /读取失败/);
+    assert.equal(output.pinned, null);
+    assert.equal(output.canvas, undefined);
+});
+
+test("过期占用文件不再显示常驻指示，并在桥接恢复后重新识别占用", () => {
+    const stale = run({
+        now: at(360),
+        ...source("normal.json"),
+        storage: { last: { camera: ["Zoom"], microphone: [] } }
+    });
+    assert.equal(stale.status.state, "offline");
+    assert.equal(stale.status.summary, "未获得系统占用状态");
+    assert.match(stale.status.note, /已过期/);
+    assert.equal(stale.pinned, null);
+    assert.equal(stale.canvas, undefined);
+    assert.equal(stale.notice, undefined);
+    assert.deepEqual(stale.storage.last, { camera: [], microphone: [] });
+
+    const restarted = run({ now: at(360), ...source("recovered.json"), storage: stale.storage });
+    assert.equal(restarted.status.state, "running");
+    assert.equal(restarted.notice.id, "device-use:camera:Zoom");
+    assert.ok(restarted.pinned.canvas);
+});
+
+test("过期空闲文件和有效未来时间也分别判为未知", () => {
+    const staleIdle = run({ now: at(360), ...source("idle.json") });
+    assert.equal(staleIdle.status.state, "offline");
+    assert.match(staleIdle.status.note, /已过期/);
+    assert.equal(staleIdle.pinned, null);
+
+    const future = run({
+        now,
+        source: {
+            status: "ready",
+            text: '{"status":"ok","camera":[],"microphone":[],"updated_at":1764150061}'
+        }
+    });
+    assert.equal(future.status.state, "offline");
+    assert.equal(future.pinned, null);
 });

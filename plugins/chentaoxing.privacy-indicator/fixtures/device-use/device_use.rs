@@ -7,7 +7,7 @@
 //! 未复制任何第三方（AGPL-3.0）项目的代码。
 //!
 //! 分层：
-//!   - 本文件：纯逻辑（名称解析、在用判定、排序去重）＋ 注册表读取调度，可单测；
+//!   - 本文件：纯逻辑（名称解析、在用判定、排序去重、JSON 结果）＋ 注册表读取调度，可单测；
 //!   - `registry.rs`：advapi32 只读访问，不含业务判断。
 
 use crate::registry::{self, RawEntry};
@@ -25,11 +25,41 @@ pub const DEVICE_CAMERA: &str = "webcam";
 /// 麦克风设备键名。
 pub const DEVICE_MICROPHONE: &str = "microphone";
 
-/// 整份读数结果，形状与插件侧 `input.devices` 一致。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// 可读的错误代码，供插件和排障日志共同使用。
+pub type ReadError = &'static str;
+
+pub const CAMERA_READ_ERROR: ReadError = "camera_registry_unavailable";
+pub const MICROPHONE_READ_ERROR: ReadError = "microphone_registry_unavailable";
+
+/// 单个设备的读取结果。失败不能降级成空列表，否则插件会把"读不到"误报成"空闲"。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeviceOutcome {
+    Success(Vec<String>),
+    Failure(ReadError),
+}
+
+impl DeviceOutcome {
+    pub fn success(names: Vec<String>) -> Self {
+        Self::Success(names)
+    }
+
+    pub fn failure(error: ReadError) -> Self {
+        Self::Failure(error)
+    }
+
+    fn error(&self) -> Option<ReadError> {
+        match self {
+            Self::Success(_) => None,
+            Self::Failure(error) => Some(*error),
+        }
+    }
+}
+
+/// 一次完整读数，形状包含成功／失败状态和实际读取时间。
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceUseReport {
-    pub camera: Vec<String>,
-    pub microphone: Vec<String>,
+    pub camera: DeviceOutcome,
+    pub microphone: DeviceOutcome,
 }
 
 /// 在用判定：`LastUsedTimeStart` 存在且大于 0，同时 `LastUsedTimeStop` 等于 0。
@@ -96,43 +126,43 @@ pub fn collect_names(entries: &[RawEntry], packaged: bool) -> Vec<String> {
         .filter(|entry| in_use(entry.start, entry.stop))
         .filter_map(|entry| label_for(&entry.key, packaged))
         .collect();
+    sort_unique_names(&mut names);
+    names
+}
+
+fn sort_unique_names(names: &mut Vec<String>) {
     names.sort_by_key(|name| name.to_lowercase());
-    let mut out: Vec<String> = Vec::with_capacity(names.len());
-    for name in names {
-        let key = name.to_lowercase();
-        if out
-            .last()
-            .map(|last: &String| last.to_lowercase() != key)
-            .unwrap_or(true)
-        {
-            out.push(name);
+    let mut index = 1;
+    while index < names.len() {
+        if names[index].to_lowercase() == names[index - 1].to_lowercase() {
+            names.remove(index);
+        } else {
+            index += 1;
         }
     }
-    out
 }
 
-/// 读取一个设备键下的全部记录（含打包与非打包两支）。
-fn read_device_entries(device: &str) -> Vec<(RawEntry, bool)> {
-    let mut out = Vec::new();
-    for (branch, packaged) in [
-        (device.to_string(), true),
-        (format!("{}\\{}", device, NON_PACKAGED), false),
-    ] {
-        let path = format!("{}\\{}", CONSENT_STORE, branch);
-        for entry in registry::read_subkeys(&path) {
-            // 设备键下有一个叫 NonPackaged 的分支，它自己不是一条占用记录。
-            if packaged && entry.key == NON_PACKAGED {
-                continue;
-            }
-            out.push((entry, packaged));
-        }
+/// 读取一个设备键下的全部记录。设备根键无法打开时返回失败，而非空记录。
+fn read_device_entries(device: ReadError, device_key: &str) -> Result<Vec<(RawEntry, bool)>, ReadError> {
+    let device_path = format!("{}\\{}", CONSENT_STORE, device_key);
+    let entries = registry::read_subkeys(&device_path).map_err(|_| device)?;
+    let mut out: Vec<(RawEntry, bool)> = entries
+        .into_iter()
+        .filter(|entry| entry.key != NON_PACKAGED)
+        .map(|entry| (entry, true))
+        .collect();
+
+    // NonPackaged 分支在从未有桌面应用使用该设备时可能不存在；缺少该分支可以按空处理。
+    let loose_path = format!("{}\\{}\\{}", CONSENT_STORE, device_key, NON_PACKAGED);
+    if let Ok(loose) = registry::read_subkeys(&loose_path) {
+        out.extend(loose.into_iter().map(|entry| (entry, false)));
     }
-    out
+    Ok(out)
 }
 
-/// 读取某个设备当前正在使用的程序名（已排序去重）。
-pub fn apps_using(device: &str) -> Vec<String> {
-    let entries = read_device_entries(device);
+/// 读取某个设备当前正在使用的程序名（已排序去重）；任一子键无法读取时返回失败。
+pub fn apps_using(device: ReadError, device_key: &str) -> Result<Vec<String>, ReadError> {
+    let entries = read_device_entries(device, device_key)?;
     // 打包与非打包分开解析再合并，避免同名程序被当成两条。
     let mut packed: Vec<RawEntry> = Vec::new();
     let mut loose: Vec<RawEntry> = Vec::new();
@@ -143,37 +173,75 @@ pub fn apps_using(device: &str) -> Vec<String> {
             loose.push(entry);
         }
     }
-    let mut names: Vec<String> = Vec::new();
-    names.extend(collect_names(&packed, true));
+    let mut names = collect_names(&packed, true);
     names.extend(collect_names(&loose, false));
-    names.sort_by_key(|name| name.to_lowercase());
-    let mut out: Vec<String> = Vec::with_capacity(names.len());
-    for name in names {
-        if out
-            .last()
-            .map(|last: &String| last.to_lowercase() != name.to_lowercase())
-            .unwrap_or(true)
-        {
-            out.push(name);
-        }
-    }
-    out
+    sort_unique_names(&mut names);
+    Ok(names)
 }
 
-/// 读取全部设备的占用情况。
+/// 读取全部设备的占用情况。两个设备分别记录结果，一个失败不会伪装成另一个已确认空闲。
 pub fn read_all() -> DeviceUseReport {
-    DeviceUseReport {
-        camera: apps_using(DEVICE_CAMERA),
-        microphone: apps_using(DEVICE_MICROPHONE),
-    }
+    let camera = apps_using(CAMERA_READ_ERROR, DEVICE_CAMERA)
+        .map_or_else(DeviceOutcome::failure, DeviceOutcome::success);
+    let microphone = apps_using(MICROPHONE_READ_ERROR, DEVICE_MICROPHONE)
+        .map_or_else(DeviceOutcome::failure, DeviceOutcome::success);
+    DeviceUseReport { camera, microphone }
 }
 
 /// 原始记录明细，用于核对与排障。
-pub fn read_raw(device: &str) -> Vec<(String, bool, Option<u64>, Option<u64>)> {
-    read_device_entries(device)
+pub fn read_raw(device: ReadError, device_key: &str) -> Result<Vec<(String, bool, Option<u64>, Option<u64>)>, ReadError> {
+    Ok(read_device_entries(device, device_key)?
         .into_iter()
         .map(|(entry, packaged)| (entry.key, packaged, entry.start, entry.stop))
-        .collect()
+        .collect())
+}
+
+fn json_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn users_json(names: &[String]) -> String {
+    let items: Vec<String> = names
+        .iter()
+        .map(|name| format!("{{\"name\":{}}}", json_string(name)))
+        .collect();
+    format!("[{}]", items.join(","))
+}
+
+/// 把完整读数序列化为插件约定 JSON。只有两个设备均成功读取才写 `status:"ok"`。
+pub fn report_json(report: &DeviceUseReport, updated_at: u64) -> String {
+    let camera = match &report.camera {
+        DeviceOutcome::Success(names) => users_json(names),
+        DeviceOutcome::Failure(_) => "null".to_string(),
+    };
+    let microphone = match &report.microphone {
+        DeviceOutcome::Success(names) => users_json(names),
+        DeviceOutcome::Failure(_) => "null".to_string(),
+    };
+    let errors: Vec<String> = [report.camera.error(), report.microphone.error()]
+        .into_iter()
+        .flatten()
+        .map(json_string)
+        .collect();
+    let status = if errors.is_empty() { "ok" } else { "error" };
+    format!(
+        "{{\"status\":\"{status}\",\"camera\":{camera},\"microphone\":{microphone},\"errors\":[{errors}],\"updated_at\":{updated_at}}}\n",
+        errors = errors.join(",")
+    )
 }
 
 #[cfg(test)]
@@ -264,5 +332,30 @@ mod tests {
         let loose = vec![entry("C:#Codex.exe", Some(1), Some(0))];
         assert_eq!(collect_names(&packed, true), vec!["Codex".to_string()]);
         assert_eq!(collect_names(&loose, false), vec!["Codex".to_string()]);
+    }
+
+    #[test]
+    fn 两个设备读取成功时报告状态为ok() {
+        let report = DeviceUseReport {
+            camera: DeviceOutcome::success(vec![]),
+            microphone: DeviceOutcome::success(vec![]),
+        };
+        let json = report_json(&report, 1764150000);
+        assert!(json.contains("\"status\":\"ok\""), "{json}");
+        assert!(json.contains("\"camera\":[]"), "{json}");
+        assert!(json.contains("\"microphone\":[]"), "{json}");
+        assert!(json.contains("\"updated_at\":1764150000"), "{json}");
+    }
+
+    #[test]
+    fn 任一设备读取失败时报告状态为error且保留错误原因() {
+        let report = DeviceUseReport {
+            camera: DeviceOutcome::failure("camera_registry_unavailable"),
+            microphone: DeviceOutcome::success(vec!["Chrome".to_string()]),
+        };
+        let json = report_json(&report, 1764150000);
+        assert!(json.contains("\"status\":\"error\""), "{json}");
+        assert!(json.contains("camera_registry_unavailable"), "{json}");
+        assert!(json.contains("\"camera\":null"), "{json}");
     }
 }
