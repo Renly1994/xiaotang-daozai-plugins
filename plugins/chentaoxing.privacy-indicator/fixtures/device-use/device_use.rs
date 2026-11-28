@@ -10,7 +10,7 @@
 //!   - 本文件：纯逻辑（名称解析、在用判定、排序去重、JSON 结果）＋ 注册表读取调度，可单测；
 //!   - `registry.rs`：advapi32 只读访问，不含业务判断。
 
-use crate::registry::{self, RawEntry};
+use crate::registry::{self, RawEntry, RegistryError};
 
 /// ConsentStore 在 HKCU 下的相对路径。
 pub const CONSENT_STORE: &str =
@@ -143,21 +143,31 @@ fn sort_unique_names(names: &mut Vec<String>) {
 }
 
 /// 读取一个设备键下的全部记录。设备根键无法打开时返回失败，而非空记录。
-fn read_device_entries(device: ReadError, device_key: &str) -> Result<Vec<(RawEntry, bool)>, ReadError> {
+fn read_device_entries_with<F>(device: ReadError, device_key: &str, read_branch: F) -> Result<Vec<(RawEntry, bool)>, ReadError>
+where
+    F: Fn(&str) -> Result<Vec<RawEntry>, RegistryError>,
+{
     let device_path = format!("{}\\{}", CONSENT_STORE, device_key);
-    let entries = registry::read_subkeys(&device_path).map_err(|_| device)?;
+    let entries = read_branch(&device_path).map_err(|_| device)?;
     let mut out: Vec<(RawEntry, bool)> = entries
         .into_iter()
         .filter(|entry| entry.key != NON_PACKAGED)
         .map(|entry| (entry, true))
         .collect();
 
-    // NonPackaged 分支在从未有桌面应用使用该设备时可能不存在；缺少该分支可以按空处理。
+    // NonPackaged 分支在从未有桌面应用使用该设备时可能不存在；只有"不存在"可按空处理。
+    // 分支存在但访问失败、枚举失败或竞争删除都必须返回设备错误，不能伪装成空闲。
     let loose_path = format!("{}\\{}\\{}", CONSENT_STORE, device_key, NON_PACKAGED);
-    if let Ok(loose) = registry::read_subkeys(&loose_path) {
-        out.extend(loose.into_iter().map(|entry| (entry, false)));
+    match read_branch(&loose_path) {
+        Ok(loose) => out.extend(loose.into_iter().map(|entry| (entry, false))),
+        Err(RegistryError::Missing) => {}
+        Err(_) => return Err(device),
     }
     Ok(out)
+}
+
+fn read_device_entries(device: ReadError, device_key: &str) -> Result<Vec<(RawEntry, bool)>, ReadError> {
+    read_device_entries_with(device, device_key, registry::read_subkeys)
 }
 
 /// 读取某个设备当前正在使用的程序名（已排序去重）；任一子键无法读取时返回失败。
@@ -245,6 +255,7 @@ pub fn report_json(report: &DeviceUseReport, updated_at: u64) -> String {
 }
 
 #[cfg(test)]
+#[allow(non_snake_case)]
 mod tests {
     use super::*;
 
@@ -357,5 +368,41 @@ mod tests {
         assert!(json.contains("\"status\":\"error\""), "{json}");
         assert!(json.contains("camera_registry_unavailable"), "{json}");
         assert!(json.contains("\"camera\":null"), "{json}");
+    }
+
+    #[test]
+    fn NonPackaged不存在时按空分支成功读取() {
+        let result = read_device_entries_with(CAMERA_READ_ERROR, DEVICE_CAMERA, |path| {
+            if path.ends_with(NON_PACKAGED) {
+                Err(registry::RegistryError::Missing)
+            } else {
+                Ok(vec![])
+            }
+        });
+        assert_eq!(result, Ok(vec![]));
+    }
+
+    #[test]
+    fn NonPackaged存在但读取失败时设备结果必须是错误() {
+        let result = read_device_entries_with(CAMERA_READ_ERROR, DEVICE_CAMERA, |path| {
+            if path.ends_with(NON_PACKAGED) {
+                Err(registry::RegistryError::AccessDenied)
+            } else {
+                Ok(vec![])
+            }
+        });
+        assert_eq!(result, Err(CAMERA_READ_ERROR));
+    }
+
+    #[test]
+    fn 设备根键不存在时不能误报空闲() {
+        let result = read_device_entries_with(CAMERA_READ_ERROR, DEVICE_CAMERA, |path| {
+            if path.ends_with(NON_PACKAGED) {
+                Ok(vec![])
+            } else {
+                Err(registry::RegistryError::Missing)
+            }
+        });
+        assert_eq!(result, Err(CAMERA_READ_ERROR));
     }
 }

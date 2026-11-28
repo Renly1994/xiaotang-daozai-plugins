@@ -101,14 +101,16 @@ test("关掉摄像头爆闪后该设备退回普通文字常驻位，不爆闪",
     assert.equal(output.canvas, undefined, "摄像头爆闪关掉后状态页也不应有闪烁画布");
 });
 
-test("麦克风占用但只关麦克风爆闪，摄像头爆闪仍按各自开关", () => {
+test("麦克风占用但只开麦克风爆闪时，摄像头仍静态显示、麦克风滚动", () => {
     const both = run({ now, devices: { camera: [{ name: "Zoom" }], microphone: [{ name: "Chrome" }] },
         settings: { camera_alert: "false", mic_alert: "true" } });
-    // 摄像头爆闪关、麦克风爆闪开 → 常驻位跑马灯应点名麦克风
-    const flow = both.pinned.canvas.nodes.flatMap(n => n.group || []).find(n => n.text && n.loop);
+    // 摄像头爆闪关、麦克风爆闪开 → 麦克风滚动，摄像头仍保留常驻提示
+    const texts = both.pinned.canvas.nodes.flatMap(n => n.group ? n.group : (n.text ? [n] : []));
+    const flow = texts.find(n => n.text && n.loop);
     assert.ok(flow, "麦克风爆闪开着，常驻位应有滚动文字");
     assert.match(flow.text, /麦克风/);
-    assert.equal(both.pinned.canvas.nodes.filter(n => n.rect).length, 1, "只爆闪麦克风时一个圆点");
+    assert.equal(both.pinned.canvas.nodes.filter(n => n.rect).length, 2, "两个设备都应保留圆点");
+    assert.match(texts.filter(n => !n.loop).map(n => n.text).join(" "), /摄像头/);
 });
 
 test("强提醒开着时，状态页顶层画布用真 pulse 闪烁亮块", () => {
@@ -331,4 +333,50 @@ test("过期空闲文件和有效未来时间也分别判为未知", () => {
     });
     assert.equal(future.status.state, "offline");
     assert.equal(future.pinned, null);
+});
+
+test("双设备同时占用时，关闭单设备爆闪仍保留该设备常驻提示", () => {
+    const output = run({
+        now,
+        devices: { camera: [{ name: "Zoom" }], microphone: [{ name: "Chrome" }] },
+        settings: { camera_alert: "false", mic_alert: "true" }
+    });
+    assert.ok(output.pinned.canvas, "仍有两个设备时不能退回只显示其中一个");
+    const canvas = output.pinned.canvas;
+    assert.equal(canvas.nodes.filter(n => n.rect).length, 2, "摄像头和麦克风都应保留圆点");
+
+    const texts = canvas.nodes.flatMap(n => n.group ? n.group : (n.text ? [n] : []));
+    const flows = texts.filter(n => n.loop);
+    assert.equal(flows.length, 1, "只滚动麦克风");
+    assert.match(flows[0].text, /麦克风/);
+    assert.match(flows[0].text, /Chrome/);
+
+    const statics = texts.filter(n => !n.loop).map(n => n.text).join(" ");
+    assert.match(statics, /摄像头/);
+    assert.match(statics, /Zoom/);
+});
+
+test("双设备同时占用且全部关闭爆闪时，仍显示两个静态常驻提示", () => {
+    const output = run({
+        now,
+        devices: { camera: [{ name: "Zoom" }], microphone: [{ name: "Chrome" }] },
+        settings: { camera_alert: "false", mic_alert: "false" }
+    });
+    assert.ok(output.pinned.canvas, "两个设备占用时应保留画布，而不是只选一个普通文字");
+    const canvas = output.pinned.canvas;
+    assert.equal(canvas.nodes.filter(n => n.rect).length, 2);
+    const texts = canvas.nodes.flatMap(n => n.group ? n.group : (n.text ? [n] : []));
+    assert.equal(texts.filter(n => n.loop).length, 0, "全部关闭后不滚动");
+    const joined = texts.map(n => n.text).join(" ");
+    assert.match(joined, /摄像头/);
+    assert.match(joined, /Zoom/);
+    assert.match(joined, /麦克风/);
+    assert.match(joined, /Chrome/);
+});
+
+test("errors 是可选诊断字段，缺少时有效读数仍可识别", () => {
+    const output = run({ now, ...source("no-errors.json") });
+    assert.equal(output.status.state, "running");
+    assert.equal(output.status.summary, "摄像头正在被 Zoom 使用");
+    assert.ok(output.pinned.canvas);
 });

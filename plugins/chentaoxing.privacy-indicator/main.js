@@ -197,11 +197,12 @@ function activeFlashDevices(devices, cameraAlert, micAlert) {
     return out;
 }
 
-// 不论开关，取第一个被占用的设备（用于爆闪都关掉时退回普通文字）。
-function occupiedDevice(devices) {
-    if (devices.camera.length) return "camera";
-    if (devices.microphone.length) return "microphone";
-    return null;
+// 不论开关，列出所有被占用设备；开关只决定该设备是否滚动／闪烁。
+function occupiedDevices(devices) {
+    const out = [];
+    if (devices.camera.length) out.push("camera");
+    if (devices.microphone.length) out.push("microphone");
+    return out;
 }
 
 // 强提醒（岛体展开后的状态页画布）：每个告警设备画一个 pulse 真闪烁块 + 设备名，
@@ -223,51 +224,64 @@ function buildStatusCanvas(devices, cameraAlert, micAlert) {
     return { height: 8 + active.length * rowH, nodes };
 }
 
-// 收起态常驻位（灵动岛胶囊）：跑马灯——左侧彩色圆点 + 右侧滚动文字。
-// 实测 pinned.canvas 只接受 flow（横向滚动），pulse/bob/spin 被拒（见 §11.1），
-// 所以收起态用"圆点 + 滚动文字"的跑马灯样式（用户偏好，比色块频闪耐看）。
-// 双设备时放两个圆点（红+绿），文字同时点名两个设备。
-function buildPinnedMarquee(items) {
+// 收起态常驻位（灵动岛胶囊）：左侧彩色圆点 + 右侧文字。
+// 实测 pinned.canvas 只接受 flow（横向滚动），pulse/bob/spin 被拒（见 §11.1）。
+// 打开爆闪的设备使用滚动文字；关闭爆闪的设备仍保留同色静态提示，不会被一起隐藏。
+function buildPinnedCanvas(items) {
     const NAME_CLIP = 16;       // 程序名放宽截断
     const nodes = [];
     if (items.length === 1) {
         const it = items[0];
         const color = ALERT_COLOR[it.device];
         nodes.push({ rect: [2, 4, 14, 14], r: 7, fill: color });
+        if (!it.active) return undefined;
         const text = `${DEVICE_TEXT[it.device]}正在使用 · ${clip(it.name, NAME_CLIP)}`.repeat(2);
         nodes.push({ clip: [20, 0, 136, 22], group: [
             { text, at: [20, 15], size: 11, max_width: 136, fill: color, weight: 700,
               loop: { kind: "flow", period_ms: ALERT_PERIOD_MS } }
         ] });
     } else {
-        // 双设备：左右两半，各"圆点 + 同色滚动文字"，文字色与圆点一致
+        // 双设备：左右两半各"圆点 + 同色文字"；只有开着的爆闪项使用 flow。
         const segW = 78;
         items.slice(0, 2).forEach((it, i) => {
             const x0 = i * segW;
             const color = ALERT_COLOR[it.device];
-            nodes.push({ rect: [x0 + 2, 5, 12, 12], r: 6, fill: color });
             const tx = x0 + 16;
-            const text = `${DEVICE_TEXT[it.device]} ${clip(it.name, NAME_CLIP)}`.repeat(2);
-            nodes.push({ clip: [tx, 0, segW - 16, 22], group: [
-                { text, at: [tx, 15], size: 11, max_width: segW - 16, fill: color, weight: 700,
-                  loop: { kind: "flow", period_ms: ALERT_PERIOD_MS } }
-            ] });
+            const width = segW - 16;
+            nodes.push({ rect: [tx - 14, 5, 12, 12], r: 6, fill: color });
+            const label = `${DEVICE_TEXT[it.device]} ${clip(it.name, NAME_CLIP)}`;
+            if (it.active) {
+                nodes.push({ clip: [tx, 0, width, 22], group: [
+                    { text: label.repeat(2), at: [tx, 15], size: 11, max_width: width,
+                      fill: color, weight: 700, loop: { kind: "flow", period_ms: ALERT_PERIOD_MS } }
+                ] });
+            } else {
+                nodes.push({ text: clip(label, 18), at: [tx, 15], size: 11,
+                             max_width: width, fill: color, weight: 700 });
+            }
         });
     }
     return { canvas: { width: 156, fit_width: true, nodes } };
 }
 
-// 常驻位：有告警设备就跑马灯；爆闪都关掉则退回普通文字常驻位。
+// 常驻位：有告警设备就跑马灯；关闭爆闪的设备仍保留静态提示。
+// 只有一个设备且关闭爆闪时，退回宿主普通文字常驻位。
 function buildPinned(devices, cameraAlert, micAlert) {
-    const active = activeFlashDevices(devices, cameraAlert, micAlert);
-    if (active.length) {
-        return buildPinnedMarquee(active.map(device => ({ device, name: devices[device][0] })));
+    const active = new Set(activeFlashDevices(devices, cameraAlert, micAlert));
+    const occupied = occupiedDevices(devices);
+    if (occupied.length > 1) {
+        return buildPinnedCanvas(occupied.map(device => ({
+            device, name: devices[device][0], active: active.has(device)
+        })));
     }
-    const plain = occupiedDevice(devices);
-    if (!plain) return null;
+    const only = occupied[0];
+    if (!only) return null;
+    if (active.has(only)) {
+        return buildPinnedCanvas([{ device: only, name: devices[only][0], active: true }]);
+    }
     return {
-        text: clip(DEVICE_TEXT[plain], LIMITS.pinnedText),
-        value: clip(devices[plain][0], LIMITS.pinnedValue)
+        text: clip(DEVICE_TEXT[only], LIMITS.pinnedText),
+        value: clip(devices[only][0], LIMITS.pinnedValue)
     };
 }
 

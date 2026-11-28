@@ -1,10 +1,16 @@
 //! Windows 注册表只读访问（advapi32 直调，不引入第三方依赖）。
 //!
 //! 只做三件事：打开键、枚举子键、读一个整数型值。
-//! 不含任何业务判断，业务判断在 `device_use.rs`。读取失败必须返回 `Err`，
+//! 不含任何业务判断，业务判断在 `device_use.rs`。必须区分"键不存在"和"键存在但读取失败"，
 //! 调用方不能把访问失败伪装成"没有程序正在使用"。
 
-use crate::device_use::ReadError;
+/// 注册表分支状态。`Missing` 只表示目标分支不存在，其他错误均不能降级成空结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegistryError {
+    Missing,
+    AccessDenied,
+    Failed,
+}
 
 /// 一条原始记录：子键名 + 两个时间戳。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,7 +25,7 @@ pub struct RawEntry {
 
 #[cfg(windows)]
 mod imp {
-    use super::{RawEntry, ReadError};
+    use super::{RawEntry, RegistryError};
     use std::ffi::c_void;
 
     type Hkey = *mut c_void;
@@ -29,9 +35,10 @@ mod imp {
     const REG_DWORD: u32 = 4;
     const REG_QWORD: u32 = 11;
     const ERROR_SUCCESS: i32 = 0;
+    const ERROR_FILE_NOT_FOUND: i32 = 2;
+    const ERROR_PATH_NOT_FOUND: i32 = 3;
+    const ERROR_ACCESS_DENIED: i32 = 5;
     const ERROR_NO_MORE_ITEMS: i32 = 259;
-    const REGISTRY_READ_ERROR: ReadError = "registry_read_failed";
-    const REGISTRY_ACCESS_DENIED: ReadError = "registry_access_denied";
 
     #[link(name = "advapi32")]
     extern "system" {
@@ -67,8 +74,24 @@ mod imp {
         text.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
+    fn map_open_status(status: i32) -> RegistryError {
+        match status {
+            ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => RegistryError::Missing,
+            ERROR_ACCESS_DENIED => RegistryError::AccessDenied,
+            _ => RegistryError::Failed,
+        }
+    }
+
+    fn map_enum_status(status: i32) -> RegistryError {
+        if status == ERROR_ACCESS_DENIED {
+            RegistryError::AccessDenied
+        } else {
+            RegistryError::Failed
+        }
+    }
+
     /// 打开 `HKCU` 下的多级路径，返回已打开的键（调用方负责关闭）。
-    fn open_path(path: &str) -> Result<Hkey, ReadError> {
+    fn open_path(path: &str) -> Result<Hkey, RegistryError> {
         let mut key = HKEY_CURRENT_USER;
         let mut owned = false;
         for part in path.split('\\').filter(|part| !part.is_empty()) {
@@ -81,7 +104,7 @@ mod imp {
                 if owned {
                     unsafe { RegCloseKey(key) };
                 }
-                return Err(if status == 5 { REGISTRY_ACCESS_DENIED } else { REGISTRY_READ_ERROR });
+                return Err(map_open_status(status));
             }
             if owned {
                 unsafe { RegCloseKey(key) };
@@ -92,12 +115,12 @@ mod imp {
         if owned {
             Ok(key)
         } else {
-            Err(REGISTRY_READ_ERROR)
+            Err(RegistryError::Failed)
         }
     }
 
     /// 枚举第 `index` 个子键名。`Ok(None)` 表示已到列表末尾。
-    fn enum_subkey(key: Hkey, index: u32) -> Result<Option<String>, ReadError> {
+    fn enum_subkey(key: Hkey, index: u32) -> Result<Option<String>, RegistryError> {
         let mut buffer = [0u16; 1024];
         let mut length = buffer.len() as u32;
         let status = unsafe {
@@ -116,7 +139,7 @@ mod imp {
             return Ok(None);
         }
         if status != ERROR_SUCCESS {
-            return Err(if status == 5 { REGISTRY_ACCESS_DENIED } else { REGISTRY_READ_ERROR });
+            return Err(map_enum_status(status));
         }
         let end = (length as usize).min(buffer.len());
         Ok(Some(String::from_utf16_lossy(&buffer[..end])))
@@ -149,7 +172,7 @@ mod imp {
     }
 
     /// 列出指定路径下的全部子键及其两个时间戳。
-    pub fn read_subkeys(path: &str) -> Result<Vec<RawEntry>, ReadError> {
+    pub fn read_subkeys(path: &str) -> Result<Vec<RawEntry>, RegistryError> {
         let mut out = Vec::new();
         let root = open_path(path)?;
         let mut index: u32 = 0;
@@ -183,11 +206,11 @@ mod imp {
 
 #[cfg(not(windows))]
 mod imp {
-    use super::{RawEntry, ReadError};
+    use super::{RawEntry, RegistryError};
 
     /// 非 Windows 平台没有这份占用账本。返回失败，不能当成设备空闲。
-    pub fn read_subkeys(_path: &str) -> Result<Vec<RawEntry>, ReadError> {
-        Err("unsupported_platform")
+    pub fn read_subkeys(_path: &str) -> Result<Vec<RawEntry>, RegistryError> {
+        Err(RegistryError::Failed)
     }
 }
 
