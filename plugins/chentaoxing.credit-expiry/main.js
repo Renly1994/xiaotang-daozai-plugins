@@ -286,49 +286,46 @@ function buildOutput(model, settings, storage) {
     settings = settings || {};
     var notice = null;
     var nextStorage = storage && typeof storage === "object" ? storage : {};
-    if (settings.reminders !== "false" && model.expiringToday > 0 && nextStorage.notifiedDate !== model.anchorToday) {
+    var todayPlatformCount = model.platforms.filter(function (entry) { return entry.expiringToday > 0; }).length;
+    var weekPlatformCount = model.platforms.filter(function (entry) { return entry.expiring7d > 0; }).length;
+    var unavailableCount = (model.missingNumericPlatforms || []).length + (model.nonNumericPlatforms || []).length;
+    var platformCount = model.platforms.length + unavailableCount;
+    if (settings.reminders !== "false" && todayPlatformCount > 0 && nextStorage.notifiedDate !== model.anchorToday) {
         notice = {
             id: "credit-expiry-" + model.anchorToday,
-            title: formatPoints(model.expiringToday) + " 积分今日到期",
+            title: todayPlatformCount + " 个平台今日有积分到期",
             body: "今日有积分到期，完整明细见「积分到期」详情页。",
         };
         nextStorage = { notifiedDate: model.anchorToday };
     }
 
 
-    var platformItems = model.platforms.slice().sort(function (a, b) {
+    var sortedPlatforms = model.platforms.slice().sort(function (a, b) {
         if (a.expiringToday !== b.expiringToday) return b.expiringToday - a.expiringToday;
         if (!!a.nearestExpiry !== !!b.nearestExpiry) return a.nearestExpiry ? -1 : 1;
         if (a.nearestExpiry !== b.nearestExpiry) return (a.nearestExpiry || "9999") < (b.nearestExpiry || "9999") ? -1 : 1;
         return b.remaining - a.remaining;
-    }).slice(0, 5).map(function (entry) {
-        var expiry = entry.nearestExpiry ? "最近 " + entry.nearestExpiry.slice(5) : "到期未知";
+    });
+    var platformItems = sortedPlatforms.map(function (entry) {
+        var expiry = entry.nearestExpiry ? "最近 " + entry.nearestExpiry.slice(5) : "最近到期 未知";
         var statusItem = {
             label: entry.name,
-            detail: "剩余 " + formatPoints(entry.remaining) + " · 今日 " + formatPoints(entry.expiringToday) + " · 7日 " + formatPoints(entry.expiring7d) + " · " + expiry,
+            detail: "即将到期 " + formatPoints(entry.expiringToday) + " · 当前剩余 " + formatPoints(entry.remaining) + " · 近7日 " + formatPoints(entry.expiring7d) + " · " + expiry,
             state: entry.expiringToday > 0 ? "error" : (entry.nearestExpiry ? "running" : "idle"),
         };
         if (PLATFORM_URLS[entry.key]) statusItem.open = PLATFORM_URLS[entry.key];
         return statusItem;
     });
-    if (model.buckets.length) {
-        var weekBucketCount = 0;
-        model.buckets.forEach(function (bucket) { if (bucket.date <= model.weekEnd) weekBucketCount += 1; });
-        platformItems.push({
-            label: "近 7 日到期",
-            detail: formatPoints(model.expiring7d) + " 积分 · " + weekBucketCount + " 个日期 · 最近 " + model.buckets[0].date.slice(5),
-            state: model.expiringToday > 0 ? "error" : "running",
-        });
-    }
-
-
-    var note = "入口：设置→页面管理→插件页面→积分到期→打开，点按钮打开官方页。用法：JSON 存为 %APPDATA%\\credit-scope\\dashboard.json，在插件页「授权数据源」选中。格式：report{today,generated_at,platforms:[{platform,remaining,nearest_expiry}],batches:[{platform,amount,expires}]}+discovered[{platform}]；日期 YYYY-MM-DD 或 null，≤128KB。丢给 AI：只整理手动填写或官方导出数据，不读登录凭据、不调私有接口。";
     (model.missingNumericPlatforms || []).forEach(function (name) {
-        if (platformItems.length < 8) platformItems.push({ label: name, detail: "本次未取到余额，刷新看板后自动恢复", state: "idle" });
+        platformItems.push({ label: name, detail: "即将到期 0 · 当前剩余 无法获取 · 近7日 0 · 本次未取到余额", state: "idle" });
     });
     (model.nonNumericPlatforms || []).forEach(function (name) {
-        if (platformItems.length < 8) platformItems.push({ label: name, detail: "无数字额度体系，不计入总额", state: "idle" });
+        platformItems.push({ label: name, detail: "即将到期 0 · 当前剩余 无法获取 · 近7日 0 · 无数字额度体系", state: "idle" });
     });
+    if (platformItems.length > 8) platformItems = platformItems.slice(0, 8);
+
+
+    var note = "入口：设置→页面管理→插件页面→积分到期→打开。详情逐平台显示即将到期/当前剩余/近7日/最近到期，不跨平台总计。JSON 存为 %APPDATA%\\credit-scope\\dashboard.json，在插件页「授权数据源」选中。格式：report{today,generated_at,platforms:[{platform,remaining,nearest_expiry}],batches}+discovered；日期 YYYY-MM-DD/null，≤128KB。丢给 AI：只整理手动填写或官方导出数据，不读凭据、不调私有接口。";
     var actionCandidates = [];
     var actionIds = {};
     model.platforms.forEach(function (entry) {
@@ -352,19 +349,19 @@ function buildOutput(model, settings, storage) {
     });
     var status = {
         state: model.stale ? "paused" : "succeeded",
-        label: model.stale ? "看板已过期" : (model.expiringToday > 0 ? "今日有积分到期" : "积分余额正常"),
-        summary: model.platforms.length + " 个平台 · " + formatPoints(model.totalRemaining) + " 积分 · 今日到期 " + formatPoints(model.expiringToday),
+        label: model.stale ? "看板已过期" : (todayPlatformCount > 0 ? "今日有积分到期" : "积分余额正常"),
+        summary: platformCount + " 个平台 · " + model.platforms.length + " 个可获取余额 · " + todayPlatformCount + " 个今日到期",
         metrics: [
-            { label: "总剩余", value: formatPoints(model.totalRemaining) + " 积分" },
-            { label: "今日到期", value: formatPoints(model.expiringToday) + " 积分" },
-            { label: "近 7 日到期", value: formatPoints(model.expiring7d) + " 积分" },
-            { label: "覆盖平台", value: model.platforms.length + " 个" },
+            { label: "余额可获取", value: model.platforms.length + " 个" },
+            { label: "余额无法获取", value: unavailableCount + " 个" },
+            { label: "今日到期平台", value: todayPlatformCount + " 个" },
+            { label: "近7日到期平台", value: weekPlatformCount + " 个" },
             { label: "快照日期", value: model.snapshotToday },
         ],
         actions: statusActions,
         items: platformItems,
         note: Array.from(note).slice(0, 300).join(""),
-        tags: ["本地只读", model.platforms.length + " 平台"],
+        tags: ["本地只读", platformCount + " 平台"],
     };
     if (model.observedAt !== null) status.observed_at = model.observedAt;
     if (model.stale) {
@@ -378,35 +375,19 @@ function buildOutput(model, settings, storage) {
     }
 
 
-    var datedPlatforms = model.platforms.filter(function (entry) { return entry.nearestExpiry; });
-    datedPlatforms.sort(function (a, b) {
-        if (a.nearestExpiry !== b.nearestExpiry) return a.nearestExpiry < b.nearestExpiry ? -1 : 1;
-        return b.nearestDayAmount - a.nearestDayAmount;
+    var windows = sortedPlatforms.slice(0, 3).map(function (entry) {
+        return { label: entry.name + " 剩余", remaining: entry.remaining, unit: "积分" };
     });
-    var windows = [{ label: "全部剩余", remaining: model.totalRemaining, unit: "积分" }];
-    datedPlatforms.slice(0, 2).forEach(function (entry) {
-        windows.push({
-            label: entry.name + " · " + entry.nearestExpiry.slice(5) + " 到期",
-            remaining: entry.nearestDayAmount,
-            unit: "积分",
-        });
-    });
-    if (windows.length === 2) windows.push({ label: "近 7 日到期", remaining: model.expiring7d, unit: "积分" });
-    while (windows.length < 3) {
-        windows.push(windows.length === 1
-            ? { label: "今日到期", remaining: model.expiringToday, unit: "积分" }
-            : { label: "近 7 日到期", remaining: model.expiring7d, unit: "积分" });
-    }
 
 
     return {
         quota: {
-            windows: windows.slice(0, 3),
+            windows: windows,
         },
         status: status,
-        pinned: model.expiringToday > 0 ? {
+        pinned: todayPlatformCount > 0 ? {
             text: "今日到期",
-            value: formatPoints(model.expiringToday) + " 积分",
+            value: todayPlatformCount + " 个平台",
             icon: "calendar",
         } : null,
         notice: notice,
