@@ -2,8 +2,10 @@
 // 数据：腾讯行情 qt.gtimg.cn，最多盯盘 3 只股票（A 股 sh / sz / bj 前缀）。
 // 功能对齐桌面盯盘软件：现价、涨跌额与幅度、成本价与持股数量对应的浮动盈亏。
 
-const ROW_H = 48;
-const LIST_TOP = 10;
+const ROW_H = 54;
+const LIST_TOP = 12;
+const OVERVIEW_H = 34;
+const CARD_H = 50;
 
 function num(value) {
     if (value === null || value === undefined) return NaN;
@@ -93,25 +95,32 @@ function pickSlot(settings, storage, sources, index) {
     };
 }
 
+// 红涨绿跌（A 股习惯）；up_color=green 时对调。主色用于文字，胶囊用淡底 + 深字。
 function palette(settings) {
-    if (settings.up_color === "green") {
-        return { up: "#58D791", down: "#FF6B6B" };
-    }
-    return { up: "#FF6B6B", down: "#58D791" };
+    const up = { main: "#E26663", bg: "#FBE7E6", ink: "#3A1410" };
+    const down = { main: "#79AD67", bg: "#E7F3E4", ink: "#0F2E1C" };
+    return settings.up_color === "green" ? { up: down, down: up } : { up, down };
 }
 
-function sideColor(quote, colors) {
-    if (quote.change > 0) return colors.up;
-    if (quote.change < 0) return colors.down;
-    return "$muted";
+function sideStyle(quote, colors) {
+    if (quote.stale) return { main: "$muted", bg: "$track", ink: "$dim", stale: true };
+    if (quote.change > 0) return { ...colors.up, stale: false };
+    if (quote.change < 0) return { ...colors.down, stale: false };
+    return { main: "$muted", bg: "$track", ink: "$dim", stale: false };
+}
+
+function arrow(change) {
+    if (change > 0) return "▲";
+    if (change < 0) return "▼";
+    return "";
 }
 
 function sign(value) {
     return value > 0 ? "+" : "";
 }
 
-function summaryText(quote) {
-    return `${sign(quote.change)}${quote.change.toFixed(2)} · ${sign(quote.percent)}${quote.percent.toFixed(2)}%`;
+function changeSummary(quote) {
+    return `${arrow(quote.change)}${sign(quote.change)}${quote.change.toFixed(2)} · ${sign(quote.percent)}${quote.percent.toFixed(2)}%`;
 }
 
 function fmtMoney(value) {
@@ -133,6 +142,16 @@ function text(value, x, y, size, options = {}) {
     return { text: value, at: [x, y], size, ...options };
 }
 
+// 迷你折线图标（0–18 坐标，配合 translate 定位）。
+function sparkIcon(style) {
+    return {
+        group: [
+            { path: "M3 14 L8 9 L12 12 L16 5", stroke: style.main, width: 1.2, cap: "round" },
+            { circle: [16, 5], r: 1.6, fill: style.main }
+        ]
+    };
+}
+
 function buildItems(settings, storage, sources) {
     return [1, 2, 3]
         .map(index => pickSlot(settings, storage, sources, index))
@@ -149,45 +168,80 @@ function toCanvas(items, settings) {
             text("还没有可用的股票", 193, 82, 16, { align: "center", weight: 700, fill: "$text" }),
             text("在插件设置里填写股票代码，如 sh600519", 193, 106, 11, { align: "center", fill: "$muted" })
         );
-        return { height: 196, nodes };
+        const emptyHeight = 196;
+        nodes.push(
+            {
+                rect: [322, emptyHeight - 26, 65, 22], r: 6, fill: "$card",
+                hover: { fill: "$track" }, hit: { action: "refresh" }
+            },
+            text("刷新", 354.5, emptyHeight - 11, 10, { align: "center", fill: "$muted" })
+        );
+        return { height: emptyHeight, nodes };
     }
 
+    // 顶部总览：只数 + 合计浮动盈亏（跟随「显示浮动盈亏」开关）。
+    const showProfit = flagOn(settings.show_profit);
+    const totalProfit = ready.reduce((sum, item) => sum + (item.profit ?? 0), 0);
+    const hasProfit = showProfit && ready.some(item => item.profit != null);
+    nodes.push(
+        text(`持仓 ${ready.length} 只`, 12, 23, 12, { weight: 700, fill: "$text", max_width: 160 })
+    );
+    if (hasProfit) {
+        const allStale = ready.every(item => item.quote.stale);
+        const totalColor = allStale ? "$muted" : (totalProfit >= 0 ? colors.up.main : colors.down.main);
+        nodes.push(text(`合计 ${sign(totalProfit)}${fmtMoney(totalProfit)}`, 375, 23, 12, {
+            align: "right", weight: 700, fill: totalColor, max_width: 200
+        }));
+    }
+
+    const cardTop = LIST_TOP + OVERVIEW_H;
     ready.forEach((item, i) => {
-        const y = LIST_TOP + i * ROW_H;
+        const y = cardTop + i * ROW_H;
         const q = item.quote;
-        const color = q.stale ? "$muted" : sideColor(q, colors);
+        const style = sideStyle(q, colors);
         const stamp = stampTime(q.stamp);
         const subLine = q.stale ? (stamp ? `上次报价 ${stamp}` : "上次报价") : q.code.toUpperCase();
+        const summary = changeSummary(q);
+        const summaryWidth = textWidth(summary, 9.5);
 
-        nodes.push({ rect: [0, y, 387, ROW_H - 5], r: 10, fill: "$card" });
-        nodes.push(text(visible(q.name, 8), 12, y + 13, 12, {
-            weight: 700, fill: "$text", max_width: 110
-        }));
-        nodes.push(text(subLine, 12, y + 28, 9, { fill: "$dim", max_width: 150 }));
+        nodes.push({ rect: [0, y, 387, CARD_H], r: 12, fill: "$card", shadow: "sm" });
 
-        nodes.push(text(q.price.toFixed(2), 375, y + 14, 15, {
-            align: "right", weight: 700, fill: color, max_width: 120
+        const icon = sparkIcon(style);
+        icon.translate = [12, y + 16];
+        nodes.push(icon);
+
+        nodes.push(text(visible(q.name, 8), 36, y + 18, 12, {
+            weight: 700, fill: "$text", max_width: 108
         }));
-        nodes.push(text(summaryText(q), 375, y + 30, 10, {
-            align: "right", fill: color, max_width: 150
+        nodes.push(text(subLine, 36, y + 34, 9, { fill: "$dim", max_width: 150 }));
+
+        nodes.push(text(q.price.toFixed(2), 375, y + 18, 15, {
+            align: "right", weight: 700, fill: style.main, max_width: 120
+        }));
+
+        // 涨跌胶囊：淡底 + 深字；缓存态用灰底淡化。
+        const pillW = summaryWidth + 14;
+        nodes.push({ rect: [375 - pillW, y + 29, pillW, 18], r: 6, fill: style.bg });
+        nodes.push(text(summary, 375 - 7, y + 41, 9.5, {
+            align: "right", fill: style.ink, max_width: pillW - 8
         }));
 
         if (item.profit != null) {
-            nodes.push(text(`成本 ${item.cost.toFixed(2)} · ${item.shares} 股`, 12, y + 39, 9, {
+            nodes.push(text(`成本 ${item.cost.toFixed(2)} · ${item.shares} 股`, 12, y + 45, 9, {
                 fill: "$dim", max_width: 180
             }));
             if (flagOn(settings.show_profit)) {
-                const profitColor = item.profit >= 0 ? colors.up : colors.down;
-                nodes.push(text(`盈亏 ${sign(item.profit)}${fmtMoney(item.profit)}`, 375, y + 39, 9, {
+                const profitColor = q.stale ? "$muted" : (item.profit >= 0 ? colors.up.main : colors.down.main);
+                nodes.push(text(`盈亏 ${sign(item.profit)}${fmtMoney(item.profit)}`, 375, y + 45, 9, {
                     align: "right", fill: profitColor, max_width: 170
                 }));
             }
         } else {
-            nodes.push(text("未填写成本价与持股数量", 12, y + 39, 9, { fill: "$muted" }));
+            nodes.push(text("未填写成本价与持股数量", 12, y + 45, 9, { fill: "$muted" }));
         }
     });
 
-    const height = Math.max(96, LIST_TOP + ready.length * ROW_H + 22);
+    const height = Math.max(96, cardTop + ready.length * ROW_H + 22);
     nodes.push(
         {
             rect: [322, height - 26, 65, 22], r: 6, fill: "$card",
@@ -202,29 +256,32 @@ function toPinned(first, settings) {
     if (!first || first.missing || !first.quote) return null;
     const q = first.quote;
     const colors = palette(settings);
-    const name = visible(q.name, 6);
+    const style = sideStyle(q, colors);
+    const name = visible(q.name, 4);
     const price = q.price.toFixed(2);
-    const percent = `${sign(q.percent)}${q.percent.toFixed(2)}%`;
-    const color = q.stale ? "$muted" : sideColor(q, colors);
+    const percent = `${arrow(q.percent)}${sign(q.percent)}${q.percent.toFixed(2)}%`;
 
-    let x = 0;
+    const nodes = [];
+    const icon = sparkIcon(style);
+    icon.translate = [2, 4];
+    nodes.push(icon);
+
+    let x = 21;
     const nameWidth = textWidth(name, 11);
-    const nodes = [
-        text(name, x, 15, 11, { fill: "$text", weight: 700, max_width: nameWidth })
-    ];
-    x += nameWidth + 8;
+    nodes.push(text(name, x, 15, 11, { fill: "$text", weight: 700, max_width: nameWidth }));
+    x += nameWidth + 6;
 
     const priceWidth = textWidth(price, 11.5);
     nodes.push(text(price, x, 15, 11.5, {
-        fill: color, weight: 700, max_width: priceWidth
+        fill: style.main, weight: 700, max_width: priceWidth
     }));
-    x += priceWidth + 8;
+    x += priceWidth + 6;
 
-    const percentWidth = textWidth(percent, 10);
-    nodes.push(text(percent, x, 15, 10, {
-        fill: color, max_width: percentWidth
+    const percentWidth = textWidth(percent, 9);
+    nodes.push(text(percent, x, 15, 9, {
+        fill: style.main, max_width: percentWidth
     }));
-    const width = x + percentWidth + 4;
+    const width = Math.min(x + percentWidth + 4, 156);
 
     return { canvas: { width, nodes, fit_width: true } };
 }
