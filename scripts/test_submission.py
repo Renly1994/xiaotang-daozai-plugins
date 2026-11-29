@@ -73,6 +73,89 @@ def test_status_plugin_accepts_current_capabilities_and_nested_assets(plugin, mo
     assert set(files) == {"plugin.json", "main.js", "cover.png", "日历.json", "icons/reference.svg", "picture.png"}
 
 
+def mail_manifest(**fields):
+    return {
+        "name": "邮箱（增强）", "version": "1.0.7", "runtime": "assets",
+        "owner": "mail", "entry": "mail-view.json", "dataVersion": 1,
+        "capabilities": ["mail.view", "settings"],
+        "settings": [
+            {"key": "start_date", "label": "起始日期", "type": "date", "default": "0001-01-01"},
+            {"key": "nicknames", "label": "邮箱别名", "type": "list", "default": "[]",
+             "maxItems": 20, "item": [
+                {"key": "address", "label": "邮箱地址", "type": "text", "default": "请输入邮箱"},
+                {"key": "alias", "label": "别名", "type": "text", "default": "请输入别名"},
+             ]},
+        ],
+        **fields,
+    }
+
+
+MAIL_VIEW = {"version": 1, "showUnread": True,
+             "startDateSetting": "start_date", "aliasesSetting": "nicknames"}
+
+
+@pytest.mark.parametrize("fields,layout", [
+    (mail_manifest(), MAIL_VIEW),
+    (mail_manifest(capabilities=["mail.view"], settings=[]), {"version": 1, "showUnread": False}),
+])
+def test_mail_view_admits_code_free_package(plugin, monkeypatch, tmp_path, fields, layout):
+    monkeypatch.setattr(submission, "ROOT", tmp_path)
+    source = json.dumps(layout).encode()
+    manifest, files = plugin(fields=fields, extras={"mail-view.json": source}, check_pr=True)
+    assert manifest["owner"] == "mail"
+    assert set(files) == {"plugin.json", "cover.png", "mail-view.json"}
+    assert files["mail-view.json"] == source
+
+
+def test_mail_view_accepts_unreferenced_settings_and_multiline_text(plugin):
+    fields = mail_manifest()
+    fields["settings"].append({"key": "extra", "label": "附加选项", "type": "switch", "default": "false"})
+    fields["settings"][1]["item"][1].update(multiline=True, default="工作\n邮箱")
+    plugin(fields=fields, extras={"mail-view.json": json.dumps(MAIL_VIEW).encode()})
+
+
+@pytest.mark.parametrize("source,error", [
+    (b'{"version":2,"version":1,"showUnread":true}', "mail-view.json.*JSON"),
+    (b'{"version":1,"showUnread":true}'.ljust(4 * KIB + 1), "超出大小限制"),
+])
+def test_mail_view_rejects_duplicate_fields_and_oversized_source(plugin, source, error):
+    with pytest.raises(ValueError, match=error):
+        plugin(fields=mail_manifest(capabilities=["mail.view"], settings=[]),
+               extras={"mail-view.json": source})
+
+
+@pytest.mark.parametrize("fields,layout,extras,error", [
+    ({"owner": "pages"}, MAIL_VIEW, {}, "清单 entry"),
+    ({"permissions": {"source.read": "https"}}, MAIL_VIEW, {}, "清单 permissions"),
+    ({"capabilities": ["mail.view", "settings", "action"]}, MAIL_VIEW, {}, "能力"),
+    ({"capabilities": ["mail.view"]}, MAIL_VIEW, {}, "settings"),
+    ({"refreshSeconds": 120}, MAIL_VIEW, {}, "refreshSeconds"),
+    ({"material": {}}, MAIL_VIEW, {}, "清单字段"),
+    ({}, {**MAIL_VIEW, "version": True}, {}, "版本"),
+    ({}, {**MAIL_VIEW, "showUnread": "true"}, {}, "showUnread"),
+    ({}, {**MAIL_VIEW, "command": "readAll"}, {}, "入口"),
+    ({}, {**MAIL_VIEW, "startDateSetting": "missing"}, {}, "startDateSetting"),
+    ({}, {**MAIL_VIEW, "aliasesSetting": "start_date"}, {}, "aliasesSetting"),
+    ({}, MAIL_VIEW, {"main.js": b"function refresh() {}"}, "未支持的文件"),
+])
+def test_mail_view_rejects_permissions_mismatches_and_extra_files(plugin, fields, layout, extras, error):
+    with pytest.raises(ValueError, match=error):
+        plugin(fields=mail_manifest(**fields), extras={"mail-view.json": json.dumps(layout).encode(), **extras})
+
+
+@pytest.mark.parametrize("index,field,value,error", [
+    (0, "default", "2026-11-28", "0001-01-01"),
+    (1, "default", '[{"address":"alice@example.test","alias":"Alice"}]', "默认空列表"),
+    (1, "maxItems", 21, "maxItems"),
+    (1, "item", [{"key": "address", "label": "账号", "type": "text", "default": "请输入邮箱"}], "address.*alias"),
+])
+def test_mail_view_rejects_invalid_setting_definitions(plugin, index, field, value, error):
+    fields = mail_manifest()
+    fields["settings"][index][field] = value
+    with pytest.raises(ValueError, match=error):
+        plugin(fields=fields, extras={"mail-view.json": json.dumps(MAIL_VIEW).encode()})
+
+
 def material_manifest(**fields):
     return {
         "name": "材质", "runtime": "material", "owner": "appearance", "entry": "sample.wgsl",
@@ -128,11 +211,15 @@ def test_stable_publish_rejects_material_before_packaging(monkeypatch, tmp_path)
     assert not (tmp_path / "package").exists()
 
 
-def test_preview_publish_packs_reviewed_material_as_community_plugin(monkeypatch, tmp_path):
+@pytest.mark.parametrize("description", [None, "经审核的社区材质简介"])
+def test_preview_publish_packs_reviewed_material_as_community_plugin(monkeypatch, tmp_path, description):
     plugin_id = "cayww.liquid-glass"
     manifest = status_manifest(**material_manifest(id=plugin_id, author="轻九九九（@cayww）", version="1.0.2"))
     files = {"plugin.json": json.dumps(manifest, ensure_ascii=False).encode(),
              "sample.wgsl": WGSL, "cover.png": COVER}
+    descriptions = {"daozai.page-shortcuts": "官方插件简介"}
+    if description is not None:
+        descriptions[plugin_id] = description
 
     def read_main(_repo, *args):
         if args == ("fetch", "origin", "refs/heads/main"):
@@ -145,6 +232,10 @@ def test_preview_publish_packs_reviewed_material_as_community_plugin(monkeypatch
             return b"official-plugins.json"
         if args == ("show", "reviewed-commit:.github/official-plugins.json"):
             return json.dumps(["daozai.page-shortcuts"]).encode()
+        if args == ("ls-tree", "reviewed-commit", "--", ".github/plugin-descriptions.json"):
+            return b"plugin-descriptions.json"
+        if args == ("show", "reviewed-commit:.github/plugin-descriptions.json"):
+            return json.dumps(descriptions).encode()
         pytest.fail(f"材质打包不应继续读取 {args}")
 
     def read_reviewed(_repo, commit, identifier):
@@ -159,8 +250,10 @@ def test_preview_publish_packs_reviewed_material_as_community_plugin(monkeypatch
     monkeypatch.setattr(publish, "git", read_main)
     monkeypatch.setattr(publish, "read_plugin", read_reviewed)
     monkeypatch.setattr(publish, "daozai", pack)
-    commit, version, bundle, official, description = publish.pack_reviewed(tmp_path, "daozai", plugin_id, "preview")
-    assert (commit, version, official, description) == ("reviewed-commit", "1.0.2", False, None)
+    commit, version, bundle, official, packed_description = publish.pack_reviewed(
+        tmp_path, "daozai", plugin_id, "preview",
+    )
+    assert (commit, version, official, packed_description) == ("reviewed-commit", "1.0.2", False, description)
     assert bundle.read_bytes() == b"bundle"
 
 
@@ -172,13 +265,32 @@ def test_owner_output_is_accepted(owner, capabilities):
     submission.check_script(status_manifest(owner=owner, capabilities=capabilities))
 
 
-def test_quota_source_accepts_loopback_submission(plugin, monkeypatch, tmp_path):
+@pytest.mark.parametrize("owner,capability,source", [
+    ("quota", "quota.source", "loopback"),
+    ("status", "status.page", "loopback"),
+    ("status", "status.page", "file"),
+])
+def test_local_source_submission(plugin, monkeypatch, tmp_path, owner, capability, source):
     monkeypatch.setattr(submission, "ROOT", tmp_path)
     manifest, _ = plugin(fields={
-        "owner": "quota", "capabilities": ["quota.source", "timer", "storage", "settings"],
-        "permissions": {"source.read": "loopback"},
+        "owner": owner, "capabilities": [capability, "timer", "storage", "settings"],
+        "permissions": {"source.read": source},
+        "refreshSeconds": 60,
     }, check_pr=True)
-    assert manifest["permissions"] == {"source.read": "loopback"}
+    assert manifest["permissions"] == {"source.read": source}
+
+
+@pytest.mark.parametrize("source", ["loopback", "file"])
+@pytest.mark.parametrize("fields,error", [
+    ({"owner": "tasks", "capabilities": ["card", "status.page"]}, "权限"),
+    ({"network": {"hosts": ["status.example.test"]}}, "network"),
+    ({"attribution": {"label": "本机数据"}}, "attribution"),
+    ({"refreshSeconds": 59}, "refreshSeconds"),
+])
+def test_local_status_source_keeps_permission_boundaries(source, fields, error):
+    manifest = {"permissions": {"source.read": source}, **fields}
+    with pytest.raises(ValueError, match=error):
+        submission.check_script(status_manifest(**manifest))
 
 
 def test_quota_source_accepts_reviewed_https_shape():
@@ -197,7 +309,6 @@ def test_quota_source_accepts_reviewed_https_shape():
     ({"permissions": {"source.read": "loopback"}, "capabilities": ["quota.source", "status.page", "action"],
       "network": {"hosts": ["quota.example.test"]}}, "回环"),
     ({"permissions": {"source.read": "loopback"}, "attribution": {"label": "本机服务"}}, "回环"),
-    ({"owner": "status", "capabilities": ["status.page"], "permissions": {"source.read": "loopback"}}, "回环"),
     ({"owner": "status", "capabilities": ["status.page", "quota.source"]}, "quota.source"),
 ])
 def test_rejects_incorrect_quota_source_permissions(fields, error):
@@ -226,7 +337,7 @@ def test_rejects_incorrect_quota_source_permissions(fields, error):
     ({"minRefreshSeconds": True}, "minRefreshSeconds"),
     ({"network": []}, "network"),
     ({"attribution": "数据来源"}, "attribution"),
-    ({"permissions": {"source.read": "file"}}, "permissions"),
+    ({"permissions": {"source.read": "file", "other": True}}, "permissions"),
 ])
 def test_rejects_manifest_rules(fields, error):
     with pytest.raises(ValueError, match=error):
@@ -410,6 +521,12 @@ def test_accepts_package_data_at_limits(plugin):
     names = [f"data{i}.json" for i in range(4)]
     _, files = plugin(fields={"data": names}, extras={name: b"0" + b" " * (64 * KIB - 1) for name in names})
     assert sum(len(files[name]) for name in names) == 256 * KIB
+
+
+def test_script_accepts_custom_data_named_mail_view(plugin):
+    source = b'{"version":2,"version":1}'.ljust(4 * KIB + 1)
+    _, files = plugin(fields={"data": ["mail-view.json"]}, extras={"mail-view.json": source})
+    assert files["mail-view.json"] == source
 
 
 @pytest.mark.parametrize("kind, count, byte_limit, expected", [
