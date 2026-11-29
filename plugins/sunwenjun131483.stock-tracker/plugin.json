@@ -3,12 +3,16 @@
   "name": "自选股盯盘",
   "titleAccent": "盯盘",
   "author": "Sun",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",
   "cover": "cover.png",
   "owner": "status",
+  "navigationIcon": {
+    "path": "M4 18 L10 11 L14 14 L20 7",
+    "background": "#3D7DD6"
+  },
   "capabilities": [
     "status.page",
     "status.canvas",
