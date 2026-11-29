@@ -103,8 +103,12 @@ function computeState(input) {
     let pickM = Math.round(clampInt(savedPick.m, 0, 59, 0) / 5) * 5 % 60;
     let pickTimes = parseTimes((Array.isArray(savedPick.times) ? savedPick.times : []).join(" "));
     let pickEcho = false;
+    const CONFIRM_TTL = 300;
     const savedConfirm = saved.confirm && typeof saved.confirm === 'object' ? saved.confirm : {};
-    let confirmId = typeof savedConfirm.id === 'string' && Math.abs(now - Number(savedConfirm.at)) <= 190
+    let confirmAt = Number(savedConfirm.at);
+    if (!Number.isFinite(confirmAt) || confirmAt <= 0) confirmAt = 0;
+    let confirmId = typeof savedConfirm.id === 'string' && confirmAt > 0 && now >= confirmAt
+        && now - confirmAt <= CONFIRM_TTL
         && meds.some(med => med.id === savedConfirm.id) ? savedConfirm.id : null;
     let listTop = clampInt(saved.top, 0, 999, 0);
 
@@ -112,7 +116,11 @@ function computeState(input) {
     const form = (input.action && input.action.form) || {};
     let alert;
     let notice;
-    if (!(actionId.startsWith('del-') || actionId.startsWith('dcf-') || actionId === 'dcn')) confirmId = null;
+    // 定时刷新（actionId 为空）不动确认态，只有用户点了别的操作才收起
+    if (actionId && !(actionId.startsWith('del-') || actionId.startsWith('dcf-') || actionId === 'dcn')) {
+        confirmId = null;
+        confirmAt = 0;
+    }
 
     const readForm = () => ({
         name: clean(form.name, 24),
@@ -164,14 +172,17 @@ function computeState(input) {
             alert = "这味药已经不在了";
         }
         confirmId = null;
+        confirmAt = 0;
     } else if (actionId === "dcn") {
         confirmId = null;
+        confirmAt = 0;
         alert = "已取消，没有删除";
     } else if (actionId.startsWith("del-")) {
         const id = actionId.slice(4);
         const target = meds.find(med => med.id === id) || null;
         if (target) {
             confirmId = id;
+            confirmAt = now;
             alert = "删「" + target.name + "」？点下面确认";
         } else {
             alert = "这味药已经不在了";
@@ -236,7 +247,7 @@ function computeState(input) {
         if (!target) {
             alert = name ? "列表里没有「" + name + "」" : "先在名称框填上要标记的药品";
         } else {
-            const own = buildSlots().filter(slot => slot.med.id === target.id);
+            const own = buildSlots(today).filter(slot => slot.med.id === target.id);
             const pick = own.filter(slot => !taken[slot.key]).sort((a, b) => a.at - b.at)[0]
                 || own.sort((a, b) => Math.abs(a.at - now) - Math.abs(b.at - now))[0];
             if (pick) {
@@ -248,13 +259,15 @@ function computeState(input) {
         }
     }
 
-    function buildSlots() {
+    const yesterday = today ? shiftDay(today, -1) : "";
+
+    function buildSlots(day) {
         const list = [];
-        if (!today) return list;
+        if (!day) return list;
         for (const med of meds) {
             if (med.paused) continue;
             for (const time of med.times) {
-                list.push({ med, time, at: slotAt(today, tzOffset, time), key: `${med.id}|${today}|${time}` });
+                list.push({ med, time, at: slotAt(day, tzOffset, time), key: `${med.id}|${day}|${time}` });
             }
         }
         list.sort((a, b) => a.at - b.at);
@@ -262,7 +275,7 @@ function computeState(input) {
     }
 
 
-    const slots = buildSlots();
+    const slots = buildSlots(today);
     const totalCount = slots.length;
     const doneCount = slots.filter(slot => taken[slot.key]).length;
     const medDone = {};
@@ -271,17 +284,31 @@ function computeState(input) {
         medDone[med.id] = own.length > 0 && own.every(slot => taken[slot.key]);
     }
 
-    const due = slots.find(slot => !taken[slot.key] && !fired[slot.key]
-        && now >= slot.at && now < slot.at + windowSec) || null;
-    if (due && !notice) {
-        fired[due.key] = now;
+    // 到期项：当天的时段 + 前一天还没过容错窗口的时段（防止冬季/跨午夜漏提醒）
+    const dueList = [];
+    const collectDue = (list) => {
+        for (const slot of list) {
+            if (taken[slot.key] || fired[slot.key]) continue;
+            if (now >= slot.at && now < slot.at + windowSec) dueList.push(slot);
+        }
+    };
+    collectDue(slots);
+    if (yesterday) collectDue(buildSlots(yesterday));
+    dueList.sort((a, b) => a.at - b.at);
+    const due = dueList[0] || null;
+    if (due) {
+        for (const slot of dueList) fired[slot.key] = now;
+        const sameTime = dueList.every(slot => slot.time === due.time);
+        const names = dueList.slice(0, 3).map(slot => slot.med.name
+            + (slot.med.dose ? " " + slot.med.dose : dueList.length === 1 ? " 按医嘱" : ""));
+        if (dueList.length > 3) names.push("等 " + dueList.length + " 味");
         notice = {
             id: due.key.replace(/\|/g, "-"),
             title: "该吃药了",
-            body: due.med.name + (due.med.dose ? " " + due.med.dose : " 按医嘱") + " · " + due.time
+            body: clampText(names.join("、") + (sameTime ? " · " + due.time : ""), 64)
         };
+        if (!alert) alert = clampText("现在该吃 " + names.join("、"), 48);
     }
-    if (due && !alert) alert = "现在该吃 " + due.med.name + (due.med.dose ? " " + due.med.dose : "");
 
     let next = null;
     const consider = (at, day, med, time) => {
@@ -314,6 +341,7 @@ function computeState(input) {
         meds, fired, taken, slots, totalCount, doneCount, medDone,
         pickH, pickM, pickTimes, pickEcho,
         confirmTarget: confirmId ? meds.find(med => med.id === confirmId) || null : null,
+        confirmAt,
         top: listTop,
         formEcho: actionId && (form.name || form.dose || formMode(actionId) === "clear")
             ? { name: clean(form.name, 24), dose: clean(form.dose, 16) } : null,
@@ -587,7 +615,7 @@ function buildOutput(input) {
             meds: state.meds, next_id: state.nextId,
             fired: state.fired, taken: state.taken,
             pick: { h: state.pickH, m: state.pickM, times: state.pickTimes },
-            confirm: state.confirmTarget ? { id: state.confirmTarget.id, at: state.now } : null,
+            confirm: state.confirmTarget ? { id: state.confirmTarget.id, at: state.confirmAt } : null,
             top: state.top,
         }
     };
