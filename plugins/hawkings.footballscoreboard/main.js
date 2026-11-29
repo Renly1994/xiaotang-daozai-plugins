@@ -3,6 +3,8 @@
 // 关注球队在比分牌详情页的「选球队」里点选，支持全部 112 支球队与队徽。
 
 const ACCENT = "#35D07F";
+const SELECTED_FILL = "#D6F5E3";
+const SELECTED_INK = "#07301E";
 const PRE_COLOR = "#63A9FF";
 const DANGER = "#FF7A7A";
 const MINUTE = 60;
@@ -10,7 +12,10 @@ const DAY_MS = 86400000;
 const WEEK_MS = 7 * DAY_MS;
 const CACHE_TTL_MS = 20 * 60 * 1000;
 const LIVE_MAX_AGE_MS = 12 * 60 * 60 * 1000;
-const FOLLOW_LIMIT = 12;
+// 一支球队的比赛开球后，赛程快照里没有对应实时数据时，按这个窗口判断「可能正在进行」。
+const LIVE_WINDOW_MS = 120 * 60 * 1000;
+const LIVE_CHUNK_LIMIT = 3;
+const FOLLOW_LIMIT = 6;
 
 // 中文名 -> ESPN 英文队名关键字。英文名可直接填，不必查表。
 const ALIASES = {
@@ -131,7 +136,7 @@ const TEAM_CN = {
 };
 // 选球队页展示正式全名；状态页仍用上面的常用简称，避免比分卡过挤。
 const TEAM_FULL = Object.assign({}, TEAM_CN, {
-    "349": "AFC伯恩茅斯", "331": "布莱顿霍夫阿尔比恩", "388": "考文垂城",
+    "349": "伯恩茅斯", "331": "布莱顿", "388": "考文垂城",
     "373": "伊普斯维奇城", "382": "曼彻斯特城", "360": "曼彻斯特联",
     "361": "纽卡斯尔联", "367": "托特纳姆热刺",
     "127": "汉堡SV", "2950": "美因茨05", "11420": "RB莱比锡",
@@ -144,6 +149,82 @@ const FULL_NAME_IDS = new Set([
     "110", "103", "111", "124", "132", "11420", "131", "137", "160", "180",
     "2052", "21355", "131704", "22198", "7521", "15515", "977", "22199", "8239", "21506"
 ]);
+const CUP_TEAMS = {
+    "100": "努曼西亚",
+    "119": "维罗纳",
+    "121": "波鸿",
+    "129": "柏林赫塔",
+    "130": "凯泽斯劳滕",
+    "139": "阿贾克斯",
+    "142": "费耶诺德",
+    "147": "奈梅亨",
+    "148": "埃因霍温",
+    "152": "特温特",
+    "256": "凯尔特人",
+    "262": "哈茨",
+    "387": "布拉德福德城",
+    "432": "加拉塔萨雷",
+    "433": "布拉格斯巴达",
+    "435": "奥林匹亚科斯",
+    "436": "费内巴切",
+    "437": "波尔图",
+    "441": "安德莱赫特",
+    "443": "帕纳辛奈科斯",
+    "490": "索菲亚列夫斯基",
+    "493": "顿涅茨克矿工",
+    "494": "布拉格斯拉维亚",
+    "510": "维京",
+    "521": "布拉迪斯拉发",
+    "570": "布鲁日",
+    "597": "萨格勒布迪纳摩",
+    "617": "奥莫尼亚",
+    "622": "费伦茨瓦罗斯",
+    "887": "AEK雅典",
+    "987": "利勒斯特罗姆",
+    "1895": "贝西克塔斯",
+    "2250": "葡萄牙体育",
+    "2790": "萨尔茨堡红牛",
+    "2923": "巴勒莫",
+    "2980": "博德闪耀",
+    "3746": "格拉茨风暴",
+    "3812": "达姆施塔特",
+    "3891": "弗利特伍德",
+    "4050": "克雷莫内塞",
+    "4411": "林茨",
+    "5401": "哈恩",
+    "5419": "卡塔赫纳",
+    "5464": "波图加莱特",
+    "5807": "圣吉罗斯联合",
+    "6856": "塞斯陶",
+    "7017": "德累斯顿迪纳摩",
+    "7884": "荷尔斯泰因基尔",
+    "8089": "克拉约瓦大学",
+    "9449": "安特克拉",
+    "11505": "雅盖隆",
+    "11706": "比尔森胜利",
+    "12587": "阿莫雷别塔",
+    "13083": "贝尔谢巴工人",
+    "17570": "托雷拉韦加",
+    "17856": "林肯红魔",
+    "19246": "里加",
+    "20024": "亚美尼亚阿拉拉特",
+    "20025": "伊比利亚1999",
+    "20028": "考纳斯绿林",
+    "20301": "米亚尔比",
+    "20703": "埃斯卡尔德斯国际",
+    "20710": "巴尼亚卢卡战士",
+    "20821": "科里亚",
+    "21290": "欧罗巴",
+    "21615": "托雷嫩塞",
+    "21717": "帕索竞技",
+    "21922": "萨巴赫",
+    "22080": "阿罗萨",
+    "22430": "埃斯特雷马杜拉",
+    "22439": "阿维拉",
+    "131470": "雷乌斯"
+};
+const CUP_CREST_IDS = new Set(["100", "119", "121", "129", "130", "139", "142", "147", "148", "152", "256", "262", "387", "432", "433", "435", "436", "437", "441", "443", "490", "493", "494", "510", "521", "570", "597", "617", "622", "887", "987", "1895", "2250", "2790", "2923", "2980", "3746", "3812", "3891", "4050", "4411", "5419", "5807", "7017", "7884", "8089", "11505", "11706", "12587", "13083", "17856", "19246", "20024", "20025", "20028", "20301", "20703", "20710", "21615", "21922"]);
+
 const CREST_IDS = new Set(["349", "359", "362", "337", "331", "363", "388", "384", "368", "370", "306", "373", "357", "364", "382", "360", "361", "393", "366", "367", "96", "93", "1068", "83", "85", "90", "3751", "88", "2922", "1538", "99", "97", "87", "101", "244", "86", "89", "243", "94", "102", "103", "104", "105", "107", "2925", "2572", "109", "4057", "3263", "110", "111", "112", "113", "4007", "114", "115", "3997", "239", "118", "17530", "598", "131", "132", "124", "268", "125", "3841", "122", "127", "2950", "11420", "126", "3307", "10388", "133", "7911", "134", "137", "172", "174", "7868", "6997", "3236", "2697", "175", "166", "273", "167", "176", "2502", "6851", "160", "169", "180", "179", "170", "2052", "21355", "131704", "22537", "8240", "131705", "21910", "22198", "7521", "15515", "977", "22199", "8239", "21506", "22536", "18203"]);
 const TEAM_LEAGUE = {"349":"epl","359":"epl","362":"epl","337":"epl","331":"epl","363":"epl","388":"epl","384":"epl","368":"epl","370":"epl","306":"epl","373":"epl","357":"epl","364":"epl","382":"epl","360":"epl","361":"epl","393":"epl","366":"epl","367":"epl","96":"laliga","93":"laliga","1068":"laliga","83":"laliga","85":"laliga","90":"laliga","3751":"laliga","88":"laliga","2922":"laliga","1538":"laliga","99":"laliga","97":"laliga","87":"laliga","101":"laliga","244":"laliga","86":"laliga","89":"laliga","243":"laliga","94":"laliga","102":"laliga","103":"seriea","104":"seriea","105":"seriea","107":"seriea","2925":"seriea","2572":"seriea","109":"seriea","4057":"seriea","3263":"seriea","110":"seriea","111":"seriea","112":"seriea","113":"seriea","4007":"seriea","114":"seriea","115":"seriea","3997":"seriea","239":"seriea","118":"seriea","17530":"seriea","598":"bundesliga","131":"bundesliga","132":"bundesliga","124":"bundesliga","268":"bundesliga","125":"bundesliga","3841":"bundesliga","122":"bundesliga","127":"bundesliga","2950":"bundesliga","11420":"bundesliga","126":"bundesliga","3307":"bundesliga","10388":"bundesliga","133":"bundesliga","7911":"bundesliga","134":"bundesliga","137":"bundesliga","172":"ligue1","174":"ligue1","7868":"ligue1","6997":"ligue1","3236":"ligue1","2697":"ligue1","175":"ligue1","166":"ligue1","273":"ligue1","167":"ligue1","176":"ligue1","2502":"ligue1","6851":"ligue1","160":"ligue1","169":"ligue1","180":"ligue1","179":"ligue1","170":"ligue1","2052":"csl","21355":"csl","131704":"csl","22537":"csl","8240":"csl","131705":"csl","21910":"csl","22198":"csl","7521":"csl","15515":"csl","977":"csl","22199":"csl","8239":"csl","21506":"csl","22536":"csl","18203":"csl"};
 const LEAGUE_TEAMS = {
@@ -204,7 +285,10 @@ CN_BY_ALIAS["china"] = "中国";
 CN_BY_ALIAS["china pr"] = "中国";
 
 function cnName(team) {
-    if (team && team.id && TEAM_CN[team.id]) return TEAM_CN[team.id];
+    if (team && team.id) {
+        if (TEAM_CN[team.id]) return TEAM_CN[team.id];
+        if (CUP_TEAMS[team.id]) return CUP_TEAMS[team.id];
+    }
     const hay = norm([team.name, team.short].join(" "));
     let best = "";
     let bestLength = 0;
@@ -313,15 +397,16 @@ function listRows(value) {
 
 function teamFromId(id) {
     const key = clean(id);
+    const name = TEAM_CN[key] || CUP_TEAMS[key] || "未知球队";
     return {
         id: key,
-        name: TEAM_CN[key] || key,
-        short: TEAM_CN[key] || key,
+        name,
+        short: TEAM_CN[key] || CUP_TEAMS[key] || "未知",
         abbr: "",
         location: "",
         score: 0,
         pens: 0,
-        crest: CREST_IDS.has(key) ? `crests/${key}.png` : ""
+        crest: CREST_IDS.has(key) || CUP_CREST_IDS.has(key) ? `crests/${key}.png` : "crests/_missing.png"
     };
 }
 
@@ -402,10 +487,12 @@ function scoreOf(value) {
 
 function teamOf(competitor) {
     const team = competitor.team || {};
+    const id = clean(team.id);
+    const cn = TEAM_CN[id] || CUP_TEAMS[id] || "";
     return {
-        id: clean(team.id),
-        name: clean(team.displayName) || clean(team.name) || "未知球队",
-        short: clean(team.shortDisplayName) || clean(team.displayName) || "未知",
+        id,
+        name: cn || clean(team.displayName) || clean(team.name) || "未知球队",
+        short: cn || clean(team.shortDisplayName) || clean(team.displayName) || "未知",
         abbr: clean(team.abbreviation),
         location: clean(team.location),
         score: scoreOf(competitor.score),
@@ -415,7 +502,8 @@ function teamOf(competitor) {
 }
 
 function crestOf(team) {
-    return team && team.id && CREST_IDS.has(team.id) ? `crests/${team.id}.png` : "";
+    if (!team || !team.id) return "crests/_missing.png";
+    return CREST_IDS.has(team.id) || CUP_CREST_IDS.has(team.id) ? `crests/${team.id}.png` : "crests/_missing.png";
 }
 
 function matchState(status) {
@@ -440,12 +528,85 @@ function leagueOf(event, competition) {
     if (lower.includes("champions league")) return "欧冠";
     if (lower.includes("europa league")) return "欧联";
     if (lower.includes("conference league")) return "欧协联";
+    if (lower.includes("copa del rey")) return "国王杯";
+    if (lower.includes("coppa italia")) return "意大利杯";
+    if (lower.includes("dfb pokal")) return "德国杯";
+    if (lower.includes("coupe de france")) return "法国杯";
+    if (lower.includes("league cup") || lower.includes("carabao")) return "联赛杯";
+    if (lower.includes("fa cup")) return "足总杯";
+    if (lower.includes("afc champions")) return "亚冠";
     if (lower.includes("world cup")) return "世界杯";
     if (lower.includes("super league")) return "中超";
     return note ? cut(note, 14) : "国际赛事";
 }
 
 const ROUND_LEAGUES = new Set(["英超", "西甲", "意甲", "德甲", "法甲", "中超"]);
+
+const CUP_ROUND_TEXT = {
+    "league-phase": "联赛阶段",
+    "group-stage": "小组赛",
+    "round-of-64": "64强",
+    "round-of-32": "32强",
+    "round-of-16": "16强",
+    "quarterfinals": "1/4决赛",
+    "quarter-finals": "1/4决赛",
+    "semifinals": "半决赛",
+    "semi-finals": "半决赛",
+    "final": "决赛",
+    "playoffs": "附加赛",
+    "play-off": "附加赛",
+    "qualifying": "资格赛"
+};
+const CUP_ROUND_NUM = {
+    first: "1", second: "2", third: "3", fourth: "4",
+    fifth: "5", sixth: "6", seventh: "7", eighth: "8"
+};
+
+// 内置赛程里杯赛没有单独存轮次；按 ESPN 赛程日期补上阶段，避免首页只显示杯赛名。
+const CUP_STAGE_BY_DATE = {
+    "德国杯|20261201": "16强",
+    "德国杯|20261202": "16强",
+    "国王杯|20261201": "第2轮",
+    "国王杯|20261202": "第2轮",
+    "国王杯|20261203": "第2轮",
+    "联赛杯|20261215": "1/4决赛",
+    "联赛杯|20261216": "1/4决赛",
+    "联赛杯|20261217": "1/4决赛",
+    "欧冠|20261208": "联赛阶段",
+    "欧冠|20261209": "联赛阶段",
+    "欧冠|20270119": "联赛阶段",
+    "欧冠|20270120": "联赛阶段",
+    "欧冠|20270127": "联赛阶段",
+    "欧联|20261126": "联赛阶段",
+    "欧联|20261210": "联赛阶段",
+    "欧联|20270121": "联赛阶段",
+    "欧联|20270128": "联赛阶段",
+    "欧协联|20261126": "联赛阶段",
+    "欧协联|20261210": "联赛阶段",
+    "欧协联|20261217": "联赛阶段",
+    "意大利杯|20261201": "16强",
+    "意大利杯|20261202": "16强",
+    "意大利杯|20261203": "16强",
+    "意大利杯|20261215": "16强",
+    "意大利杯|20261216": "16强",
+    "意大利杯|20270112": "16强",
+    "意大利杯|20270113": "16强",
+    "意大利杯|20270126": "16强"
+};
+
+function cupRoundText(event) {
+    const slug = String((event && event.season && event.season.slug) || "").toLowerCase();
+    if (CUP_ROUND_TEXT[slug]) return CUP_ROUND_TEXT[slug];
+    const ordinal = slug.match(/^([a-z]+)-round$/);
+    if (ordinal && CUP_ROUND_NUM[ordinal[1]]) return `第${CUP_ROUND_NUM[ordinal[1]]}轮`;
+    return "";
+}
+
+function roundTextOf(league, event, round) {
+    if (round > 0) return `第${round}轮`;
+    if (!ROUND_LEAGUES.has(league)) return cupRoundText(event);
+    return "";
+}
 
 function recordRound(competition) {
     const competitors = competition && Array.isArray(competition.competitors) ? competition.competitors : [];
@@ -461,9 +622,10 @@ function recordRound(competition) {
 }
 
 function fixtureRound(homeId, awayId, date) {
-    const day = String(date || "").slice(0, 10);
+    const iso = String(date || "");
+    const dayKey = Number(iso.slice(2, 4) + iso.slice(5, 7) + iso.slice(8, 10));
     for (const row of fixtureRows(homeId)) {
-        if (String(row.d).slice(0, 10) !== day) continue;
+        if (Math.floor(row.k / 10000) !== dayKey) continue;
         if (row.h === homeId && row.a === awayId) return Number(row.r) || 0;
     }
     return 0;
@@ -494,7 +656,9 @@ function buildMatch(event, whoList, today, offset, now, whoById) {
     if (state === "pre") {
         if (local.day < today || local.day > shiftDay(today, 7)) return null;
     } else if (state !== "in") {
-        if (local.day !== today && local.day !== shiftDay(today, 1)) return null;
+        // 完场放宽到昨天：跨午夜的比赛结束后，主卡还要继续显示一小时。
+        if (local.day !== today && local.day !== shiftDay(today, 1) &&
+            !(state === "post" && local.day === shiftDay(today, -1))) return null;
     }
     if (state === "in" && Number.isFinite(kickoff) && now && now - kickoff > LIVE_MAX_AGE_MS) return null;
     const detail = clean(status.detail) || clean(status.shortDetail);
@@ -502,6 +666,23 @@ function buildMatch(event, whoList, today, offset, now, whoById) {
     const round = state === "pre" && ROUND_LEAGUES.has(league)
         ? (fixtureRound(home.id, away.id, event.date) || recordRound(competition))
         : 0;
+    const roundText = roundTextOf(league, event, round);
+    // 进球流水：只取有进球的事件，用英文名 + 分钟，主卡直播时滚动显示。
+    let goals = [];
+    const detailList = (competition && competition.details) || [];
+    if (detailList.length) {
+        const scored = [];
+        for (const item of detailList) {
+            if (!item || !item.scoringPlay || item.shootout) continue;
+            const who = item.athletesInvolved && item.athletesInvolved[0];
+            const name = clean(who && (who.shortName || who.displayName));
+            const time = clean(item.clock && item.clock.displayValue);
+            if (!name) continue;
+            scored.push(time ? `${name} ${time}` : name);
+        }
+        if (scored.length > 10) scored.splice(0, scored.length - 10);
+        goals = scored;
+    }
     return {
         id: String(event.id || competition.id || `${local.day}-${home.abbr}-${away.abbr}`),
         day: local.day,
@@ -512,6 +693,8 @@ function buildMatch(event, whoList, today, offset, now, whoById) {
         clock: Number((event.status && event.status.clock) || (competition.status && competition.status.clock)) || 0,
         league,
         round,
+        roundText,
+        goals,
         venue: clean(competition.venue && competition.venue.fullName),
         home,
         away,
@@ -522,8 +705,9 @@ function buildMatch(event, whoList, today, offset, now, whoById) {
     };
 }
 
-// 主记分板最多 6 场，中超和欧冠各最多 4 场；只解析关注球队所在的直播事件，同源最多一场，避免整块 JSON 解析。
-const BOARD_KEYS = ["board", "chn", "ucl"];
+// 主记分板 17 场覆盖英超/西甲/意甲/德甲（欧冠比赛日会被欧冠占满），中超、法甲各走一路独立分片；
+// 只解析关注球队所在的直播事件，避免整块 JSON 解析。
+const BOARD_KEYS = ["board", "chn", "fra"];
 
 function cacheAgeText(at, now) {
     const minutes = Math.max(1, Math.floor((now - at) / 60000));
@@ -567,7 +751,7 @@ function parseSources(sources, whoList, today, offset, now, storage) {
         if (status === "ready") {
             let data = null;
             try {
-                data = pickEvents(source.text || "", whoList);
+                data = pickEvents(source.text || "", whoList, true);
             } catch (error) {
                 data = null;
             }
@@ -642,7 +826,8 @@ function parseSources(sources, whoList, today, offset, now, storage) {
 }
 
 function fixtureMatch(item, whoList, offset) {
-    const kickoff = Date.parse(item.d);
+    const iso = rowDate(item);
+    const kickoff = Date.parse(iso);
     if (!Number.isFinite(kickoff)) return null;
     const home = teamFromId(item.h);
     const away = teamFromId(item.a);
@@ -651,34 +836,151 @@ function fixtureMatch(item, whoList, offset) {
     const homeWho = whoList.find(who => who.id && who.id === item.h);
     const awayWho = whoList.find(who => who.id && who.id === item.a);
     if (!homeWho && !awayWho) return null;
-    const local = localParts(item.d, offset);
+    const league = clean(item.l) || "联赛";
+    const local = localParts(iso, offset);
+    const round = Number(item.r) || 0;
+    const fixtureStage = ROUND_LEAGUES.has(league)
+        ? roundTextOf(league, null, round)
+        : (CUP_STAGE_BY_DATE[`${league}|${local.day.replace(/-/g, "")}`] || "");
     return {
-        id: String(item.id || `${item.d}-${item.h}-${item.a}`),
+        id: String(item.id || `${iso}-${item.h}-${item.a}`),
         day: local.day,
         time: local.time,
         kickoff,
         state: "pre",
         detail: "未开赛",
         clock: 0,
-        league: clean(item.l) || "联赛",
-        round: Number(item.r) || 0,
+        league,
+        round,
+        roundText: fixtureStage,
         venue: "",
         home,
         away,
         homeWho,
         awayWho,
-        labelHome: homeWho ? (homeWho.label || TEAM_CN[home.id] || home.short) : (TEAM_CN[home.id] || home.short),
-        labelAway: awayWho ? (awayWho.label || TEAM_CN[away.id] || away.short) : (TEAM_CN[away.id] || away.short),
+        labelHome: homeWho ? (homeWho.label || TEAM_CN[home.id] || CUP_TEAMS[home.id] || home.short) : (TEAM_CN[home.id] || CUP_TEAMS[home.id] || home.short),
+        labelAway: awayWho ? (awayWho.label || TEAM_CN[away.id] || CUP_TEAMS[away.id] || away.short) : (TEAM_CN[away.id] || CUP_TEAMS[away.id] || away.short),
         bundled: true
+    };
+}
+
+// 关注球队的比赛按打包赛程该在踢，实时源里却没有这场（例如 ESPN 聚合记分板没覆盖到这个联赛）：
+// 不能退回「下一场」，否则看起来像没在踢。这里把这场按进行中标出来，比分留空并缩短刷新周期。
+function liveGapMatch(teams, board, offset, now) {
+    // 打包赛程的时间串是 UTC 的 "YYYY-MM-DDTHH:MMZ"，直接比字符串比逐行 Date.parse 省时间。
+    const nowKey = stampKey(now);
+    const openKey = stampKey(now - LIVE_WINDOW_MS);
+    for (const team of teams) {
+        const rows = fixtureRows(team.id);
+        for (const item of rows) {
+            if (item.k > nowKey) break;
+            if (item.k < openKey) continue;
+            const kickoff = Date.parse(rowDate(item));
+            if (!Number.isFinite(kickoff)) continue;
+            const known = board.matches.some(match =>
+                (String(match.home.id) === String(team.id) || String(match.away.id) === String(team.id)) &&
+                Number.isFinite(match.kickoff) && Math.abs(match.kickoff - kickoff) < 12 * 60 * 60 * 1000);
+            if (known) continue;
+            const match = fixtureMatch(item, teams, offset);
+            if (!match) continue;
+            match.state = "in";
+            match.detail = "";
+            match.clock = 0;
+            match.liveGap = true;
+            match.home.score = null;
+            match.away.score = null;
+            return match;
+        }
+    }
+    return null;
+}
+
+// 完赛保留：主卡在比赛结束后继续显示最终比分一小时，之后才切回下一场。
+const FINISH_RETAIN_MS = 60 * 60 * 1000;
+const FINISH_KEEP_MS = 6 * 60 * 60 * 1000;
+
+function trackFinished(storage, board, now) {
+    const byId = {};
+    for (const rec of storage.finished) byId[rec.id] = rec;
+    for (const match of board.matches) {
+        if (match.state !== "post" || match.cached) continue;
+        if (!match.homeWho && !match.awayWho) continue;
+        if (!Number.isFinite(match.home.score) || !Number.isFinite(match.away.score)) continue;
+        const id = String(match.id);
+        const kickoff = Number(match.kickoff);
+        const rec = byId[id];
+        if (rec) {
+            rec.hs = match.home.score;
+            rec.as = match.away.score;
+            if (Array.isArray(match.goals)) rec.goals = match.goals;
+            continue;
+        }
+        byId[id] = {
+            id,
+            h: String(match.home.id),
+            a: String(match.away.id),
+            hs: match.home.score,
+            as: match.away.score,
+            league: String(match.league || ""),
+            round: Number(match.round) || 0,
+            roundText: String(match.roundText || ""),
+            kickoff: Number.isFinite(kickoff) ? kickoff : now,
+            // 结束时刻按开球 + 120 分钟估算，首次看到完赛时定格，避免一直往后推。
+            end: Math.min(now, (Number.isFinite(kickoff) ? kickoff : now) + 120 * 60000),
+            goals: Array.isArray(match.goals) ? match.goals : []
+        };
+    }
+    return Object.keys(byId).map(key => byId[key])
+        .filter(rec => now - rec.end < FINISH_KEEP_MS)
+        .sort((a, b) => b.end - a.end)
+        .slice(0, 8);
+}
+
+function finishedCard(rec, whoList, offset) {
+    const home = teamFromId(rec.h);
+    const away = teamFromId(rec.a);
+    home.score = rec.hs;
+    away.score = rec.as;
+    home.crest = crestOf(home);
+    away.crest = crestOf(away);
+    const iso = new Date(rec.kickoff).toISOString();
+    const local = localParts(iso, offset);
+    const homeWho = whoList.find(who => who.id && who.id === rec.h) || null;
+    const awayWho = whoList.find(who => who.id && who.id === rec.a) || null;
+    return {
+        id: rec.id,
+        day: local.day,
+        time: local.time,
+        kickoff: rec.kickoff,
+        state: "post",
+        detail: "完场",
+        clock: 0,
+        league: rec.league || "联赛",
+        round: rec.round,
+        roundText: rec.roundText,
+        venue: "",
+        home,
+        away,
+        homeWho,
+        awayWho,
+        labelHome: homeWho ? (homeWho.label || TEAM_CN[home.id] || CUP_TEAMS[home.id] || home.short) : (TEAM_CN[home.id] || CUP_TEAMS[home.id] || home.short),
+        labelAway: awayWho ? (awayWho.label || TEAM_CN[away.id] || CUP_TEAMS[away.id] || away.short) : (TEAM_CN[away.id] || CUP_TEAMS[away.id] || away.short),
+        goals: Array.isArray(rec.goals) ? rec.goals : [],
+        finishedRetain: true
     };
 }
 
 function fixtureNextMatches(teams, today, offset, now, seenIds, maxKick) {
     const out = [];
+    // 打包赛程的时间串是 UTC 的 "YYYY-MM-DDTHH:MMZ"，先按字符串筛掉不可能的行，省下逐行 Date.parse。
+    const nowKey = stampKey(now);
+    const maxKey = stampKey(maxKick);
     for (const team of teams) {
         const rows = fixtureRows(team.id);
         for (const item of rows) {
-            const kickoff = Date.parse(item.d);
+            if (item.k < nowKey) continue;
+            if (item.k > maxKey) break;
+            const kickoff = Date.parse(rowDate(item));
             if (!Number.isFinite(kickoff)) continue;
             // 只认未来一周内的比赛；刚好过了开球时间的不能算「下一场」。
             if (kickoff < now || kickoff > maxKick) continue;
@@ -691,6 +993,8 @@ function fixtureNextMatches(teams, today, offset, now, seenIds, maxKick) {
             out.push(match);
             break;
         }
+        // 首页只列「主卡 + 3 行」，够用就停，别为看不见的行继续扫赛程。
+        if (out.length >= 4) break;
     }
     return out;
 }
@@ -709,6 +1013,7 @@ function sortMatches(matches) {
 
 function summarize(match, today) {
     if (match.state === "in") {
+        if (match.liveGap) return `${match.labelHome} vs ${match.labelAway} · 进行中`.trim();
         return `${match.labelHome} ${match.home.score}-${match.away.score} ${match.labelAway} ${match.detail || "LIVE"}`.trim();
     }
     if (match.state === "pre") {
@@ -720,14 +1025,18 @@ function summarize(match, today) {
     return `${match.labelHome} ${match.home.score}-${match.away.score} ${match.labelAway} 完场${match.cached ? ` · 缓存 ${match.cacheAge || ""}` : ""}`.trim();
 }
 
+function charWidth(code, size) {
+    if ((code >= 0x2e80 && code <= 0x9fff) || (code >= 0xff00 && code <= 0xffef)) return size;
+    if (code === 32 || code === 105 || code === 108 || code === 73 || code === 49 ||
+        code === 46 || code === 44 || code === 58 || code === 59 || code === 39 || code === 124) return size * 0.32;
+    return size * 0.58;
+}
+
+// 逐字码判断宽度：不逐字符跑正则，QuickJS 里快很多。
 function measure(text, size) {
+    const value = String(text);
     let width = 0;
-    for (const char of String(text)) {
-        if (/[\u2e80-\u9fff\uff00-\uffef]/.test(char)) width += size;
-        else if (char === " ") width += size * 0.32;
-        else if (/[ilI1.,:;'|]/.test(char)) width += size * 0.32;
-        else width += size * 0.58;
-    }
+    for (let i = 0; i < value.length; i += 1) width += charWidth(value.charCodeAt(i), size);
     return width;
 }
 
@@ -739,17 +1048,25 @@ function statePill(match, today) {
     if (match.state === "cached") return { text: `比分缓存 · ${match.cacheAge || "最近一次"}`, tone: "dead" };
     if (match.cached) return { text: `缓存 · ${match.cacheAge || "最近一次"}`, tone: "dead" };
     if (match.state === "in") return { text: match.detail ? `进行中 ${match.detail}` : "进行中", tone: "live" };
-    if (match.state === "pre") return { text: `${dayLabel(match.day, today)} ${match.time} 开赛`, tone: "pre" };
+    if (match.state === "pre") return { text: `${dayLabel(match.day, today)} ${match.time}`, tone: "pre" };
     if (match.state === "post") return { text: match.detail && match.detail !== "FT" ? match.detail : "完场", tone: "post" };
     return { text: STATE_LABEL[match.state] || "未开赛", tone: "dead" };
 }
 
 function fitLabel(value, maxWidth, size) {
     const text = clean(value);
-    if (measure(text, size) <= maxWidth) return text;
-    let chars = [...text];
-    while (chars.length > 1 && measure(chars.join("") + "…", size) > maxWidth) chars.pop();
-    return chars.join("") + "…";
+    const total = measure(text, size);
+    if (total <= maxWidth) return text;
+    const tail = measure("…", size);
+    let width = 0;
+    let cut = 0;
+    for (let i = 0; i < text.length; i += 1) {
+        const next = width + charWidth(text.charCodeAt(i), size);
+        if (next + tail > maxWidth) break;
+        width = next;
+        cut += 1;
+    }
+    return text.slice(0, cut) + "…";
 }
 
 function pinDay(day, today) {
@@ -771,7 +1088,11 @@ const SHORT_CN = {
     "上海海港": "海港", "上海申花": "申花", "北京国安": "国安", "山东泰山": "泰山", "成都蓉城": "蓉城", "武汉三镇": "三镇",
     "毕尔巴鄂竞技": "毕尔巴鄂", "桑坦德竞技": "桑坦德", "拉科鲁尼亚": "拉科", "弗洛西诺内": "弗洛西",
     "埃尔弗斯贝格": "埃尔弗", "巴黎FC": "巴黎FC", "斯特拉斯堡": "斯特拉斯",
-    "重庆铜梁龙": "铜梁龙", "深圳新鹏城": "新鹏城", "天津津门虎": "津门虎", "青岛西海岸": "西海岸"
+    "重庆铜梁龙": "铜梁龙", "深圳新鹏城": "新鹏城", "天津津门虎": "津门虎", "青岛西海岸": "西海岸",
+    "索菲亚列夫斯基": "列夫斯基", "布拉格斯拉维亚": "斯拉维亚", "萨格勒布迪纳摩": "迪纳摩",
+    "埃斯卡尔德斯国际": "埃斯卡尔德斯", "亚美尼亚阿拉拉特": "阿拉拉特", "巴尼亚卢卡战士": "巴尼亚卢卡",
+    "埃斯特雷马杜拉": "埃斯特雷", "贝尔谢巴工人": "贝尔谢巴", "布拉德福德城": "布拉德福德",
+    "克拉约瓦大学": "克拉约瓦", "荷尔斯泰因基尔": "基尔", "德累斯顿迪纳摩": "德累斯顿", "考纳斯绿林": "考纳斯"
 };
 
 function shortCn(label) {
@@ -799,7 +1120,7 @@ function pinnedPair(home, away, scoreText, tone, live) {
 
 function pinnedCanvas(match, today) {
     const live = match.state === "in";
-    const scoreText = match.state === "pre" ? "VS" : `${match.home.score}-${match.away.score}`;
+    const scoreText = match.state === "pre" ? "VS" : (match.home.score == null ? "–" : `${match.home.score}-${match.away.score}`);
     const tone = live ? ACCENT : match.state === "pre" ? "$muted" : "$text";
     return pinnedPair(match.home, match.away, scoreText, tone, live);
 }
@@ -861,11 +1182,11 @@ function pickerCanvas(view, now, offset) {
         const x = 6 + i * 63;
         const active = key === league;
         nodes.push({
-            rect: [x, 46, 58, 22], r: 6, fill: "$track",
-            hover: { fill: "$card" }, hit: { action: `league_${key}` }
+            rect: [x, 46, 58, 22], r: 6, fill: active ? SELECTED_FILL : "$track",
+            hover: { fill: active ? "#C6EED8" : "$card" }, hit: { action: `league_${key}` }
         });
-        if (active) nodes.push({ rect: [x + 8, 65, 42, 2], r: 1, fill: ACCENT });
-        nodes.push(textNode(LEAGUE_LABEL[key], x + 29, 60, 9.5, "$text", { align: "center", weight: active ? 700 : 400 }));
+        if (active) nodes.push({ rect: [x + 8, 65, 42, 2], r: 1, fill: SELECTED_INK });
+        nodes.push(textNode(LEAGUE_LABEL[key], x + 29, 60, 9.5, active ? SELECTED_INK : "$text", { align: "center", weight: active ? 700 : 400 }));
     }
 
     const startY = 72;
@@ -881,17 +1202,17 @@ function pickerCanvas(view, now, offset) {
         const y = startY + row * (cellH + gapY);
         const on = following.includes(id);
         nodes.push({
-            rect: [x, y, cellW, cellH], r: 7, fill: "$track",
-            hover: { fill: "$card" }, hit: { action: `pick_${id}` }
+            rect: [x, y, cellW, cellH], r: 7, fill: on ? SELECTED_FILL : "$track",
+            hover: { fill: on ? "#C6EED8" : "$card" }, hit: { action: `pick_${id}` }
         });
-        if (on) nodes.push({ rect: [x, y, 3, cellH], r: 1.5, fill: ACCENT });
+        if (on) nodes.push({ rect: [x, y, 3, cellH], r: 1.5, fill: SELECTED_INK });
         const crest = CREST_IDS.has(id) ? `crests/${id}.png` : "";
         if (crest) nodes.push({ image: crest, rect: [x + 6, y + 7, 20, 20], fit: "contain" });
         else nodes.push({ circle: [x + 16, y + 17, 9], fill: "$muted" });
-        nodes.push(textNode(TEAM_FULL[id] || TEAM_CN[id] || id, x + 32, y + 15, 9, "$text", {
+        nodes.push(textNode(TEAM_FULL[id] || TEAM_CN[id] || id, x + 32, y + 15, 9, on ? SELECTED_INK : "$text", {
             weight: on ? 700 : 400, max_width: 87
         }));
-        nodes.push(textNode(LEAGUE_LABEL[TEAM_LEAGUE[id]] || "", x + 32, y + 28, 7.5, "$muted", { max_width: 87 }));
+        nodes.push(textNode(LEAGUE_LABEL[TEAM_LEAGUE[id]] || "", x + 32, y + 28, 7.5, on ? "#2F6B4C" : "$muted", { max_width: 87 }));
     }
 
     const base = 338;
@@ -925,60 +1246,86 @@ function pageCanvas(view, now, offset) {
 
     const match = view.focus;
     const today = view.today;
-    nodes.push({ rect: [8, 8, 3, 15], r: 1.5, fill: ACCENT });
-    nodes.push(textNode(match.league, 16, 20, 11, "$text", { weight: 800, max_width: 150 }));
-    nodes.push(textNode(dateHead(match.day, today), 379, 20, 9, "$muted", { align: "right", max_width: 170 }));
+    const stage = `${match.league}${match.roundText ? ` · ${match.roundText}` : ""}`;
+    nodes.push(textNode(stage, 193.5, 16, 12.5, "$text", {
+        align: "center", weight: 700, max_width: 290
+    }));
 
     // 队徽直接平面贴在页面上，不再加圆环托底或底影。
     const homeCrest = crestOf(match.home);
     const awayCrest = crestOf(match.away);
-    if (homeCrest) nodes.push({ image: homeCrest, rect: [11, 27, 54, 54], fit: "contain" });
-    if (awayCrest) nodes.push({ image: awayCrest, rect: [322, 27, 54, 54], fit: "contain" });
+    if (homeCrest) nodes.push({ image: homeCrest, rect: [11, 5, 54, 54], fit: "contain" });
+    if (awayCrest) nodes.push({ image: awayCrest, rect: [322, 5, 54, 54], fit: "contain" });
 
-    nodes.push(textNode(pageTeamName(match.home, match.labelHome), 8, 107, 23, "$text", {
+    nodes.push(textNode(pageTeamName(match.home, match.labelHome), 8, 89, 23, "$text", {
         weight: 800, max_width: 150
     }));
-    nodes.push(textNode(pageTeamName(match.away, match.labelAway), 379, 107, 23, "$text", {
+    nodes.push(textNode(pageTeamName(match.away, match.labelAway), 379, 89, 23, "$text", {
         weight: 800, align: "right", max_width: 150
     }));
 
     const preMatch = match.state === "pre";
-    nodes.push(textNode(preMatch ? "VS" : `${match.home.score} - ${match.away.score}`, 193.5, 68,
+    const scoreBig = preMatch ? "VS" : (match.home.score == null ? "–" : `${match.home.score} - ${match.away.score}`);
+    nodes.push(textNode(scoreBig, 193.5, 50,
         preMatch ? 24 : 34, "$text", {
             align: "center", weight: 800, max_width: 120,
             ...(match.state === "in" ? { id: `score-${match.id}`, animate: { ms: 220, ease: "linear" } } : {})
         }));
 
-    const pill = statePill(match, today);
-    const pillWidth = Math.min(168, measure(pill.text, 9.5) + 18);
-    const pillLeft = 193.5 - pillWidth / 2;
-    nodes.push({ rect: [pillLeft, 112, pillWidth, 20], r: 10, fill: "$track" });
-    if (pill.tone === "live") nodes.push({ circle: [pillLeft + 9, 122, 3], fill: ACCENT });
-    nodes.push(textNode(pill.text, 193.5 + (pill.tone === "live" ? 4 : 0), 126, 9.5, "$text", {
-        align: "center", weight: 700, max_width: pillWidth - 14
-    }));
+    // 开赛时间/比赛状态放在 VS 或比分正下方，无灰底。
+    const status = statePill(match, today);
+    if (status.tone === "live") {
+        const textWidth = measure(status.text, 9.5);
+        const left = 193.5 - (textWidth + 12) / 2;
+        nodes.push({ circle: [left + 3, 63, 3], fill: ACCENT });
+        nodes.push(textNode(status.text, left + 12, 67, 9.5, "$muted", {
+            weight: 700, max_width: 160
+        }));
+    } else {
+        nodes.push(textNode(status.text, 193.5, 67, 9.5, "$muted", {
+            align: "center", weight: 700, max_width: 180
+        }));
+    }
 
-    const subline = match.cached
-        ? `缓存数据 · ${match.cacheAge || "最近一次"}`
-        : match.state === "pre"
-            ? `${match.league}${match.round ? ` · 第${match.round}轮` : ""}`
-            : (match.venue || match.league);
-    nodes.push(textNode(subline, 193.5, 142, 9.5, "$muted", { align: "center", max_width: 340 }));
+    let subline = "";
+    let goalList = [];
+    if (match.cached) subline = `缓存数据 · ${match.cacheAge || "最近一次"}`;
+    else if (match.liveGap) subline = "比分暂未取到，稍后自动重试";
+    else if (match.state === "in" || match.state === "post") goalList = Array.isArray(match.goals) ? match.goals : [];
+    else subline = match.venue || "";
+
+    // 进球纵向排列在“进行中”下方居中：行多时压缩行距与字号，保证整场进球全部可见。
+    let goalShift = 0;
+    if (goalList.length) {
+        const count = Math.min(goalList.length, 10);
+        const lineH = count <= 4 ? 12 : (count <= 6 ? 10 : 9);
+        const size = count <= 6 ? 9 : 8.5;
+        const top = 80;
+        for (let index = 0; index < count; index++) {
+            nodes.push(textNode(goalList[index], 193.5, top + index * lineH, size, "$muted", { align: "center", max_width: 132 }));
+        }
+        const last = top + (count - 1) * lineH + 10;
+        if (last > 114) goalShift = last - 114;
+    } else if (subline) {
+        nodes.push(textNode(subline, 193.5, 102, 9.5, "$muted", { align: "center", max_width: 340 }));
+    }
 
     if (match.state === "in") {
         const clock = Number(match.clock);
         const progress = Number.isFinite(clock) ? Math.max(0, Math.min(1, clock / 5400)) : 0;
-        nodes.push({ rect: [16, 149, 355, 3], r: 1.5, fill: "$track" });
+        const trackY = 114 + goalShift;
+        nodes.push({ rect: [16, trackY, 355, 3], r: 1.5, fill: "$track" });
         if (progress > 0) {
-            nodes.push({ rect: [16, 149, Math.max(3, 355 * progress), 3], r: 1.5, fill: ACCENT });
+            nodes.push({ rect: [16, trackY, Math.max(3, 355 * progress), 3], r: 1.5, fill: ACCENT });
         }
     }
 
-    const others = view.matches.filter(row => row !== match).slice(0, 3);
-    let y = 156;
+    const others = view.matches.filter(row => row !== match && row.id !== match.id &&
+        (row.state !== "post" || row.finishedRetain)).slice(0, 3);
+    let y = 122 + goalShift;
     for (const row of others) {
         const live = row.state === "in";
-        const score = row.state === "pre" ? "VS" : `${row.home.score}-${row.away.score}`;
+        const score = row.state === "pre" ? "VS" : (row.home.score == null ? "–" : `${row.home.score}-${row.away.score}`);
         const hc = crestOf(row.home);
         const ac = crestOf(row.away);
         if (hc) nodes.push({ image: hc, rect: [8, y + 15, 13, 13], fit: "contain" });
@@ -993,7 +1340,7 @@ function pageCanvas(view, now, offset) {
         y += 32;
     }
 
-    const height = others.length ? 156 + others.length * 32 + 22 : 168;
+    const height = (others.length ? 122 + others.length * 32 + 24 : 142) + goalShift;
     footer(nodes, height, view, now, offset);
     return { height, nodes };
 }
@@ -1028,7 +1375,8 @@ function normalizeStorage(input) {
         pickerLeague: PICKER_LEAGUES.includes(storage.pickerLeague) ? storage.pickerLeague : "epl",
         cache: Array.isArray(storage.cache) ? storage.cache.slice(0, 20) : [],
         cacheAt: Number(storage.cacheAt) || 0,
-        sourceCache: storage.sourceCache && typeof storage.sourceCache === "object" ? storage.sourceCache : {}
+        sourceCache: storage.sourceCache && typeof storage.sourceCache === "object" ? storage.sourceCache : {},
+        finished: Array.isArray(storage.finished) ? storage.finished.filter(item => item && item.id).slice(0, 8) : []
     };
 }
 
@@ -1089,10 +1437,6 @@ function sanitizeNode(node) {
     }
     if (Array.isArray(out.group)) out.group = out.group.map(sanitizeNode).filter(Boolean);
     else if (out.group && typeof out.group === "object") out.group = sanitizeNode(out.group);
-    if (out.scroll && typeof out.scroll === "object") {
-        out.scroll = Object.assign({}, out.scroll);
-        if (out.scroll.content != null) out.scroll.content = Math.max(0, finiteNumber(out.scroll.content, 0));
-    }
     return out;
 }
 
@@ -1186,9 +1530,24 @@ function compute(input) {
     const maxKick = now + WEEK_MS;
 
     const board = parseSources(input && input.sources, teams, today, offset, now, storage);
+    const gapMatch = liveGapMatch(teams, board, offset, now);
+    const finishedList = trackFinished(storage, board, now);
     const liveBoard = board.matches.some(match => match.state === "in");
-    // 有直播时只显示直播，避免关注很多球队时把 30 毫秒预算耗在赛程上。
-    const fixtureTeams = liveBoard ? [] : teams;
+    // 正在踢、或者刚结束（还在保留一小时内）的球队，不再列出它的下一场：
+    // 否则主卡显示这场的比分，下面的列表却出现同一支球队的下一场。
+    const busyTeams = new Set();
+    const markBusy = (home, away) => {
+        if (home && home.id) busyTeams.add(String(home.id));
+        if (away && away.id) busyTeams.add(String(away.id));
+    };
+    for (const match of board.matches) if (match.state === "in") markBusy(match.home, match.away);
+    if (gapMatch) markBusy(gapMatch.home, gapMatch.away);
+    for (const rec of finishedList) {
+        if (now - rec.end >= FINISH_RETAIN_MS) continue;
+        busyTeams.add(rec.h);
+        busyTeams.add(rec.a);
+    }
+    const fixtureTeams = teams.filter(team => !busyTeams.has(String(team.id)));
     const seenIds = new Set();
     for (const match of board.matches) {
         seenIds.add(match.id);
@@ -1197,12 +1556,29 @@ function compute(input) {
     const fixtures = fixtureNextMatches(fixtureTeams, today, offset, now, seenIds, maxKick);
     const matches = [...board.matches, ...fixtures]
         .filter(match => match.state !== "pre" || (match.kickoff && match.kickoff >= now));
+    if (gapMatch) matches.push(gapMatch);
+    // 保留期内的完赛比分也要留在列表里：主卡是另一场直播时，不能把刚结束的比赛藏掉。
+    for (const rec of finishedList) {
+        if (now - rec.end >= FINISH_RETAIN_MS) continue;
+        if (seenIds.has(rec.id)) continue;
+        matches.push(finishedCard(rec, teams, offset));
+    }
+    // 主记分板里已经解析到的完场，也按保留期决定能不能留在列表里。
+    for (const match of matches) {
+        if (match.state !== "post" || match.finishedRetain) continue;
+        const rec = finishedList.find(item => item.id === match.id);
+        if (rec && now - rec.end < FINISH_RETAIN_MS) match.finishedRetain = true;
+    }
     sortMatches(matches);
     const liveMatches = matches.filter(match => match.state === "in");
     const cachedMatches = matches.filter(match => match.cached);
     const nextMatch = matches.filter(match => match.state === "pre" && match.kickoff >= now && match.kickoff <= maxKick)
         .sort((a, b) => a.kickoff - b.kickoff)[0] || null;
-    const focus = liveMatches[0] || nextMatch || cachedMatches[0] || null;
+    const focusLive = liveMatches.find(match => !match.liveGap) || liveMatches[0] || null;
+    const finishedMine = focusLive ? null : (finishedList.find(rec =>
+        now - rec.end < FINISH_RETAIN_MS && teams.some(team => String(team.id) === rec.h || String(team.id) === rec.a)) || null);
+    const focusFinished = finishedMine ? finishedCard(finishedMine, teams, offset) : null;
+    const focus = focusLive || focusFinished || nextMatch || cachedMatches[0] || null;
 
     // 进球与完场提醒：只比较上一次看到的同一场比赛，避免首次加载就推送。
     const seen = {};
@@ -1258,6 +1634,8 @@ function compute(input) {
         cachedMatches,
         liveMatches,
         nextMatch,
+        focusFinished,
+        finished: finishedList,
         focus,
         today,
         picker: storage.picker,
@@ -1265,18 +1643,21 @@ function compute(input) {
     };
 
     const live = liveMatches.length > 0;
-    const summary = live ? summarize(liveMatches[0], today)
+    const summary = focusLive ? summarize(focusLive, today)
+        : focusFinished ? summarize(focusFinished, today)
         : nextMatch ? summarize(nextMatch, today)
         : cachedMatches.length ? summarize(cachedMatches[0], today)
         : teams.length ? (ready ? "下一场待公布" : "比分服务暂不可用") : "先选关注球队";
 
-    const nextRefresh = live || board.cached ? 60 : 300;
-    const rotate = liveMatches.slice(0, 3);
+    const nextRefresh = live || board.cached || focusFinished ? 60 : (gapMatch ? 60 : 300);
+    const rotate = liveMatches.slice().sort((a, b) => (a.liveGap ? 1 : 0) - (b.liveGap ? 1 : 0) || a.kickoff - b.kickoff).slice(0, 3);
     let pinned;
     if (rotate.length > 1) {
         pinned = { canvas: rotate.map(match => pinnedCanvas(match, today).canvas) };
     } else if (rotate.length === 1) {
         pinned = pinnedCanvas(rotate[0], today);
+    } else if (focusFinished) {
+        pinned = pinnedCanvas(focusFinished, today);
     } else if (nextMatch) {
         pinned = pinnedCanvas(nextMatch, today);
     } else if (cachedMatches.length) {
@@ -1305,6 +1686,7 @@ function compute(input) {
             following: storage.following,
             picker: storage.picker,
             pickerLeague: storage.pickerLeague,
+            finished: finishedList,
             cache: board.matches.slice(0, 20),
             cacheAt: board.cached ? (storage.cacheAt || board.cacheAt) : (board.ready ? now : storage.cacheAt),
             sourceCache: board.sourceCache
@@ -1377,14 +1759,23 @@ function fixtureRows(teamId) {
         const block = FIXTURE_DATA.slice(start, end);
         for (const line of block.split(';')) {
             const p = line.split(',');
-            rows.push({ h: p[0], a: p[1], d: '20' + p[2].slice(0,2) + '-' + p[2].slice(2,4) + '-' + p[2].slice(4,6) + 'T' + p[2].slice(6,8) + ':' + p[2].slice(8,10) + 'Z', l: p[3] ? FIXTURE_LEAGUES[Number(p[3])] : '', r: Number(p[4]) || 0 });
+            rows.push({ h: p[0], a: p[1], k: Number(p[2]), l: p[3] ? FIXTURE_LEAGUES[Number(p[3])] : '', r: Number(p[4]) || 0 });
         }
     }
     FIXTURE_ROWS[key] = rows;
     return rows;
 }
+// 赛程行只保留压缩后的数字时间（YYMMDDHHMM），需要完整时间串时再还原，避免每行都做字符串拼接。
+function rowDate(item) {
+    const s = String(item.k);
+    return '20' + s.slice(0, 2) + '-' + s.slice(2, 4) + '-' + s.slice(4, 6) + 'T' + s.slice(6, 8) + ':' + s.slice(8, 10) + 'Z';
+}
+function stampKey(ms) {
+    const iso = new Date(ms).toISOString();
+    return Number(iso.slice(2, 4) + iso.slice(5, 7) + iso.slice(8, 10) + iso.slice(11, 13) + iso.slice(14, 16));
+}
 // 只解析关注球队所在的事件；响应中没有关注球队时直接返回空，不做整块 JSON 解析。
-const pickEvents = (text, whoList) => {
+const pickEvents = (text, whoList, allowPost) => {
     const ids = whoList.map(who => '"id":"' + who.id + '"');
     if (!ids.length) return { events: [] };
     const idPattern = new RegExp('"id":"(?:' + whoList.map(who => who.id).join('|') + ')"');
@@ -1403,39 +1794,56 @@ const pickEvents = (text, whoList) => {
         p = body.indexOf('"shortName":"', p + 12);
     }
     if (!starts.length) return { events: [] };
-    const parts = [];
-    let fallback = null;
-    for (let k = 0; k < starts.length; k += 1) {
+    // 直播事件优先解析；没有直播时再看一条完场事件，用来留住刚结束的比分。
+    // 事件起点靠 "shortName" 与 "season" 粗定位，进球明细里也有 shortName，
+    // 同一场比赛内可能多定位出假起点，所以只有关注球队的段落才尝试解析，
+    // 解析失败就把下一段并进来重试，避免假起点把事件切碎。
+    const liveEvents = [];
+    const postEvents = [];
+    let k = 0;
+    while (k < starts.length && liveEvents.length < LIVE_CHUNK_LIMIT) {
         const from = starts[k];
-        const next = k + 1 < starts.length ? starts[k + 1] : -1;
-        let end = next;
-        if (end < 0) {
-            let depth = 0, str = false, esc = false;
-            for (let i = from; i < body.length; i += 1) {
-                const ch = body[i];
-                if (str) { if (esc) esc = false; else if (ch === '\\') esc = true; else if (ch === '"') str = false; continue; }
-                if (ch === '"') { str = true; continue; }
-                if (ch === '{') depth += 1;
-                else if (ch === '}') { depth -= 1; if (depth === 0) { end = i + 1; break; } }
+        let idx = k + 1;
+        let event = null;
+        let foreign = false;
+        while (idx <= starts.length) {
+            const next = idx < starts.length ? starts[idx] : -1;
+            let end = next;
+            if (end < 0) {
+                let depth = 0, str = false, esc = false;
+                for (let i = from; i < body.length; i += 1) {
+                    const ch = body[i];
+                    if (str) { if (esc) esc = false; else if (ch === "\\") esc = true; else if (ch === "\"") str = false; continue; }
+                    if (ch === "\"") { str = true; continue; }
+                    if (ch === "{") depth += 1;
+                    else if (ch === "}") { depth -= 1; if (depth === 0) { end = i + 1; break; } }
+                }
             }
+            if (end < 0) break;
+            let chunk = body.slice(from, end).trim();
+            if (chunk.endsWith(",")) chunk = chunk.slice(0, -1);
+            if (!ids.some(id => chunk.indexOf(id) >= 0)) { foreign = true; break; }
+            try { event = JSON.parse(chunk); } catch (e) { event = null; }
+            if (event) break;
+            idx += 1;
         }
-        if (end < 0) continue;
-        let chunk = body.slice(from, end).trim();
-        if (chunk.endsWith(',')) chunk = chunk.slice(0, -1);
-        if (!ids.some(id => chunk.indexOf(id) >= 0)) continue;
-        if (chunk.indexOf('"state":"in"') < 0) continue;
-        // 第一支关注球队的直播优先；关注很多时直接取第一场，避免多扫一遍事件。
-        if (whoList.length <= 4 && chunk.indexOf(ids[0]) >= 0) {
-            parts.push(chunk);
-            break;
+        if (event) {
+            const comp = event.competitions && event.competitions[0];
+            const state = comp && comp.status && comp.status.type ? comp.status.type.state : "";
+            if (state === "in") liveEvents.push(event);
+            else if (state === "post" && !postEvents.length) postEvents.push(event);
+            k = Math.max(idx, k + 1);
+        } else if (foreign) {
+            k += 1;
+        } else {
+            k = Math.max(idx, k + 1);
         }
-        if (!fallback) fallback = chunk;
-        if (whoList.length > 4) break;
     }
-    if (!parts.length && fallback) parts.push(fallback);
+    const parts = allowPost ? liveEvents.concat(postEvents) : liveEvents;
     if (!parts.length) return { events: [] };
-    try { return { events: JSON.parse('[' + parts.join(',') + ']') }; } catch (e) { return { events: [] }; }
+    return { events: parts };
 };
+
 
 
 
