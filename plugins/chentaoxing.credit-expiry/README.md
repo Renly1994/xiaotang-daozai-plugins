@@ -1,45 +1,79 @@
 # 积分到期 · 数据文件获取指南
 
-本插件是只读渲染器：它需要的 `dashboard.json` 由你自己的采集脚本生成。不会写代码也没关系——把下面这段话原样复制，发给任何一个能操作你电脑的 AI（豆包、WorkBuddy、Qoder、Trae、MiniMax 等都可以），它会自动帮你做好。
+「积分到期」是一个只读渲染器：它只读取你手动授权的 `dashboard.json`，不采集账号数据、不领取积分、不创建定时任务，也不访问登录凭据。
 
-## 复制这段话给你的 AI
+「AI 额度」页签只显示三行汇总读数；逐平台明细和官方页面按钮在插件状态详情页。打开路径：**设置 → 页面管理 → 插件页面 → 积分到期 → 打开**。详情页顶部最多显示最近到期的 3 个平台按钮；全部平台都可以点对应行打开官方页面。
 
-> 请在我这台 Windows 电脑上创建一个积分看板采集脚本，要求：
->
-> 1. 扫描我本机已安装并登录的 AI 编码客户端（例如 Trae、Qoder CN、WorkBuddy、豆包、MiniMax Code 等），找到它们的本地登录凭据文件，只读取 token 并调用各平台的官方查询接口，获取"当前剩余积分"和"每批积分的到期日期"。
-> 2. 严格只读：不领取任何积分、不签到、不点任何会改变账户状态的按钮；token 只在本机内存里使用，不写入日志、不上传到任何地方。
-> 3. 把结果写成 UTF-8 的 JSON 文件，保存到 `%APPDATA%\credit-scope\dashboard.json`，格式：
->
-> ```json
-> {
->   "discovered": [ { "platform": "Trae" } ],
->   "report": {
->     "today": "2026-11-29",
->     "generated_at": "2026-11-29T08:00:00+08:00",
->     "total_remaining": 16187,
->     "platforms": [
->       { "platform": "trae", "remaining": 3300, "nearest_expiry": "2026-11-30" }
->     ],
->     "batches": [
->       { "platform": "trae", "amount": 100, "expires": "2026-11-30" },
->       { "platform": "workbuddy", "amount": 3200, "expires": null }
->     ]
->   }
-> }
-> ```
->
-> 4. 字段规则：`platforms` 只放这次成功取到数字余额的平台；`batches.expires` 用 `YYYY-MM-DD`，平台没有逐批到期概念时填 `null`；`discovered` 列出你尝试过的所有平台名。文件总大小控制在 128KB 以内。
-> 5. 做好后设置每天自动运行一次更新这个文件（用该 AI 自身支持的定时方式，不要创建 Windows 计划任务，除非没有其他办法）。
-> 6. 最后告诉我：哪些平台取到了、哪些失败了、失败原因是什么。
+该能力需要岛仔 **0.6.72 或更高版本**，仅 Windows 可用；点击后由岛仔询问一次，再用默认浏览器打开。
 
-## 之后在岛仔里做两件事
+## 最快的上手方式
 
-1. 岛仔设置 → 插件 → 已安装 → 「积分到期」→ 授权数据源 → 选择并授权读取文件 → 选中 `%APPDATA%\credit-scope\dashboard.json`。
-2. 打开岛仔的 AI 额度面板，切到「积分到期」页签。完成。
+1. 在岛仔打开「设置 → 页面管理 → 插件页面 → 积分到期 → 打开」，查看逐平台明细；点顶部平台按钮或平台行打开官方页面。
+2. 用记事本新建一个 UTF-8 文本文件，复制下面的模板，把数字和日期改成你刚查到的内容。
+3. 保存为 `%APPDATA%\credit-scope\dashboard.json`。如果 `credit-scope` 文件夹不存在，先新建它。
+4. 回到插件状态详情页，点「授权数据源」→「选择并授权读取文件」，选中这个文件。
+
+不会用 AI 也能完成：平台页能直接看到多少就填多少；没有逐批到期信息时，把 `expires` 填 `null`，不要把登录有效期当成积分到期日。
+
+## JSON 模板
+
+```json
+{
+  "discovered": [
+    { "platform": "Trae" },
+    { "platform": "Qoder CN" },
+    { "platform": "WorkBuddy" },
+    { "platform": "豆包" },
+    { "platform": "MiniMax" }
+  ],
+  "report": {
+    "today": "2026-11-29",
+    "generated_at": "2026-11-29T08:00:00+08:00",
+    "total_remaining": 16187,
+    "platforms": [
+      { "platform": "trae", "remaining": 3300, "nearest_expiry": "2026-11-30" },
+      { "platform": "qoder", "remaining": 4200, "nearest_expiry": "2026-12-01" },
+      { "platform": "workbuddy", "remaining": 3200, "nearest_expiry": null },
+      { "platform": "doubao", "remaining": 5487, "nearest_expiry": "2026-11-29" },
+      { "platform": "minimax", "remaining": 1000, "nearest_expiry": "2026-11-29" }
+    ],
+    "batches": [
+      { "platform": "trae", "amount": 100, "expires": "2026-11-30" },
+      { "platform": "doubao", "amount": 500, "expires": "2026-11-29" },
+      { "platform": "minimax", "amount": 1000, "expires": "2026-11-29" }
+    ]
+  }
+}
+```
+
+字段规则：
+
+- `platforms` 只放这次成功查到数字余额的平台；`remaining` 填剩余积分。
+- `batches` 填逐批积分；`expires` 用 `YYYY-MM-DD`。平台没有逐批到期概念时填 `null`。
+- `nearest_expiry` 是最近到期日；不知道就填 `null`。
+- `discovered` 列出你尝试过的平台名，用于区分「本次未取到」和「无数字额度体系」。
+- 日期格式固定为 `YYYY-MM-DD`，文件必须是 UTF-8，总大小不超过 128KB。
+
+## 需要 AI 帮忙整理时，复制这段话
+
+> 请只根据我提供的手动记录或平台官方导出文件，把数据整理成下面这个 JSON 格式，保存为 UTF-8 文件。不要扫描本机客户端，不要查找或读取任何登录凭据，不要调用私有接口，也不要创建定时任务。缺少的数字或日期请留空并告诉我，不要猜。
+
+然后把上面的 JSON 模板和手动填写的数据一起发给它。AI 只做格式整理，不需要账号或令牌。
+
+## 官方页面入口
+
+| 平台 | 详情页一键打开 |
+|---|---|
+| Trae | https://www.trae.cn/ |
+| Qoder CN | https://qoder.cn/account/usage |
+| WorkBuddy | https://www.workbuddy.ai/ |
+| 豆包 | https://www.doubao.com/chat/ |
+| MiniMax | https://agent.minimax.cn/ |
 
 ## 常见问题
 
-- 页签显示"待授权文件"：第 1 步的文件还没选，或采集脚本还没生成文件。
-- 某平台显示"本次未取到余额"：你的采集脚本这次查它失败了（常见是登录过期），重新登录那个客户端再让脚本跑一次即可。
-- 某平台显示"无数字额度体系"：脚本报告它尝试过但该平台不按积分计数，属正常。
-- 详情显示"看板已过期"：文件超过一天没更新，让脚本再跑一次。
+- **页签显示「待授权文件」**：还没有授权 `dashboard.json`，按上面第 4 步操作。
+- **某平台显示「本次未取到余额」**：这次没有拿到该平台的数字余额；去官方页面查看后补进 JSON。
+- **某平台显示「无数字额度体系」**：该平台不按积分计数，属正常。
+- **详情显示「看板已过期」**：文件超过一天没更新，或日期已经跨天；重新填写 `today`、`generated_at` 和读数即可。
+- **点平台行没有反应**：请升级到岛仔 0.6.72 或更高版本；该能力目前仅 Windows 可用。
