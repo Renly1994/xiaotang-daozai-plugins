@@ -98,10 +98,32 @@ function computeState(input) {
     const fired = prune(saved.fired);
     const taken = prune(saved.taken);
 
+    // 宿主每插件 60 秒只收一条通知：没到间隔就到期的项先押进待发队列，不提前记 fired
+    const SEND_GAP = 60;
+    const PENDING_TTL = 6 * 3600;
+    let sentAt = Number(saved.sent_at);
+    if (!Number.isFinite(sentAt) || sentAt <= 0) sentAt = 0;
+    const pending = {};
+    if (saved.pending && typeof saved.pending === "object") {
+        for (const [key, value] of Object.entries(saved.pending)) {
+            const at = Number(value);
+            if (Number.isFinite(at) && at + PENDING_TTL > now) pending[key] = at;
+        }
+    }
+
     const savedPick = saved.pick && typeof saved.pick === "object" ? saved.pick : {};
     let pickH = clampInt(savedPick.h, 0, 23, 8);
     let pickM = Math.round(clampInt(savedPick.m, 0, 59, 0) / 5) * 5 % 60;
     let pickTimes = parseTimes((Array.isArray(savedPick.times) ? savedPick.times : []).join(" "));
+    let pickPage = clampInt(savedPick.page, 0, 2, 0);
+    let editingId = typeof saved.editing === "string" && meds.some(med => med.id === saved.editing)
+        ? saved.editing : null;
+    const rowPage = {};
+    if (saved.row_page && typeof saved.row_page === "object") {
+        for (const [id, value] of Object.entries(saved.row_page)) {
+            rowPage[id] = clampInt(value, 0, 2, 0);
+        }
+    }
     let pickEcho = false;
     const CONFIRM_TTL = 300;
     const savedConfirm = saved.confirm && typeof saved.confirm === 'object' ? saved.confirm : {};
@@ -116,6 +138,7 @@ function computeState(input) {
     const form = (input.action && input.action.form) || {};
     let alert;
     let notice;
+    let echoEdit = false;
     // 定时刷新（actionId 为空）不动确认态，只有用户点了别的操作才收起
     if (actionId && !(actionId.startsWith('del-') || actionId.startsWith('dcf-') || actionId === 'dcn')) {
         confirmId = null;
@@ -165,8 +188,13 @@ function computeState(input) {
     } else if (actionId.startsWith("dcf-")) {
         const id = actionId.slice(4);
         const index = meds.findIndex(med => med.id === id);
-        if (index >= 0) {
+        if (confirmId !== id) {
+            alert = "确认已过期，请重新点 ×";
+            confirmId = null;
+            confirmAt = 0;
+        } else if (index >= 0) {
             alert = "已删除 " + meds[index].name;
+            if (editingId === id) editingId = null;
             meds.splice(index, 1);
         } else {
             alert = "这味药已经不在了";
@@ -177,10 +205,23 @@ function computeState(input) {
         confirmId = null;
         confirmAt = 0;
         alert = "已取消，没有删除";
+    } else if (actionId.startsWith("edit-")) {
+        const id = actionId.slice(5);
+        const med = meds.find(item => item.id === id) || null;
+        if (med) {
+            editingId = id;
+            pickTimes = med.times.slice();
+            pickPage = 0;
+            pickEcho = true;
+            confirmId = null;
+            confirmAt = 0;
+            alert = "正在改这味药，改完点保存";
+        }
     } else if (actionId.startsWith("del-")) {
         const id = actionId.slice(4);
         const target = meds.find(med => med.id === id) || null;
         if (target) {
+            editingId = null;
             confirmId = id;
             confirmAt = now;
             alert = "删「" + target.name + "」？点下面确认";
@@ -190,29 +231,70 @@ function computeState(input) {
     } else if (actionId === "lup" || actionId === "ldn") {
         const maxTop = Math.max(0, meds.length - 3);
         listTop = clampInt(listTop + (actionId === "lup" ? -1 : 1), 0, maxTop, 0);
+    } else if (actionId.startsWith("sb-")) {
+        const seg = Number(actionId.slice(3));
+        const maxTop = Math.max(0, meds.length - 3);
+        const ratio = Number.isFinite(seg) ? clampInt(seg, 0, 9, 0) / 9 : 0;
+        listTop = clampInt(Math.round(ratio * maxTop), 0, maxTop, 0);
+    } else if (actionId === "ppage") {
+        const pages = Math.max(1, Math.ceil(pickTimes.length / 4));
+        pickPage = (pickPage + 1) % pages;
+    } else if (actionId.startsWith("mp-")) {
+        const id = actionId.slice(3);
+        const med = meds.find(item => item.id === id);
+        if (med) {
+            const pages = Math.max(1, Math.ceil(med.times.length / 3));
+            rowPage[id] = ((rowPage[id] || 0) + 1) % pages;
+        }
     } else if (actionId === "save" || actionId === "add") {
         const draft = readForm();
         if (!draft.times.length && pickTimes.length) draft.times = pickTimes.slice();
-        const error = reject(draft);
-        if (error) {
-            alert = error;
-        } else {
-            const exist = findByName(draft.name);
-            if (exist) {
-                exist.dose = draft.dose;
-                exist.times = draft.times;
-                alert = "已更新 " + exist.name + " " + exist.times.join(" ");
-            } else if (meds.length >= MAX_MEDS) {
-                alert = "最多只能添加 " + MAX_MEDS + " 种药品";
+        const editing = editingId ? meds.find(item => item.id === editingId) || null : null;
+        if (editing) {
+            if (!draft.name) draft.name = editing.name;
+            if (!draft.dose) draft.dose = editing.dose;
+            const error = reject(draft);
+            const dup = meds.find(item => item.id !== editing.id && item.name === draft.name) || null;
+            if (error) {
+                alert = error;
+            } else if (dup) {
+                alert = "已经有同名的「" + draft.name + "」";
             } else {
-                meds.push({
-                    id: "m-" + pad2(nextId), name: draft.name, dose: draft.dose,
-                    times: draft.times, paused: false, created_at: now
-                });
-                nextId += 1;
-                alert = "已添加 " + draft.name + " " + draft.times.join(" ");
+                editing.name = draft.name;
+                editing.dose = draft.dose;
+                editing.times = draft.times;
+                alert = "已改好 " + editing.name;
+                editingId = null;
+                pickTimes = [];
             }
-            pickTimes = [];
+        } else {
+            const error = reject(draft);
+            if (error) {
+                alert = error;
+            } else {
+                const exist = findByName(draft.name);
+                if (exist) {
+                    // 同样的药不重复添加：转到「修改」，把新填的时间并进去
+                    editingId = exist.id;
+                    echoEdit = true;
+                    const merged = exist.times.slice();
+                    for (const time of draft.times) if (!merged.includes(time)) merged.push(time);
+                    merged.sort();
+                    pickTimes = merged.slice(0, MAX_TIMES);
+                    pickPage = 0;
+                    alert = "这味药已在列表，已切到修改";
+                } else if (meds.length >= MAX_MEDS) {
+                    alert = "最多只能添加 " + MAX_MEDS + " 种药品";
+                } else {
+                    meds.push({
+                        id: "m-" + pad2(nextId), name: draft.name, dose: draft.dose,
+                        times: draft.times, paused: false, created_at: now
+                    });
+                    nextId += 1;
+                    alert = "已添加 " + draft.name + " " + draft.times.join(" ");
+                    pickTimes = [];
+                }
+            }
         }
     } else if (actionId === "delete") {
         const name = clean(form.name, 24);
@@ -288,26 +370,57 @@ function computeState(input) {
     const dueList = [];
     const collectDue = (list) => {
         for (const slot of list) {
-            if (taken[slot.key] || fired[slot.key]) continue;
+            if (taken[slot.key] || fired[slot.key] || pending[slot.key]) continue;
             if (now >= slot.at && now < slot.at + windowSec) dueList.push(slot);
         }
     };
     collectDue(slots);
     if (yesterday) collectDue(buildSlots(yesterday));
     dueList.sort((a, b) => a.at - b.at);
-    const due = dueList[0] || null;
-    if (due) {
-        for (const slot of dueList) fired[slot.key] = now;
-        const sameTime = dueList.every(slot => slot.time === due.time);
-        const names = dueList.slice(0, 3).map(slot => slot.med.name
-            + (slot.med.dose ? " " + slot.med.dose : dueList.length === 1 ? " 按医嘱" : ""));
-        if (dueList.length > 3) names.push("等 " + dueList.length + " 味");
-        notice = {
-            id: due.key.replace(/\|/g, "-"),
-            title: "该吃药了",
-            body: clampText(names.join("、") + (sameTime ? " · " + due.time : ""), 64)
-        };
-        if (!alert) alert = clampText("现在该吃 " + names.join("、"), 48);
+
+    const slotFromKey = (key) => {
+        const parts = String(key).split("|");
+        if (parts.length !== 3) return null;
+        const medId = parts[0];
+        const day = parts[1];
+        const time = parts[2];
+        const med = meds.find(item => item.id === medId) || null;
+        if (!med || !med.times.includes(time)) return null;
+        if (taken[key]) return null;
+        return { med, time, at: slotAt(day, tzOffset, time), key };
+    };
+    for (const key of Object.keys(pending)) {
+        if (!slotFromKey(key)) delete pending[key];
+    }
+
+    const queued = Object.keys(pending).map(slotFromKey).filter(Boolean);
+    const fresh = dueList.filter(slot => !pending[slot.key]);
+
+    if (now - sentAt < SEND_GAP) {
+        // 60 秒内只能发一条，先押着，别记 fired
+        for (const slot of fresh) pending[slot.key] = slot.at;
+    } else {
+        const sending = queued.concat(fresh).sort((a, b) => a.at - b.at);
+        if (sending.length) {
+            for (const slot of sending) {
+                fired[slot.key] = now;
+                delete pending[slot.key];
+            }
+            sentAt = now;
+            const sameTime = sending.every(slot => slot.time === sending[0].time);
+            const names = sending.map(slot => slot.med.name
+                + (slot.med.dose ? " " + slot.med.dose : sending.length === 1 ? " 按医嘱" : ""));
+            const full = names.join("、") + (sameTime ? " · " + sending[0].time : "");
+            notice = {
+                id: sending[0].key.replace(/\|/g, "-"),
+                title: "该吃药了",
+                body: bytes(full) <= 72 ? full : `有 ${sending.length} 项到点，点「吃药提醒」查看`
+            };
+            if (!alert) {
+                const tip = "现在该吃 " + names.join("、");
+                alert = bytes(tip) <= 48 ? tip : `有 ${sending.length} 项到点，点开查看`;
+            }
+        }
     }
 
     let next = null;
@@ -336,15 +449,23 @@ function computeState(input) {
         ? `${next.day === "明天" ? "明天 " : "下次 "}${next.time} · ${next.med.name}${next.med.dose ? " " + next.med.dose : ""}`
         : meds.length ? "今天已全部记下" : "还没有添加药品";
 
+    pickPage = Math.min(pickPage, Math.max(0, Math.ceil(pickTimes.length / 4) - 1));
+    const editForm = editingId && (echoEdit || actionId.startsWith("edit-"))
+        ? meds.find(item => item.id === editingId) || null
+        : null;
+
     return {
         now, today, tzOffset, windowSec, nextId,
-        meds, fired, taken, slots, totalCount, doneCount, medDone,
-        pickH, pickM, pickTimes, pickEcho,
+        meds, fired, taken, pending, sentAt, slots, totalCount, doneCount, medDone,
+        pickH, pickM, pickTimes, pickPage, pickEcho, rowPage,
         confirmTarget: confirmId ? meds.find(med => med.id === confirmId) || null : null,
         confirmAt,
         top: listTop,
-        formEcho: actionId && (form.name || form.dose || formMode(actionId) === "clear")
-            ? { name: clean(form.name, 24), dose: clean(form.dose, 16) } : null,
+        editingId,
+        formEcho: editForm
+            ? { name: editForm.name, dose: editForm.dose }
+            : (actionId && (form.name || form.dose || formMode(actionId) === "clear")
+                ? { name: clean(form.name, 24), dose: clean(form.dose, 16) } : null),
         alert, notice, next, nextLabel, formMode: formMode(actionId)
     };
 }
@@ -362,7 +483,7 @@ function toStatus(state) {
     const summary = state.meds.length
         ? `今天 ${state.doneCount}/${state.totalCount} 次 · ${state.nextLabel}`
         : "还没有药品，右侧填写后点「保存」";
-    const mode = state.formMode;
+    const mode = state.editingId && state.formEcho ? "keep" : state.formMode;
     const pick = (key) => (state.formEcho ? (mode === "clear" ? "" : state.formEcho[key]) : undefined);
     return {
         state: "idle",
@@ -380,6 +501,20 @@ function toStatus(state) {
     };
 }
 
+function bytes(text) {
+    let total = 0;
+    for (const ch of String(text === undefined || text === null ? "" : text)) {
+        total += ch.charCodeAt(0) > 255 ? 3 : 1;
+    }
+    return total;
+}
+
+function clampChars(text, limit) {
+    const src = String(text === undefined || text === null ? "" : text);
+    const chars = [...src];
+    return chars.length <= limit ? src : chars.slice(0, limit).join("");
+}
+
 function clampText(text, limit) {
     const src = String(text === undefined || text === null ? "" : text);
     let out = "";
@@ -393,8 +528,67 @@ function clampText(text, limit) {
     return out;
 }
 
+function hexToRgb(h) {
+    const s = String(h).replace("#", "");
+    return [parseInt(s.slice(0, 2), 16), parseInt(s.slice(2, 4), 16), parseInt(s.slice(4, 6), 16)];
+}
+
+function mixHex(a, b, t) {
+    const A = hexToRgb(a);
+    const B = hexToRgb(b);
+    let out = "#";
+    for (let i = 0; i < 3; i += 1) {
+        const v = Math.round(A[i] + (B[i] - A[i]) * t);
+        out += ("0" + Math.max(0, Math.min(255, v)).toString(16)).slice(-2);
+    }
+    return out;
+}
+
+function drawGradientBar(nodes, x0, y, w, h, colors, steps) {
+    const segW = w / colors.length;
+    for (let s = 0; s < colors.length; s += 1) {
+        const sx = x0 + s * segW;
+        for (let i = 0; i < steps; i += 1) {
+            const a = Math.round(sx + segW * i / steps);
+            const b = Math.round(sx + segW * (i + 1) / steps);
+            nodes.push({ rect: [a, y, b - a + 1, h], r: 0, fill: mixHex(colors[s][0], colors[s][1], i / (steps - 1)) });
+        }
+    }
+}
+
+function drawGradientBar2(nodes, rect, colors, r) {
+    const x0 = rect[0];
+    const y0 = rect[1];
+    const w = rect[2];
+    const h = rect[3];
+    const stops = colors.map(c => (Array.isArray(c) ? c[0] : c));
+    const steps = 44;
+    for (let i = 0; i < steps; i += 1) {
+        const t = (i + 0.5) / steps;
+        const scaled = t * (stops.length - 1);
+        const seg = Math.min(stops.length - 2, Math.max(0, Math.floor(scaled)));
+        const localT = scaled - seg;
+        const a = Math.round(x0 + w * i / steps);
+        const b = Math.round(x0 + w * (i + 1) / steps);
+        nodes.push({ rect: [a, y0, b - a + 1, h], r: 0, fill: mixHex(stops[seg], stops[seg + 1], localT) });
+    }
+}
+
 function label(text, x, y, size, fill, extra) {
     return { text, at: [x, y], size, fill, ...extra };
+}
+
+function nameWidth(text, size) {
+    let w = 0;
+    for (const ch of String(text === undefined || text === null ? "" : text)) {
+        const c = ch.codePointAt(0);
+        if (c >= 0x2E80) w += size;
+        else if (c >= 0x41 && c <= 0x5A) w += size * 0.68;
+        else if (c >= 0x61 && c <= 0x7A) w += size * 0.55;
+        else if (c >= 0x30 && c <= 0x39) w += size * 0.58;
+        else w += size * 0.45;
+    }
+    return w;
 }
 
 function drawList(state, y0, list) {
@@ -410,15 +604,17 @@ function drawList(state, y0, list) {
         nodes.push({ rect: [0, y, 344, 32], r: 8, fill: "$card", stroke: "$track", width: 1 });
         const done = state.medDone[med.id];
         if (done) nodes.push(label("✓", 11, y + 21, 10, ACCENT, { weight: 700 }));
-        nodes.push(label(med.name, done ? 26 : 12, y + 21, 11, "$text", { max_width: 118, weight: 700 }));
-        if (med.dose) nodes.push(label(med.dose, 196, y + 21, 8.5, "$muted", { align: "right", max_width: 40 }));
-        const shownTimes = med.times.slice(0, 3);
-        const extraTimes = med.times.length > 3;
+        const nameOpts = { max_width: 118, weight: 700 };
+        if (nameWidth(med.name, 11) > 112) nameOpts.hover = { hint: med.name, lift: 1 };
+        nodes.push(label(med.name, done ? 26 : 12, y + 21, 11, "$text", nameOpts));
+        if (med.dose) nodes.push(label(med.dose, 136, y + 21, 8.5, "$muted", { max_width: 40 }));
+        const perPage = 3;
+        const pages = Math.max(1, Math.ceil(med.times.length / perPage));
+        const page = Math.min(pages - 1, Math.max(0, state.rowPage[med.id] || 0));
+        const shownTimes = med.times.slice(page * perPage, page * perPage + perPage);
         const timeW = 23;
-        const timeGap = 6;
-        const tailW = extraTimes ? 16 : 0;
-        const totalW = shownTimes.length * timeW + Math.max(0, shownTimes.length - 1) * timeGap + tailW;
-        let tx = 300 - totalW;
+        const timeGap = 4;
+        let tx = 183;
         shownTimes.forEach((time) => {
             const slotKey = med.id + "|" + state.today + "|" + time;
             const eaten = !!state.taken[slotKey];
@@ -430,22 +626,37 @@ function drawList(state, y0, list) {
             nodes.push(label(time, Math.round(tx), y + 21, 8.5, eaten ? "#FFFFFF" : "#9FBFB0", eaten ? { weight: 700 } : {}));
             tx += timeW + timeGap;
         });
-        if (extraTimes) nodes.push(label("…", Math.round(tx - timeGap + 4), y + 21, 8.5, "#9FBFB0"));
+        if (pages > 1) {
+            nodes.push({
+                rect: [262, y + 5, 16, 20], r: 5, fill: "#00000000",
+                hit: { action: "mp-" + med.id },
+                hover: { fill: "#FFFFFF1A", hint: `第 ${page + 1}/${pages} 组，点着翻` }
+            });
+            nodes.push(centerLabel("▶", 270, y + 21, 9, "#9FBFB0", { weight: 700 }));
+        }
         const confirming = !!state.confirmTarget && state.confirmTarget.id === med.id;
-        if (confirming) nodes.push({ rect: [305, y + 5, 28, 24], r: 8, fill: "#E0574F2E", stroke: "#E0574F", width: 1 });
+        const editing = state.editingId === med.id;
+        if (confirming) nodes.push({ rect: [296, y + 7, 22, 22], r: 9, fill: "#FF5A5233", stroke: "#FF5A52", width: 1 });
+        if (editing) nodes.push({ rect: [1, y + 1, 342, 30], r: 8, fill: "#00000000", stroke: ACCENT, width: 1 });
         nodes.push({
-            rect: [308, y + 8, 20, 18], r: 5, fill: "#00000000",
+            rect: [280, y + 8, 16, 18], r: 5, fill: "#00000000",
+            hit: { action: "edit-" + med.id },
+            hover: { fill: "#FFFFFF1A", hint: "修改这味药" }
+        });
+        nodes.push(centerLabel("改", 288, y + 20, 8.5, editing ? "#FFFFFF" : ACCENT, { weight: 700 }));
+        nodes.push({
+            rect: [300, y + 8, 16, 18], r: 5, fill: "#00000000",
             hit: { action: "del-" + med.id },
             hover: { fill: "#FF6B6B1F", hint: confirming ? "再点一次删除" : "删除" + med.name }
         });
-        nodes.push(centerLabel("×", 318, y + 20, confirming ? 11 : 9, confirming ? "#FFFFFF" : "#E0574F", { weight: 700 }));
+        nodes.push(centerLabel("×", 308, y + 21, confirming ? 16 : 14, confirming ? "#FFFFFF" : "#FF5A52", { weight: 700 }));
         y += 34;
     }
     return nodes;
 }
 
 function centerLabel(text, cx, y, size, fill, extra) {
-    const width = String(text).length * size * 0.56;
+    const width = nameWidth(text, size);
     return label(text, Math.round(cx - width / 2), y, size, fill, extra);
 }
 
@@ -467,58 +678,66 @@ function shiftX(node, dx) {
 
 function drawPicker(state, py) {
     const nodes = [];
-    const panelH = 70;
+    const panelH = state.pickTimes.length ? 60 : 34;
 
     nodes.push({ rect: [0, py, 344, panelH], r: 9, fill: "$card", stroke: "$track", width: 1 });
-    nodes.push(label("吃药时间", 80, py + 25, 9.5, "$muted", { align: "right" }));
+    nodes.push(label("吃药时间", 6, py + 17, 9.5, "$muted"));
 
     const blocks = [
-        { value: pad2(state.pickH), plus: "hup", minus: "hdn", x: 120 },
-        { value: pad2(state.pickM), plus: "mup", minus: "mdn", x: 202 }
+        { value: pad2(state.pickH), plus: "hup", minus: "hdn", x: 56 },
+        { value: pad2(state.pickM), plus: "mup", minus: "mdn", x: 128 }
     ];
     for (const block of blocks) {
         nodes.push({
-            rect: [block.x, py + 6, 18, 26], r: 5, fill: "#00000000",
+            rect: [block.x, py + 3, 16, 20], r: 5, fill: "#00000000",
             hit: { action: block.minus }, hover: { fill: "#FFFFFF16" }
         });
-        nodes.push(centerLabel("◀", block.x + 9, py + 24, 8.5, "$muted"));
-        nodes.push({ rect: [block.x + 20, py + 6, 34, 26], r: 7, fill: "$track" });
-        nodes.push(centerLabel(block.value, block.x + 37, py + 24, 14, "$text", { weight: 700 }));
+        nodes.push(centerLabel("◀", block.x + 8, py + 17, 7, "$muted"));
+        nodes.push({ rect: [block.x + 17, py + 3, 32, 20], r: 6, fill: "$track" });
+        nodes.push(centerLabel(block.value, block.x + 33, py + 17, 11, "$text", { weight: 700 }));
         nodes.push({
-            rect: [block.x + 56, py + 6, 18, 26], r: 5, fill: "#00000000",
+            rect: [block.x + 50, py + 3, 16, 20], r: 5, fill: "#00000000",
             hit: { action: block.plus }, hover: { fill: "#FFFFFF16" }
         });
-        nodes.push(centerLabel("▶", block.x + 65, py + 24, 8.5, "$muted"));
+        nodes.push(centerLabel("▶", block.x + 58, py + 17, 7, "$muted"));
     }
 
-    nodes.push(centerLabel("：", 194, py + 24, 12, "$muted"));
+    nodes.push(centerLabel("：", 124, py + 17, 9, "$muted"));
 
     nodes.push({
-        rect: [276, py + 6, 46, 26], r: 7, fill: ACCENT,
+        rect: [198, py + 3, 46, 20], r: 6, fill: ACCENT,
         hit: { action: "tadd" }, hover: { fill: "#9BE0BE", hint: "加入这个时间" }
     });
-    nodes.push(centerLabel("加入", 299, py + 24, 9.5, "#0B1F16", { weight: 700 }));
+    nodes.push(centerLabel("加入", 221, py + 17, 9, "#0B1F16", { weight: 700 }));
 
     if (state.pickTimes.length) {
-        state.pickTimes.slice(0, 3).forEach((time, index) => {
-            const x = 86 + index * 64;
-            const y = py + 40;
-            nodes.push({ rect: [x, y, 60, 24], r: 7, fill: "$track" });
-            nodes.push(label(time, x + 6, y + 16, 9, "$text", { weight: 700 }));
+        const perPage = 8;
+        const pages = Math.max(1, Math.ceil(state.pickTimes.length / perPage));
+        const page = Math.min(pages - 1, Math.max(0, state.pickPage || 0));
+        const shown = state.pickTimes.slice(page * perPage, page * perPage + perPage);
+        const y = py + 32;
+        const gap = 3;
+        const chipW = pages > 1 ? 32 : 37;
+        const totalW = shown.length * chipW + Math.max(0, shown.length - 1) * gap;
+        const startX = 12;
+        shown.forEach((time, index) => {
+            const x = startX + index * (chipW + gap);
+            nodes.push({ rect: [x, y, chipW, 22], r: 7, fill: "$track" });
+            nodes.push(label(time, x + 3, y + 15.5, 9, "$text", { weight: 700 }));
             nodes.push({
-                rect: [x + 40, y + 3, 18, 18], r: 5, fill: "#00000000",
+                rect: [x + chipW - 13, y + 2, 13, 18], r: 5, fill: "#00000000",
                 hit: { action: "tdel-" + time.replace(":", "") }, hover: { fill: "#FF6B6B1F", hint: "移除 " + time }
             });
-            nodes.push(label("×", x + 45, y + 15, 9, "$muted"));
+            nodes.push(label("×", x + chipW - 8, y + 14.5, 8, "$muted"));
         });
-        if (state.pickTimes.length > 3) {
-            const x = 86 + 3 * 64;
-            const y = py + 40;
-            nodes.push({ rect: [x, y, 60, 24], r: 7, fill: "$track" });
-            nodes.push(centerLabel("+" + (state.pickTimes.length - 3), x + 30, y + 16, 9, ACCENT, { weight: 700 }));
+        if (pages > 1) {
+            const x = 238;
+            nodes.push({
+                rect: [x, y, 62, 22], r: 7, fill: "#FFFFFF10",
+                hit: { action: "ppage" }, hover: { fill: "#FFFFFF1A", hint: "下一组时间" }
+            });
+            nodes.push(label(`${page + 1}/${pages} ▶`, 299, y + 15, 8.5, ACCENT, { weight: 700, align: "right", max_width: 56 }));
         }
-    } else {
-        nodes.push(label("调好时间后点「加入」，存进列表", 86, py + 56, 8.5, "$muted"));
     }
     return { nodes, panelH };
 }
@@ -527,7 +746,8 @@ function toCanvas(state) {
     const nodes = [];
 
     const rows = state.meds.length;
-    const viewH = 102;
+    const HEADER_H = 28;
+    const viewH = 130;
     const perPage = 3;
     const maxTop = Math.max(0, rows - perPage);
     const top = clampInt(state.top, 0, maxTop, 0);
@@ -535,42 +755,67 @@ function toCanvas(state) {
         .map((med, index) => ({ med, index }))
         .sort((a, b) => (a.med.created_at - b.med.created_at) || (a.index - b.index))
         .map(entry => entry.med);
-    const scene = { clip: [0, 0, 346, viewH], group: drawList(state, 0, ordered.slice(top, top + perPage)) };
+    [
+        [0, 133, "#63C69A"],
+        [133, 180, "#82D1BE"],
+        [180, 280, "#93CFE4"],
+        [280, 344, "#AEBDEE"]
+    ].forEach(seg => nodes.push({ rect: [seg[0], 0, seg[1] - seg[0], HEADER_H], r: 0, fill: seg[2] }));
+    nodes.push(label("💊", 3, 21, 14, "#4C4FA8"));
+    nodes.push(label("药品名称", 24, 19, 10, "#0B1F16", { weight: 700 }));
+    nodes.push(label("数量", 136, 19, 10, "#0B1F16", { weight: 700 }));
+    nodes.push(label("吃药时间", 183, 19, 10, "#0B1F16", { weight: 700 }));
+    nodes.push(label("设置", 288, 19, 10, "#0B1F16", { weight: 700 }));
+    const scene = { clip: [0, HEADER_H, 346, viewH - HEADER_H], group: drawList(state, HEADER_H, ordered.slice(top, top + perPage)) };
     nodes.push(scene);
 
     if (maxTop) {
-        const barY = 20;
-        const barH = viewH - 40;
+        const barY = HEADER_H + 18;
+        const barH = viewH - HEADER_H - 36;
         const thH = Math.max(12, Math.round(barH * perPage / rows));
         const thY = barY + Math.round((barH - thH) * top / maxTop);
-        nodes.push({ rect: [338, barY, 4, barH], r: 2, fill: "#FFFFFF14" });
-        nodes.push({ rect: [338, thY, 4, thH], r: 2, fill: "#FFFFFF6B" });
-        nodes.push({
-            rect: [331, 0, 13, 18], r: 5, fill: "#00000000",
-            hit: { action: "lup" }, hover: { fill: "#FFFFFF1A", hint: "上一味" }
-        });
-        nodes.push(centerLabel("▲", 338, 13, 7, "#FFFFFF", { weight: 700 }));
-        nodes.push({
-            rect: [331, viewH - 18, 13, 18], r: 5, fill: "#00000000",
-            hit: { action: "ldn" }, hover: { fill: "#FFFFFF1A", hint: "下一味" }
-        });
-        nodes.push(centerLabel("▼", 338, viewH - 5, 7, "#FFFFFF", { weight: 700 }));
+        nodes.push({ rect: [337, barY, 6, barH], r: 3, fill: "#FFFFFF26" });
+        nodes.push({ rect: [337, thY, 6, thH], r: 3, fill: "#FFFFFFA6" });
+        const segH = barH / 10;
+        for (let seg = 0; seg < 10; seg += 1) {
+            nodes.push({
+                rect: [330, Math.round(barY + segH * seg), 16, Math.round(segH) + 1], r: 4, fill: "#00000000",
+                hit: { action: "sb-" + seg },
+                hover: { fill: "#00000000" }
+            });
+        }
+        if (top > 0) {
+            nodes.push({
+                rect: [331, HEADER_H, 13, 16], r: 5, fill: "#00000000",
+                hit: { action: "lup" }, hover: { fill: "#FFFFFF1A", hint: "上一味" }
+            });
+            nodes.push(centerLabel("▲", 338, HEADER_H + 11, 7, "#FFFFFF", { weight: 700 }));
+        }
+        if (top < maxTop) {
+            nodes.push({
+                rect: [331, viewH - 16, 13, 16], r: 5, fill: "#00000000",
+                hit: { action: "ldn" }, hover: { fill: "#FFFFFF1A", hint: "下一味" }
+            });
+            nodes.push(centerLabel("▼", 338, viewH - 5, 7, "#FFFFFF", { weight: 700 }));
+        }
     }
 
-    const fy = viewH + 6;
-    nodes.push({ rect: [0, fy + 1, 344, 32], r: 8, fill: "$card", stroke: "$track", width: 1 });
-    nodes.push({ rect: [0, fy + 39, 344, 32], r: 8, fill: "$card", stroke: "$track", width: 1 });
-    nodes.push(label("药品名称", 78, fy + 20, 9.5, "$muted", { align: "right" }));
-    nodes.push(label("数量", 78, fy + 58, 9.5, "$muted", { align: "right" }));
+    const headY = viewH + 6;
+    nodes.push({ rect: [0, headY, 344, 22], r: 8, fill: ACCENT });
+    nodes.push(label(state.editingId ? "修改药品" : "添加药品", 12, headY + 15, 10, "#0B1F16", { weight: 700 }));
 
-    const picker = drawPicker(state, fy + 78);
+    const fy = headY + 22 + 8;
+    nodes.push({ rect: [0, fy, 344, 32], r: 8, fill: "$card", stroke: "$track", width: 1 });
+    nodes.push(label("药品名称", 6, fy + 20, 9.5, "$muted"));
+    nodes.push(label("数量", 220, fy + 20, 9.5, "$muted"));
+
+    const picker = drawPicker(state, fy + 40);
     nodes.push(...picker.nodes);
 
-    let height = fy + 78 + picker.panelH + 8;
+    let height = fy + 40 + picker.panelH + 8;
     if (!state.confirmTarget) {
-        nodes.push({ rect: [0, height, 344, 32], r: 9, fill: ACCENT, hit: { action: "save" }, hover: { fill: "#9BE0BE", hint: "保存药单" } });
-        nodes.push(centerLabel("保存", 172, height + 21, 11, "#0B1F16", { weight: 700 }));
-        height += 32;
+        nodes.push({ rect: [250, fy + 43, 82, 20], r: 6, fill: ACCENT, hit: { action: "save" }, hover: { fill: "#9BE0BE", hint: state.editingId ? "保存这次的修改" : "保存药单" } });
+        nodes.push(centerLabel(state.editingId ? "保存修改" : "保存", 291, fy + 57, 9.5, "#0B1F16", { weight: 700 }));
     }
     const CENTER_DX = 20;
     shiftX(nodes, CENTER_DX);
@@ -582,7 +827,7 @@ function toPinned(state) {
     const value = state.next
         ? `${state.next.day === "明天" ? "明天 " : ""}${state.next.time} ${state.next.med.name}${state.next.med.dose ? " " + state.next.med.dose : ""}`
         : state.meds.length ? "今天已全部记下" : "还没有添加药品";
-    return { text, value: clampText(value, 60) };
+    return { text, value: clampChars(value, 24) };
 }
 
 function refresh(input) {
@@ -614,7 +859,10 @@ function buildOutput(input) {
         storage: {
             meds: state.meds, next_id: state.nextId,
             fired: state.fired, taken: state.taken,
-            pick: { h: state.pickH, m: state.pickM, times: state.pickTimes },
+            pending: state.pending, sent_at: state.sentAt,
+            pick: { h: state.pickH, m: state.pickM, times: state.pickTimes, page: state.pickPage },
+            row_page: state.rowPage,
+            editing: state.editingId,
             confirm: state.confirmTarget ? { id: state.confirmTarget.id, at: state.confirmAt } : null,
             top: state.top,
         }
