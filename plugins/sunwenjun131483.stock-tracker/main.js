@@ -4,6 +4,7 @@
 
 const ROW_H = 48;
 const LIST_TOP = 10;
+const MAX_SLOTS = 3;
 
 function num(value) {
     if (value === null || value === undefined) return NaN;
@@ -64,25 +65,80 @@ function parseQuote(source, code) {
 }
 
 const CODE_RE = /^(sh|sz|bj)\d{6}$/;
+const NUM_RE = /^\d{6}$/;
 
-function normalizeCode(raw) {
-    const code = String(raw || "").trim().toLowerCase();
-    return CODE_RE.test(code) ? code : "";
+// 按 6 位号码段判断交易所前缀；无法可靠判定时返回空，不猜。
+function marketPrefix(num) {
+    if (/^(600|601|603|605|688)/.test(num)) return "sh";
+    if (/^(000|001|002|003|300|301)/.test(num)) return "sz";
+    if (/^(43|83|87|88|92)/.test(num)) return "bj";
+    return "";
 }
 
-function pickSlot(settings, storage, sources, index) {
-    const code = normalizeCode(settings[`code${index}`]);
-    if (!code) return null;
+// 归一化单只代码：带前缀原样保留；纯 6 位数字按号段补前缀；其余（0、空白、非法）视为空。
+function normalizeCode(raw) {
+    const s = String(raw || "").trim().toLowerCase().replace(/[\s,，、;；]+/g, "");
+    if (!s || s === "0" || s === "000000") return "";
+    if (CODE_RE.test(s)) return s;
+    if (NUM_RE.test(s)) {
+        const prefix = marketPrefix(s);
+        return prefix ? prefix + s : "";
+    }
+    return "";
+}
 
-    const cost = num(settings[`cost${index}`]);
-    const shares = num(settings[`shares${index}`]);
-    const live = parseQuote(sources?.[`s${index}`], code);
+// 拆分代码输入：支持逗号、顿号、空格、分号分隔；去重，最多 3 只。
+function splitCodes(raw) {
+    const parts = String(raw || "").split(/[,，、;；\s]+/);
+    const codes = [];
+    for (const part of parts) {
+        const code = normalizeCode(part);
+        if (code && !codes.includes(code)) codes.push(code);
+        if (codes.length >= MAX_SLOTS) break;
+    }
+    return codes;
+}
+
+// 解析持仓列表（清单 list 保存为 JSON 数组字符串）。
+function readPositions(raw) {
+    let rows = [];
+    if (Array.isArray(raw)) rows = raw;
+    else if (typeof raw === "string" && raw.trim()) {
+        try {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) rows = parsed;
+        } catch {
+            rows = [];
+        }
+    }
+    return rows.slice(0, MAX_SLOTS).map(row => ({
+        cost: num(row && row.cost),
+        shares: num(row && row.shares)
+    }));
+}
+
+// 兼容旧版平铺设置：新字段为空时，从 code1..3、cost1..3、shares1..3 迁移。
+function legacySlots(settings) {
+    const slots = [];
+    for (let i = 1; i <= MAX_SLOTS; i++) {
+        const code = normalizeCode(settings[`code${i}`]);
+        if (code) slots.push({ code, cost: settings[`cost${i}`], shares: settings[`shares${i}`] });
+    }
+    return slots;
+}
+
+function pickSlot(code, position, sources, storage) {
+    const cost = num(position && position.cost);
+    const shares = num(position && position.shares);
+    const live = parseQuote(sources?.quotes, code);
     const cached = live ? null : storage?.quotes?.[code] ?? null;
     const quote = live ?? cached;
-    if (!quote) return { code, missing: true };
 
     const costValid = Number.isFinite(cost) && cost > 0;
     const sharesValid = Number.isFinite(shares) && shares > 0;
+    if (!quote) {
+        return { code, missing: true, cost: costValid ? cost : 0, shares: sharesValid ? shares : 0, profit: null };
+    }
     const profit = costValid && sharesValid ? (quote.price - cost) * shares : null;
     return {
         code,
@@ -93,6 +149,7 @@ function pickSlot(settings, storage, sources, index) {
     };
 }
 
+// 红涨绿跌（A 股习惯）；up_color=green 时对调。
 function palette(settings) {
     if (settings.up_color === "green") {
         return { up: "#58D791", down: "#FF6B6B" };
@@ -101,6 +158,7 @@ function palette(settings) {
 }
 
 function sideColor(quote, colors) {
+    if (quote.stale) return "$muted";
     if (quote.change > 0) return colors.up;
     if (quote.change < 0) return colors.down;
     return "$muted";
@@ -134,9 +192,17 @@ function text(value, x, y, size, options = {}) {
 }
 
 function buildItems(settings, storage, sources) {
-    return [1, 2, 3]
-        .map(index => pickSlot(settings, storage, sources, index))
-        .filter(Boolean);
+    let codes = splitCodes(settings.codes);
+    let positions = readPositions(settings.positions);
+
+    // 旧平铺设置迁移：新字段为空时回退到 code1..3 等。
+    if (!codes.length) {
+        const legacy = legacySlots(settings);
+        codes = legacy.map(s => s.code);
+        positions = legacy.map(s => ({ cost: s.cost, shares: s.shares }));
+    }
+
+    return codes.map((code, i) => pickSlot(code, positions[i], sources, storage)).filter(Boolean);
 }
 
 function toCanvas(items, settings) {
@@ -149,13 +215,20 @@ function toCanvas(items, settings) {
             text("还没有可用的股票", 193, 82, 16, { align: "center", weight: 700, fill: "$text" }),
             text("在插件设置里填写股票代码，如 sh600519", 193, 106, 11, { align: "center", fill: "$muted" })
         );
+        nodes.push(
+            {
+                rect: [322, 170, 65, 22], r: 6, fill: "$card",
+                hover: { fill: "$track" }, hit: { action: "refresh" }
+            },
+            text("刷新", 354.5, 185, 10, { align: "center", fill: "$muted" })
+        );
         return { height: 196, nodes };
     }
 
     ready.forEach((item, i) => {
         const y = LIST_TOP + i * ROW_H;
         const q = item.quote;
-        const color = q.stale ? "$muted" : sideColor(q, colors);
+        const color = sideColor(q, colors);
         const stamp = stampTime(q.stamp);
         const subLine = q.stale ? (stamp ? `上次报价 ${stamp}` : "上次报价") : q.code.toUpperCase();
 
@@ -202,10 +275,10 @@ function toPinned(first, settings) {
     if (!first || first.missing || !first.quote) return null;
     const q = first.quote;
     const colors = palette(settings);
+    const color = sideColor(q, colors);
     const name = visible(q.name, 6);
     const price = q.price.toFixed(2);
     const percent = `${sign(q.percent)}${q.percent.toFixed(2)}%`;
-    const color = q.stale ? "$muted" : sideColor(q, colors);
 
     let x = 0;
     const nameWidth = textWidth(name, 11);
