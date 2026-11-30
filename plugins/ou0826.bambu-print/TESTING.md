@@ -52,6 +52,9 @@ Get-ChildItem .\fixtures\*.json | ForEach-Object {
 | h2d-pro | H2D Pro（带 HMS） | `printer-h2d-pro.png` |
 | bridge-down / bad-api / unconfigured | — | 不画机型图 |
 
+版式检查（宿主 `expanded_height()` 实测）：打印中 239、暂停 267、打印机离线 176，均低于岛仔的状态页上限 348；
+旧版（环形进度 + 124 pt 大图 + 折线 + 列表 + 标签）约 418，超出上限导致底部导航被裁切。
+
 包内图片：13 张，单张最长边 220 px，合计 356 KiB（上限 512 KiB），全部为官方透明底正视图。
 
 三个「离线类」状态分属三张不同画面：数据源没开、设备离线、数据停更。
