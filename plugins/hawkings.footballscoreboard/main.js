@@ -517,9 +517,6 @@ function crestShield(nodes, x, y, w, h) {
         path: `M ${r(x)} ${r(y)} L ${r(x + w)} ${r(y)} L ${r(x + w)} ${ridge} Q ${r(x + w)} ${ctl} ${cx} ${bottom} Q ${r(x)} ${ctl} ${r(x)} ${ridge} Z`,
         fill: "$muted", opacity: 0.55
     });
-    if (h >= 26) {
-        nodes.push(textNode("?", cx, r(y + h * 0.72), r(h * 0.46), "$text", { align: "center", weight: 700, max_width: w }));
-    }
 }
 
 function matchState(status) {
