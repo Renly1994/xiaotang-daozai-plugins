@@ -1,0 +1,330 @@
+// 微信读书统计 · 独立状态页 + 待办卡片
+// 数据来自本机桥接服务（loopback 数据源 weread-bridge.ps1），桥接把微信读书
+// 阅读统计接口转成 JSON：
+// { ok, fetchedAt, weekly / monthly / annually / overall: {
+//     readDays, totalReadTime, dayAverageReadTime, compare,
+//     readTimes: { 当天0点Unix秒: 秒 }, top: [{ title, readTime }],
+//     readStat: [{ stat, counts }], preferCategoryWord, preferTimeWord,
+//     preferCategory: [{ title, val }] } }
+// 折线图用 status.canvas 自绘（内置 chart 组件没有坐标轴）。
+
+const MODE_NAMES = { weekly: "本周", monthly: "本月", annually: "今年", overall: "累计" };
+
+function refresh(input) {
+  const settings = input.settings || {};
+  const today = input.today || "";
+  const storage = input.storage;
+  const source = input.source;
+
+  const label = String(settings.label || "").trim() || "微信读书";
+  let mode = settings.mode || "monthly";
+  if (!MODE_NAMES[mode]) mode = "monthly";
+
+  if (!source || source.status === "unconfigured") {
+    return withStorage({
+      status: { state: "idle", label: "未授权数据源", summary: "在已安装中授权 http://127.0.0.1:8765/weread" },
+      card: label + " · 请在已安装中授权数据源"
+    }, storage);
+  }
+
+  let data = null;
+  let stale = false;
+  if (source.status === "ready") {
+    try {
+      data = JSON.parse(source.text);
+    } catch (e) {
+      data = null;
+    }
+    if (!data || typeof data !== "object") {
+      return withStorage(errorStatus(label, "取数失败", "桥接返回了无法解析的内容"), storage);
+    }
+    if (data.ok !== true) {
+      return withStorage(errorStatus(label, "取数失败", data.error || "微信读书接口返回错误"), storage);
+    }
+  } else {
+    // 数据源不可用：用上次保存的数据降级显示
+    data = storage && storage.data && storage.data.ok === true ? storage.data : null;
+    if (!data) {
+      return withStorage({
+        status: { state: "offline", label: "桥接服务未连接", summary: "请先启动 weread-bridge.ps1，再等待下一次刷新" },
+        card: label + " · 桥接服务未运行"
+      }, storage);
+    }
+    stale = true;
+  }
+
+  const m = data[mode] || {};
+  const total = Number(m.totalReadTime) || 0;
+  const days = Number(m.readDays) || 0;
+  const daily = mode === "weekly" || mode === "monthly";
+
+  // ---------- 状态页 ----------
+  const status = {};
+  status.state = stale ? "offline" : total > 0 ? "running" : "idle";
+  status.label = MODE_NAMES[mode] + " " + fmtDur(total) + (stale ? "（未连接）" : "");
+
+  const summary = [];
+  if (stale) summary.push("桥接未连接，显示缓存数据");
+  if (days > 0) summary.push("阅读 " + days + " 天");
+  const avg = Number(m.dayAverageReadTime) || 0;
+  if (avg > 0) summary.push("日均 " + fmtMin(avg) + " 分");
+  if (m.compare !== undefined && m.compare !== null && isFinite(Number(m.compare))) {
+    const c = Math.round(Number(m.compare) * 100);
+    summary.push("较上期 " + (c >= 0 ? "+" : "") + c + "%");
+  }
+  if (summary.length) status.summary = summary.join(" · ").slice(0, 120);
+
+  const goal = Math.max(0, Math.round(Number(settings.goal) || 0));
+  // today 是宿主给的本地日期（YYYY-MM-DD），但脚本的 Date 运行在 UTC，不能直接 Date.parse
+  const t = parseDate(today);
+  const off = bucketOffset(data);
+  let todaySecs = 0;
+  if (daily && t && m.readTimes) {
+    todaySecs = Number(m.readTimes[String(t / 1000 - off)]) || 0;
+  }
+
+  const metrics = [];
+  if (daily) {
+    metrics.push({ label: "今日阅读", value: fmtMin(todaySecs) + (goal > 0 ? "/" + goal : "") + " 分" });
+  }
+  metrics.push({ label: "阅读天数", value: days + " 天" });
+  if (Array.isArray(m.readStat)) {
+    for (const s of m.readStat) {
+      if (metrics.length >= 6) break;
+      const name = String(s.stat || "").trim();
+      const value = String(s.counts || "").trim();
+      if (name && value && name !== "阅读") metrics.push({ label: name.slice(0, 28), value: value.slice(0, 32) });
+    }
+  }
+  if (metrics.length) status.metrics = metrics;
+
+  if (daily && goal > 0) {
+    status.progress_pct = Math.max(0, Math.min(100, Math.round(todaySecs / 60 / goal * 100)));
+  }
+
+  if (Array.isArray(m.top) && m.top.length) {
+    status.items = m.top.slice(0, 8).map(function (b) {
+      return { label: "《" + cleanTitle(b.title, 28) + "》", detail: fmtDur(b.readTime) };
+    });
+  }
+
+  // ---------- 折线图（自绘画布）：把稀疏分桶补齐成连续时间点 ----------
+  const points = buildPoints(m.readTimes, mode, today, off);
+  const canvas = buildChart(points, mode);
+  const tags = [];
+  if (Array.isArray(m.preferCategory)) {
+    for (const c of m.preferCategory) {
+      const t = cleanTitle(c.title, 8);
+      if (t && tags.indexOf(t) < 0) tags.push(t);
+      if (tags.length >= 4) break;
+    }
+  }
+  if (tags.length) status.tags = tags;
+
+  const notes = [];
+  if (m.preferTimeWord) notes.push(String(m.preferTimeWord));
+  if (m.preferCategoryWord) notes.push(String(m.preferCategoryWord));
+  if (notes.length) status.note = notes.join("，").slice(0, 300);
+
+  if (Number(data.fetchedAt) > 0) status.observed_at = Math.round(Number(data.fetchedAt));
+
+  // ---------- 待办卡片 ----------
+  const parts = [MODE_NAMES[mode] + " " + fmtDur(total)];
+  if (days > 0) parts.push("阅读 " + days + " 天");
+  if (daily) {
+    parts.push("今日 " + fmtMin(todaySecs) + (goal > 0 ? "/" + goal : "") + " 分");
+  }
+  if (settings["show-top"] === "true" && Array.isArray(m.top) && m.top.length) {
+    parts.push("《" + cleanTitle(m.top[0].title, 12) + "》" + fmtDur(m.top[0].readTime));
+  }
+  const card = label + " · " + parts.join(" · ");
+
+  const out = { status: status, card: card, storage: { data: data, today: today } };
+  if (canvas) out.canvas = canvas;
+  return out;
+}
+
+// readTimes 的分桶 key = 用户本地时区当天 0 点的 Unix 秒，而且只含"有记录"的桶。
+// 这里按周期补齐成连续的时间点，横轴才和真实日期对得上。
+// 返回 [{ t, v, label, today }]；v 在周/月模式是"分钟"，在年/总计模式是"小时"。
+// 注意：宿主脚本的 Date 运行在 UTC，所以全部用 UTC 函数 + 反推的时区偏移 off 来算 key。
+function buildPoints(readTimes, mode, today, off) {
+  const rt = readTimes && typeof readTimes === "object" ? readTimes : {};
+  const t = parseDate(today);
+  if (t === null) return [];
+  const d0 = new Date(t);
+  const y = d0.getUTCFullYear(), mo = d0.getUTCMonth(), da = d0.getUTCDate();
+  const perHour = mode === "annually" || mode === "overall";
+  const unit = perHour ? 3600 : 60;
+  const todayIdx = (d0.getUTCDay() + 6) % 7;
+  const out = [];
+  const key = function (yy, mm, dd) { return Math.round(Date.UTC(yy, mm, dd) / 1000) - off; };
+  const push = function (yy, mm, dd, label, isToday) {
+    const sec = Number(rt[String(key(yy, mm, dd))]) || 0;
+    out.push({ t: key(yy, mm, dd), v: Math.round(sec / unit * 10) / 10, label: label, today: isToday });
+  };
+  if (mode === "weekly") {
+    // 周一到周日固定 7 个点，今天之后的位置留空
+    for (let i = 0; i < 7; i++) {
+      const wd = new Date(Date.UTC(y, mo, da - todayIdx + i)).getUTCDay();
+      push(y, mo, da - todayIdx + i, "周" + "日一二三四五六"[wd], i === todayIdx);
+    }
+  } else if (mode === "monthly") {
+    for (let i = 1; i <= da; i++) {
+      push(y, mo, i, (mo + 1) + "/" + i, i === da);
+    }
+  } else if (mode === "annually") {
+    for (let i = 0; i <= mo; i++) {
+      push(y, i, 1, (i + 1) + "月", i === mo);
+    }
+  } else {
+    let first = y;
+    const keys = Object.keys(rt);
+    for (let i = 0; i < keys.length; i++) {
+      const ky = new Date((Number(keys[i]) + off) * 1000).getUTCFullYear();
+      if (ky >= 1900 && ky < first) first = ky;
+    }
+    if (y - first > 47) first = y - 47;
+    for (let yy = first; yy <= y; yy++) {
+      push(yy, 0, 1, String(yy), yy === y);
+    }
+  }
+  return out;
+}
+
+// "YYYY-MM-DD" → 该日期的 Unix 毫秒（日期分量按 UTC 解释）；格式不对返回 null
+function parseDate(s) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || ""));
+  if (!m) return null;
+  const t = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return isFinite(t) ? t : null;
+}
+
+// 分桶 key 是"用户本地 0 点"，而脚本不知道系统时区。
+// 所有 key 都满足 (key + 时区偏移) 恰好是 UTC 的某个 0 点，用它反推偏移；
+// 数据里一个 key 都没有时按东八区算。
+function bucketOffset(data) {
+  const modes = ["monthly", "weekly", "annually", "overall"];
+  for (let i = 0; i < modes.length; i++) {
+    const rt = data && data[modes[i]] && data[modes[i]].readTimes;
+    if (!rt) continue;
+    for (const k in rt) {
+      const n = Number(k);
+      if (isFinite(n) && n > 0) return (86400 - (n % 86400)) % 86400;
+    }
+  }
+  return 8 * 3600;
+}
+
+// 画一张带横纵坐标的折线图：画布固定宽 387。
+// 纵轴 = 阅读时长（左上角标单位），横轴 = 日期，今天那一段高亮。
+function buildChart(points, mode) {
+  const W = 387, H = 206;
+  const L = 38, R = 368, T = 28, B = 182;   // 绘图区：左、右、上、下边界
+  const pw = R - L, ph = B - T;
+  const n = points.length;
+  if (n < 1) return null;
+  const perHour = mode === "annually" || mode === "overall";
+
+  let maxV = 0, last = n - 1;
+  for (let i = 0; i < n; i++) {
+    if (points[i].v > maxV) maxV = points[i].v;
+    if (points[i].today) last = i;
+  }
+  // 周视图里今天之后是"还没到"的日子，折线只画到今天
+  const step = niceStep((maxV || (perHour ? 4 : 30)) / 3.5);
+  const top = Math.max(step, Math.ceil(maxV / step - 1e-9) * step);
+  // 只有一个点时（每月 1 号、1 月、仅一年数据）把它放在绘图区最左侧
+  const px = function (i) { return Math.round(n > 1 ? L + pw * i / (n - 1) : L); };
+  const py = function (v) { return Math.round(B - ph * v / top); };
+
+  const nodes = [];
+  // 纵轴：单位 + 网格线 + 刻度值
+  nodes.push({ text: perHour ? "阅读时长 · 小时" : "每日阅读 · 分钟", at: [0, 13], size: 10, fill: "$muted" });
+  const ticks = Math.round(top / step);
+  for (let k = 0; k <= ticks; k++) {
+    const v = step * k, yy = py(v);
+    nodes.push({ line: [L, yy, R, yy], stroke: k === 0 ? "$dim" : "$track", width: 1 });
+    nodes.push({ text: fmtTick(v), at: [L - 6, yy + 4], size: 10, fill: "$muted", align: "right" });
+  }
+  nodes.push({ line: [L, T - 4, L, B], stroke: "$dim", width: 1 });
+
+  // 横轴：日期标签，间距不够时隔几个点标一个
+  const labelW = mode === "monthly" ? 40 : mode === "weekly" ? 34 : 30;
+  const spacing = pw / (n - 1);
+  const lstep = Math.max(1, Math.ceil(labelW / spacing));
+  const lastTick = Math.floor((n - 1) / lstep) * lstep;
+  for (let i = 0; i < n; i++) {
+    // 末尾的"今天"只在离上一个标签足够远（放得下）时才单独标
+    const isEnd = i === n - 1 && (n - 1) > lastTick && (n - 1 - lastTick) * spacing >= labelW;
+    if (i % lstep !== 0 && !isEnd) continue;
+    nodes.push({ text: points[i].label, at: [px(i), B + 17], size: 10, fill: points[i].today ? "$text" : "$muted", align: "center" });
+  }
+
+  // 今天的竖向虚线（周视图里今天不在末尾时才需要）
+  if (last < n - 1) {
+    nodes.push({ line: [px(last), T - 4, px(last), B], stroke: "$dim", width: 1, dash: [3, 3] });
+  }
+
+  // 面积 + 折线 + 末点（只有今天一个数据点时画不了线，只标端点）
+  const coords = [];
+  for (let i = 0; i <= last; i++) coords.push([px(i), py(points[i].v)]);
+  if (coords.length >= 2) {
+    nodes.push({ points: coords, area: B, fill: { linear: [[0, T], [0, B]], stops: [[0, "#2F6FED66"], [1, "#2F6F0000"]] } });
+    nodes.push({ points: coords, stroke: "$accent", width: 2, cap: "round" });
+  }
+  const end = coords[coords.length - 1];
+  nodes.push({ circle: [end[0], end[1], 3], fill: "$accent" });
+
+  if (maxV <= 0) {
+    nodes.push({ text: "这一段还没有阅读记录", at: [Math.round(W / 2), Math.round(T + ph / 2)], size: 12, fill: "$muted", align: "center" });
+  }
+  return { height: H, nodes: nodes };
+}
+
+// 把一个数变成 1 / 2 / 3 / 5 / 10 × 10^n 这样的"整齐"刻度
+function niceStep(v) {
+  if (!(v > 0)) return 1;
+  const p = Math.pow(10, Math.floor(Math.log(v) / Math.LN10));
+  const f = v / p;
+  const nf = f <= 1 ? 1 : f <= 2 ? 2 : f <= 3 ? 3 : f <= 5 ? 5 : 10;
+  return Math.round(nf * p * 1000) / 1000;
+}
+
+function fmtTick(v) {
+  return Math.abs(v - Math.round(v)) < 1e-9 ? String(Math.round(v)) : String(Math.round(v * 10) / 10);
+}
+
+function errorStatus(label, title, message) {
+  const text = String(message || "未知错误").trim() || "未知错误";
+  return { status: { state: "error", label: title, summary: text.slice(0, 120) }, card: label + " · " + title };
+}
+
+function withStorage(out, storage) {
+  out.storage = storage === undefined ? null : storage;
+  return out;
+}
+
+function fmtDur(sec) {
+  sec = Math.max(0, Math.round(Number(sec) || 0));
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  if (h > 0 && m > 0) return h + "小时" + m + "分";
+  if (h > 0) return h + "小时";
+  if (m > 0) return m + "分";
+  return "0分";
+}
+
+function fmtMin(sec) {
+  return String(Math.round(Math.max(0, Number(sec) || 0) / 60));
+}
+
+function cleanTitle(t, max) {
+  t = String(t || "");
+  let i = t.indexOf("（");
+  if (i > 0) t = t.slice(0, i);
+  i = t.indexOf("(");
+  if (i > 0) t = t.slice(0, i);
+  t = t.replace(/\s+/g, " ").trim().slice(0, max).trim();
+  return t || "在读";
+}

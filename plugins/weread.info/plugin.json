@@ -1,0 +1,83 @@
+{
+  "id": "weread.info",
+  "name": "微信读书统计",
+  "titleAccent": "统计",
+  "author": "wyh",
+  "version": "1.0.1",
+  "api": 1,
+  "runtime": "js",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "status",
+  "capabilities": [
+    "status.page",
+    "status.canvas",
+    "card",
+    "settings",
+    "storage",
+    "timer"
+  ],
+  "dataVersion": 1,
+  "permissions": {
+    "source.read": "loopback"
+  },
+  "navigationIcon": {
+    "path": "M5 4H11V20H5Z M13 4H19V20H13Z M8 7V17 M16 7V17",
+    "background": "#2F6FED"
+  },
+  "statusLayout": {
+    "components": [
+      { "type": "state" },
+      { "type": "progress", "variant": "bar" },
+      { "type": "metrics", "columns": 2 },
+      { "type": "canvas" },
+      { "type": "list" },
+      { "type": "badge" },
+      { "type": "text" },
+      { "type": "updated_at" }
+    ],
+    "style": {
+      "accent": "#2F6FED",
+      "density": "comfortable",
+      "surface": "card"
+    }
+  },
+  "settings": [
+    {
+      "key": "label",
+      "label": "卡片前缀",
+      "type": "text",
+      "default": "微信读书"
+    },
+    {
+      "key": "mode",
+      "label": "统计周期",
+      "type": "choice",
+      "default": "monthly",
+      "choices": [
+        { "value": "weekly", "label": "本周" },
+        { "value": "monthly", "label": "本月" },
+        { "value": "annually", "label": "今年" },
+        { "value": "overall", "label": "总计" }
+      ]
+    },
+    {
+      "key": "goal",
+      "label": "每日目标分钟（0 为关闭）",
+      "type": "number",
+      "default": "30",
+      "min": 0,
+      "max": 1440,
+      "step": 5,
+      "unit": "分钟",
+      "precision": 0
+    },
+    {
+      "key": "show-top",
+      "label": "待办卡片显示在读最久的书",
+      "type": "switch",
+      "default": "false"
+    }
+  ],
+  "refreshSeconds": 300
+}
