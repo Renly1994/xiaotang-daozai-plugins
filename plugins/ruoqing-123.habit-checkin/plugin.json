@@ -3,7 +3,7 @@
   "name": "每日打卡",
   "titleAccent": "打卡",
   "author": "Ruoqing-123",
-  "version": "1.0.0",
+  "version": "1.0.5",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",
@@ -40,7 +40,7 @@
     },
     {
       "key": "smoke_cap",
-      "label": "尼古丁每天上限",
+      "label": "点烟每天上限",
       "type": "number",
       "default": "10",
       "min": 1,
@@ -56,18 +56,15 @@
     },
     {
       "key": "pinned",
-      "label": "岛上常驻显示今日数量",
+      "label": "岛上常驻显示今日数量（默认关闭）",
       "type": "switch",
-      "default": "true"
+      "default": "false"
     }
   ],
   "statusLayout": {
     "components": [
       {
         "type": "canvas"
-      },
-      {
-        "type": "actions"
       }
     ],
     "style": {
