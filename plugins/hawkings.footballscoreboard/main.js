@@ -225,6 +225,7 @@ const CUP_TEAMS = {
 };
 const CUP_CREST_IDS = new Set(["100", "119", "121", "129", "130", "139", "142", "147", "148", "152", "256", "262", "387", "432", "433", "435", "436", "437", "441", "443", "490", "493", "494", "510", "521", "570", "597", "617", "622", "887", "987", "1895", "2250", "2790", "2923", "2980", "3746", "3812", "3891", "4050", "4411", "5419", "5807", "7017", "7884", "8089", "11505", "11706", "12587", "13083", "17856", "19246", "20024", "20025", "20028", "20301", "20703", "20710", "21615", "21922"]);
 
+const MISSING_CREST = "crests/_missing.png";
 const CREST_IDS = new Set(["349", "359", "362", "337", "331", "363", "388", "384", "368", "370", "306", "373", "357", "364", "382", "360", "361", "393", "366", "367", "96", "93", "1068", "83", "85", "90", "3751", "88", "2922", "1538", "99", "97", "87", "101", "244", "86", "89", "243", "94", "102", "103", "104", "105", "107", "2925", "2572", "109", "4057", "3263", "110", "111", "112", "113", "4007", "114", "115", "3997", "239", "118", "17530", "598", "131", "132", "124", "268", "125", "3841", "122", "127", "2950", "11420", "126", "3307", "10388", "133", "7911", "134", "137", "172", "174", "7868", "6997", "3236", "2697", "175", "166", "273", "167", "176", "2502", "6851", "160", "169", "180", "179", "170", "2052", "21355", "131704", "22537", "8240", "131705", "21910", "22198", "7521", "15515", "977", "22199", "8239", "21506", "22536", "18203"]);
 const TEAM_LEAGUE = {"349":"epl","359":"epl","362":"epl","337":"epl","331":"epl","363":"epl","388":"epl","384":"epl","368":"epl","370":"epl","306":"epl","373":"epl","357":"epl","364":"epl","382":"epl","360":"epl","361":"epl","393":"epl","366":"epl","367":"epl","96":"laliga","93":"laliga","1068":"laliga","83":"laliga","85":"laliga","90":"laliga","3751":"laliga","88":"laliga","2922":"laliga","1538":"laliga","99":"laliga","97":"laliga","87":"laliga","101":"laliga","244":"laliga","86":"laliga","89":"laliga","243":"laliga","94":"laliga","102":"laliga","103":"seriea","104":"seriea","105":"seriea","107":"seriea","2925":"seriea","2572":"seriea","109":"seriea","4057":"seriea","3263":"seriea","110":"seriea","111":"seriea","112":"seriea","113":"seriea","4007":"seriea","114":"seriea","115":"seriea","3997":"seriea","239":"seriea","118":"seriea","17530":"seriea","598":"bundesliga","131":"bundesliga","132":"bundesliga","124":"bundesliga","268":"bundesliga","125":"bundesliga","3841":"bundesliga","122":"bundesliga","127":"bundesliga","2950":"bundesliga","11420":"bundesliga","126":"bundesliga","3307":"bundesliga","10388":"bundesliga","133":"bundesliga","7911":"bundesliga","134":"bundesliga","137":"bundesliga","172":"ligue1","174":"ligue1","7868":"ligue1","6997":"ligue1","3236":"ligue1","2697":"ligue1","175":"ligue1","166":"ligue1","273":"ligue1","167":"ligue1","176":"ligue1","2502":"ligue1","6851":"ligue1","160":"ligue1","169":"ligue1","180":"ligue1","179":"ligue1","170":"ligue1","2052":"csl","21355":"csl","131704":"csl","22537":"csl","8240":"csl","131705":"csl","21910":"csl","22198":"csl","7521":"csl","15515":"csl","977":"csl","22199":"csl","8239":"csl","21506":"csl","22536":"csl","18203":"csl"};
 const LEAGUE_TEAMS = {
@@ -501,22 +502,11 @@ function teamOf(competitor) {
     };
 }
 
+// 未知球队（多是杯赛里的低级别对手）回退到包内实有的灰色盾牌图 crests/_missing.png。
 function crestOf(team) {
-    if (!team || !team.id) return "";
-    return CREST_IDS.has(team.id) || CUP_CREST_IDS.has(team.id) ? `crests/${team.id}.png` : "";
-}
-
-// 没有队徽的球队（多是杯赛里的低级别对手）用画布图形画一个灰色盾牌，不依赖任何图片。
-function crestShield(nodes, x, y, w, h) {
-    const r = Math.round;
-    const ridge = r(y + h * 0.52);
-    const ctl = r(y + h * 0.86);
-    const bottom = r(y + h);
-    const cx = r(x + w / 2);
-    nodes.push({
-        path: `M ${r(x)} ${r(y)} L ${r(x + w)} ${r(y)} L ${r(x + w)} ${ridge} Q ${r(x + w)} ${ctl} ${cx} ${bottom} Q ${r(x)} ${ctl} ${r(x)} ${ridge} Z`,
-        fill: "$muted", opacity: 0.55
-    });
+    if (!team) return MISSING_CREST;
+    if (team.id && (CREST_IDS.has(team.id) || CUP_CREST_IDS.has(team.id))) return `crests/${team.id}.png`;
+    return MISSING_CREST;
 }
 
 function matchState(status) {
@@ -1119,11 +1109,9 @@ function pinnedPair(home, away, scoreText, tone, live) {
     const awayCrest = crestOf(away);
     nodes.push({ rect: [29, 2, 38, 18], r: 9, fill: "$track" });
     nodes.push({ circle: [15.5, 11, 9], fill: "$track" });
-    if (homeCrest) nodes.push({ image: homeCrest, rect: [8, 3.5, 15, 15], fit: "contain" });
-    else crestShield(nodes, 9, 4, 13, 15);
+    nodes.push({ image: homeCrest, rect: [8, 3.5, 15, 15], fit: "contain" });
     nodes.push({ circle: [80.5, 11, 9], fill: "$track" });
-    if (awayCrest) nodes.push({ image: awayCrest, rect: [73, 3.5, 15, 15], fit: "contain" });
-    else crestShield(nodes, 74, 4, 13, 15);
+    nodes.push({ image: awayCrest, rect: [73, 3.5, 15, 15], fit: "contain" });
     const scoreSize = scoreText === "VS" ? 10 : 13;
     nodes.push(textNode(scoreText, 48, 15.5, scoreSize, "$text", {
         align: "center", weight: 800, max_width: 34
@@ -1267,10 +1255,8 @@ function pageCanvas(view, now, offset) {
     // 队徽直接平面贴在页面上，不再加圆环托底或底影。
     const homeCrest = crestOf(match.home);
     const awayCrest = crestOf(match.away);
-    if (homeCrest) nodes.push({ image: homeCrest, rect: [11, 5, 54, 54], fit: "contain" });
-    else crestShield(nodes, 22, 6, 32, 52);
-    if (awayCrest) nodes.push({ image: awayCrest, rect: [322, 5, 54, 54], fit: "contain" });
-    else crestShield(nodes, 333, 6, 32, 52);
+    nodes.push({ image: homeCrest, rect: [11, 5, 54, 54], fit: "contain" });
+    nodes.push({ image: awayCrest, rect: [322, 5, 54, 54], fit: "contain" });
 
     nodes.push(textNode(pageTeamName(match.home, match.labelHome), 8, 89, 23, "$text", {
         weight: 800, max_width: 150
@@ -1343,10 +1329,8 @@ function pageCanvas(view, now, offset) {
         const score = row.state === "pre" ? "VS" : (row.home.score == null ? "–" : `${row.home.score}-${row.away.score}`);
         const hc = crestOf(row.home);
         const ac = crestOf(row.away);
-        if (hc) nodes.push({ image: hc, rect: [8, y + 15, 13, 13], fit: "contain" });
-        else crestShield(nodes, 9, y + 16, 11, 12);
-        if (ac) nodes.push({ image: ac, rect: [366, y + 15, 13, 13], fit: "contain" });
-        else crestShield(nodes, 368, y + 16, 11, 12);
+        nodes.push({ image: hc, rect: [8, y + 15, 13, 13], fit: "contain" });
+        nodes.push({ image: ac, rect: [366, y + 15, 13, 13], fit: "contain" });
         nodes.push(textNode(`${row.league} · ${shortDay(row.day, today)} ${row.time}`, 8, y + 9, 8.5, "$muted", { max_width: 220 }));
         nodes.push(textNode(row.cached ? `缓存 · ${row.cacheAge || ""}` : live ? (row.detail || "进行中") : STATE_LABEL[row.state], 379, y + 9, 8.5,
             "$muted", { align: "right", max_width: 90 }));
