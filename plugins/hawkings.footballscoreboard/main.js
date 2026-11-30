@@ -406,7 +406,7 @@ function teamFromId(id) {
         location: "",
         score: 0,
         pens: 0,
-        crest: CREST_IDS.has(key) || CUP_CREST_IDS.has(key) ? `crests/${key}.png` : "crests/_missing.png"
+        crest: CREST_IDS.has(key) || CUP_CREST_IDS.has(key) ? `crests/${key}.png` : ""
     };
 }
 
@@ -502,8 +502,24 @@ function teamOf(competitor) {
 }
 
 function crestOf(team) {
-    if (!team || !team.id) return "crests/_missing.png";
-    return CREST_IDS.has(team.id) || CUP_CREST_IDS.has(team.id) ? `crests/${team.id}.png` : "crests/_missing.png";
+    if (!team || !team.id) return "";
+    return CREST_IDS.has(team.id) || CUP_CREST_IDS.has(team.id) ? `crests/${team.id}.png` : "";
+}
+
+// 没有队徽的球队（多是杯赛里的低级别对手）用画布图形画一个灰色盾牌，不依赖任何图片。
+function crestShield(nodes, x, y, w, h) {
+    const r = Math.round;
+    const ridge = r(y + h * 0.52);
+    const ctl = r(y + h * 0.86);
+    const bottom = r(y + h);
+    const cx = r(x + w / 2);
+    nodes.push({
+        path: `M ${r(x)} ${r(y)} L ${r(x + w)} ${r(y)} L ${r(x + w)} ${ridge} Q ${r(x + w)} ${ctl} ${cx} ${bottom} Q ${r(x)} ${ctl} ${r(x)} ${ridge} Z`,
+        fill: "$muted", opacity: 0.55
+    });
+    if (h >= 26) {
+        nodes.push(textNode("?", cx, r(y + h * 0.72), r(h * 0.46), "$text", { align: "center", weight: 700, max_width: w }));
+    }
 }
 
 function matchState(status) {
@@ -1107,10 +1123,10 @@ function pinnedPair(home, away, scoreText, tone, live) {
     nodes.push({ rect: [29, 2, 38, 18], r: 9, fill: "$track" });
     nodes.push({ circle: [15.5, 11, 9], fill: "$track" });
     if (homeCrest) nodes.push({ image: homeCrest, rect: [8, 3.5, 15, 15], fit: "contain" });
-    else nodes.push({ circle: [15.5, 11, 4], fill: "$muted" });
+    else crestShield(nodes, 9, 4, 13, 15);
     nodes.push({ circle: [80.5, 11, 9], fill: "$track" });
     if (awayCrest) nodes.push({ image: awayCrest, rect: [73, 3.5, 15, 15], fit: "contain" });
-    else nodes.push({ circle: [80.5, 11, 4], fill: "$muted" });
+    else crestShield(nodes, 74, 4, 13, 15);
     const scoreSize = scoreText === "VS" ? 10 : 13;
     nodes.push(textNode(scoreText, 48, 15.5, scoreSize, "$text", {
         align: "center", weight: 800, max_width: 34
@@ -1255,7 +1271,9 @@ function pageCanvas(view, now, offset) {
     const homeCrest = crestOf(match.home);
     const awayCrest = crestOf(match.away);
     if (homeCrest) nodes.push({ image: homeCrest, rect: [11, 5, 54, 54], fit: "contain" });
+    else crestShield(nodes, 22, 6, 32, 52);
     if (awayCrest) nodes.push({ image: awayCrest, rect: [322, 5, 54, 54], fit: "contain" });
+    else crestShield(nodes, 333, 6, 32, 52);
 
     nodes.push(textNode(pageTeamName(match.home, match.labelHome), 8, 89, 23, "$text", {
         weight: 800, max_width: 150
@@ -1329,7 +1347,9 @@ function pageCanvas(view, now, offset) {
         const hc = crestOf(row.home);
         const ac = crestOf(row.away);
         if (hc) nodes.push({ image: hc, rect: [8, y + 15, 13, 13], fit: "contain" });
+        else crestShield(nodes, 9, y + 16, 11, 12);
         if (ac) nodes.push({ image: ac, rect: [366, y + 15, 13, 13], fit: "contain" });
+        else crestShield(nodes, 368, y + 16, 11, 12);
         nodes.push(textNode(`${row.league} · ${shortDay(row.day, today)} ${row.time}`, 8, y + 9, 8.5, "$muted", { max_width: 220 }));
         nodes.push(textNode(row.cached ? `缓存 · ${row.cacheAge || ""}` : live ? (row.detail || "进行中") : STATE_LABEL[row.state], 379, y + 9, 8.5,
             "$muted", { align: "right", max_width: 90 }));
