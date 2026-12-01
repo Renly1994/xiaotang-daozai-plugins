@@ -3,7 +3,7 @@
   "name": "先记后办",
   "titleAccent": "后办",
   "author": "hasen",
-  "version": "3.1.1",
+  "version": "3.1.2",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",
