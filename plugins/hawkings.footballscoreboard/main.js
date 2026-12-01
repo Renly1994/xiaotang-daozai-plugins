@@ -1902,8 +1902,22 @@ const pickEvents = (text, whoList, allowPost, todayDay, nowMs) => {
     // 今天还没开赛的比赛不进主流程，只留给「比赛提醒」用；最多留 4 场，控制解析开销。
     const preToday = [];
     let k = 0;
-    while (k < starts.length && liveEvents.length < LIVE_CHUNK_LIMIT) {
+    // 直播最多展示 3 场；但提醒要的当天未开赛赛事可能排在直播后面，所以扫到上限后仍继续往下找。
+    const dayLo = nowMs ? new Date(nowMs - 86400000).toISOString().slice(0, 10) : "";
+    const dayHi = nowMs ? new Date(nowMs + 86400000).toISOString().slice(0, 10) : "";
+    while (k < starts.length) {
+        const wantLive = liveEvents.length < LIVE_CHUNK_LIMIT;
+        const wantPost = allowPost && !postEvents.length && wantLive;
+        const wantPre = todayDay && nowMs && preToday.length < PRE_TODAY_LIMIT;
+        if (!wantLive && !wantPost && !wantPre) break;
         const from = starts[k];
+        // 只为提醒扫尾时，先看事件头部的日期；不当天的段落不做整段解析。
+        if (!wantLive && !wantPost) {
+            const head = body.slice(from, from + 90);
+            const at = head.indexOf('"date":"');
+            const day = at < 0 ? "" : head.slice(at + 8, at + 18);
+            if (!day || day < dayLo || day > dayHi) { k += 1; continue; }
+        }
         let idx = k + 1;
         let event = null;
         let foreign = false;
@@ -1931,7 +1945,7 @@ const pickEvents = (text, whoList, allowPost, todayDay, nowMs) => {
         if (event) {
             const comp = event.competitions && event.competitions[0];
             const state = comp && comp.status && comp.status.type ? comp.status.type.state : "";
-            if (state === "in") liveEvents.push(event);
+            if (state === "in" && liveEvents.length < LIVE_CHUNK_LIMIT) liveEvents.push(event);
             else if (state === "post" && !postEvents.length) postEvents.push(event);
             else if (state === "pre" && todayDay && preToday.length < PRE_TODAY_LIMIT) {
                 const kickoff = Date.parse(event.date);
