@@ -15,6 +15,7 @@ const LIVE_MAX_AGE_MS = 12 * 60 * 60 * 1000;
 // 一支球队的比赛开球后，赛程快照里没有对应实时数据时，按这个窗口判断「可能正在进行」。
 const LIVE_WINDOW_MS = 120 * 60 * 1000;
 const LIVE_CHUNK_LIMIT = 3;
+const PRE_TODAY_LIMIT = 4;
 const FOLLOW_LIMIT = 6;
 
 // 中文名 -> ESPN 英文队名关键字。英文名可直接填，不必查表。
@@ -718,7 +719,7 @@ function cacheAgeText(at, now) {
     return `${Math.floor(minutes / 60)} 小时前`;
 }
 
-function parseSources(sources, whoList, today, offset, now, storage) {
+function parseSources(sources, whoList, today, offset, now, storage, wantPreToday) {
     const bag = sources && typeof sources === "object" ? sources : {};
     const cacheBag = storage && storage.sourceCache && typeof storage.sourceCache === "object" ? storage.sourceCache : {};
     const byId = new Map();
@@ -731,6 +732,7 @@ function parseSources(sources, whoList, today, offset, now, storage) {
     let unconfigured = false;
     let cacheAt = 0;
     let events = 0;
+    const preToday = [];
 
     const add = (match, fromCache) => {
         const old = byId.get(match.id);
@@ -750,17 +752,19 @@ function parseSources(sources, whoList, today, offset, now, storage) {
         if (status === "unconfigured") unconfigured = true;
         let valid = false;
         let list = [];
+        let preList = [];
 
         if (status === "ready") {
             let data = null;
             try {
-                data = pickEvents(source.text || "", whoList, true);
+                data = pickEvents(source.text || "", whoList, true, wantPreToday ? today : "", now);
             } catch (error) {
                 data = null;
             }
             if (data && typeof data === "object" && Array.isArray(data.events)) {
                 valid = true;
                 list = data.events;
+                preList = Array.isArray(data.preToday) ? data.preToday : [];
             } else {
                 invalidCount += 1;
                 sourceStates[key] = { status: "invalid", at: 0 };
@@ -779,6 +783,12 @@ function parseSources(sources, whoList, today, offset, now, storage) {
                 match.sourceKey = key;
                 matches.push(match);
                 add(match, false);
+            }
+            for (const event of preList) {
+                if (preToday.length >= PRE_TODAY_LIMIT) break;
+                const match = preMatchStub(event, whoList, offset, today);
+                if (!match) continue;
+                preToday.push(match);
             }
             // 有效但为空也是有效快照，要把旧缓存清掉，不能当成接口故障。
             sourceCache[key] = { at: now, matches: matches.slice(0, 20) };
@@ -820,11 +830,49 @@ function parseSources(sources, whoList, today, offset, now, storage) {
         parsed: invalidCount === 0,
         status: validCount ? "ready" : cachedCount ? "cached" : invalidCount ? "invalid" : unconfigured ? "unconfigured" : "offline",
         matches: [...byId.values()],
+        preToday,
         events,
         sourceCache,
         sourceStates,
         cached: cachedCount > 0,
         cacheAt
+    };
+}
+
+// ESPN 当天返回、包内赛程没有的未开赛比赛：只给「比赛提醒」用，所以只取时间与队名，不算队徽和轮次。
+function preMatchStub(event, whoList, offset, today) {
+    const comp = event.competitions && event.competitions[0];
+    const rows = comp && Array.isArray(comp.competitors) ? comp.competitors : [];
+    if (rows.length < 2) return null;
+    const kickoff = Date.parse(event.date);
+    if (!Number.isFinite(kickoff)) return null;
+    const local = localParts(event.date, offset);
+    if (local.day !== today) return null;
+    const homeRow = rows.find(item => item && item.homeAway === "home") || rows[0];
+    const awayRow = rows.find(item => item && item.homeAway === "away") || rows[1];
+    const teamOf = row => {
+        const team = (row && row.team) || {};
+        const id = team.id == null ? "" : String(team.id);
+        return { id, name: team.displayName || team.name || id, short: team.shortDisplayName || team.abbreviation || id };
+    };
+    const home = teamOf(homeRow);
+    const away = teamOf(awayRow);
+    const homeWho = whoList.find(who => who.id && who.id === home.id);
+    const awayWho = whoList.find(who => who.id && who.id === away.id);
+    if (!homeWho && !awayWho) return null;
+    return {
+        id: String(event.id || `${local.day}-${home.id}-${away.id}`),
+        day: local.day,
+        time: local.time,
+        kickoff,
+        state: "pre",
+        detail: "未开赛",
+        clock: 0,
+        league: "",
+        home,
+        away,
+        labelHome: (homeWho && homeWho.label) || TEAM_CN[home.id] || CUP_TEAMS[home.id] || home.short,
+        labelAway: (awayWho && awayWho.label) || TEAM_CN[away.id] || CUP_TEAMS[away.id] || away.short
     };
 }
 
@@ -1530,8 +1578,15 @@ function compute(input) {
         : new Date(now + offset * 60000).toISOString().slice(0, 10);
     const teams = selectedTeams(settings, storage);
     const maxKick = now + WEEK_MS;
+    // 当天赛程提醒只在「该发还没发」的那次刷新去解析 ESPN 未开赛赛事，省掉平时的开销。
+    const remindDay = settings.date;
+    const dailyOn = String(settings.daily) === "true";
+    const dayId = `day-${today}`;
+    const wantPreToday = (dailyOn || (validDay(remindDay) && remindDay === today)) &&
+        storage.remindDay !== today && !storage.sent.includes(dayId) &&
+        new Date(now + offset * 60000).getUTCHours() >= 8;
 
-    const board = parseSources(input && input.sources, teams, today, offset, now, storage);
+    const board = parseSources(input && input.sources, teams, today, offset, now, storage, wantPreToday);
     const gapMatch = liveGapMatch(teams, board, offset, now);
     const finishedList = trackFinished(storage, board, now);
     const liveBoard = board.matches.some(match => match.state === "in");
@@ -1592,6 +1647,13 @@ function compute(input) {
     const pending = storage.pending.slice();
     // 比分通知默认开；关掉后进球和完场提醒都不再推送。
     const goalsOn = String(settings.goals) !== "false";
+    // 关掉开关时，把还没发出去的进球/完场提醒清掉；赛程提醒不受影响。
+    if (!goalsOn) {
+        for (let i = pending.length - 1; i >= 0; i -= 1) {
+            const queuedId = String((pending[i] && pending[i].id) || "");
+            if (queuedId.indexOf("goal-") === 0 || queuedId.indexOf("ft-") === 0) pending.splice(i, 1);
+        }
+    }
     if (board.ready && !board.cached) {
         for (const match of board.matches) {
             if (match.cached) continue;
@@ -1613,17 +1675,22 @@ function compute(input) {
         }
     }
     // 比赛提醒日：设置里的日期走到当天时，推送一条关注球队的当日赛程，同一天只推一次。
-    const remindDay = settings.date;
-    // 「每天提醒」打开后不用设日期，每天都会提醒；关着时只有日期走到当天才提醒。
-    const dailyOn = String(settings.daily) === "true";
-    const dayId = `day-${today}`;
+    // 「每天提醒」打开后不用设日期；关着时只有日期走到当天才提醒。
     if ((dailyOn || (validDay(remindDay) && remindDay === today)) && storage.remindDay !== today) {
         const localHour = new Date(now + offset * 60000).getUTCHours();
         // 深夜不推送；等当天 8 点后的第一次刷新再提醒。
         if (localHour >= 8 && !sent.includes(dayId) && !pending.some(item => item.id === dayId)) {
-            // 只提醒今天还没开赛的比赛；未来第 3 天之后的下一场不算「今天」。
-            const todayMatches = matches
-                .filter(match => match.state === "pre" && match.day === today && match.kickoff >= now)
+            // 只提醒今天还没开赛的比赛；ESPN 当天已返回、包内赛程没有的（board.preToday）也一起算。
+            const todayIds = new Set();
+            const todayMatches = matches.concat(board.preToday || [])
+                .filter(match => {
+                    if (match.state !== "pre" || match.day !== today || !(match.kickoff >= now)) return false;
+                    const fixtureKey = `${match.day}-${match.home.id}-${match.away.id}`;
+                    if (todayIds.has(match.id) || todayIds.has(fixtureKey)) return false;
+                    todayIds.add(match.id);
+                    todayIds.add(fixtureKey);
+                    return true;
+                })
                 .sort((a, b) => a.kickoff - b.kickoff);
             if (todayMatches.length) {
                 const lines = todayMatches.slice(0, 3).map(match =>
@@ -1807,7 +1874,7 @@ function stampKey(ms) {
     return Number(iso.slice(2, 4) + iso.slice(5, 7) + iso.slice(8, 10) + iso.slice(11, 13) + iso.slice(14, 16));
 }
 // 只解析关注球队所在的事件；响应中没有关注球队时直接返回空，不做整块 JSON 解析。
-const pickEvents = (text, whoList, allowPost) => {
+const pickEvents = (text, whoList, allowPost, todayDay, nowMs) => {
     const ids = whoList.map(who => '"id":"' + who.id + '"');
     if (!ids.length) return { events: [] };
     const idPattern = new RegExp('"id":"(?:' + whoList.map(who => who.id).join('|') + ')"');
@@ -1832,6 +1899,8 @@ const pickEvents = (text, whoList, allowPost) => {
     // 解析失败就把下一段并进来重试，避免假起点把事件切碎。
     const liveEvents = [];
     const postEvents = [];
+    // 今天还没开赛的比赛不进主流程，只留给「比赛提醒」用；最多留 4 场，控制解析开销。
+    const preToday = [];
     let k = 0;
     while (k < starts.length && liveEvents.length < LIVE_CHUNK_LIMIT) {
         const from = starts[k];
@@ -1864,6 +1933,13 @@ const pickEvents = (text, whoList, allowPost) => {
             const state = comp && comp.status && comp.status.type ? comp.status.type.state : "";
             if (state === "in") liveEvents.push(event);
             else if (state === "post" && !postEvents.length) postEvents.push(event);
+            else if (state === "pre" && todayDay && preToday.length < PRE_TODAY_LIMIT) {
+                const kickoff = Date.parse(event.date);
+                // 用 6 小时前到 30 小时后的窗口兜住跨时区的「今天」，最终再按当地日期过滤。
+                if (Number.isFinite(kickoff) && kickoff >= nowMs - 6 * 3600000 && kickoff <= nowMs + 30 * 3600000) {
+                    preToday.push(event);
+                }
+            }
             k = Math.max(idx, k + 1);
         } else if (foreign) {
             k += 1;
@@ -1872,8 +1948,7 @@ const pickEvents = (text, whoList, allowPost) => {
         }
     }
     const parts = allowPost ? liveEvents.concat(postEvents) : liveEvents;
-    if (!parts.length) return { events: [] };
-    return { events: parts };
+    return { events: parts, preToday };
 };
 
 
