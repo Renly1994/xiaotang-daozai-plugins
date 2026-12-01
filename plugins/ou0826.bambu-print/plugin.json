@@ -1,0 +1,63 @@
+{
+  "id": "ou0826.bambu-print",
+  "name": "拓竹打印进度",
+  "titleAccent": "进度",
+  "author": "ou0826",
+  "version": "1.0.1",
+  "api": 1,
+  "runtime": "js",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "status",
+  "capabilities": [
+    "status.page",
+    "status.canvas",
+    "timer",
+    "storage"
+  ],
+  "refreshSeconds": 60,
+  "dataVersion": 1,
+  "permissions": {
+    "source.read": "loopback"
+  },
+  "settings": [],
+  "statusLayout": {
+    "components": [
+      {
+        "type": "state"
+      },
+      {
+        "type": "progress",
+        "variant": "bar"
+      },
+      {
+        "type": "canvas"
+      },
+      {
+        "type": "countdown"
+      },
+      {
+        "type": "metrics",
+        "columns": 2
+      },
+      {
+        "type": "alert"
+      },
+      {
+        "type": "text"
+      },
+      {
+        "type": "list"
+      }
+    ],
+    "style": {
+      "accent": "#2FA96B",
+      "density": "compact",
+      "emphasis": "strong"
+    }
+  },
+  "navigationIcon": {
+    "path": "M5 9 H19 V19 H5 Z M8 9 V6 H16 V9 M8 13 H16 M8 16 H12",
+    "background": "#2FA96B"
+  }
+}
