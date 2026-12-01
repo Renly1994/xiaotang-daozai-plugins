@@ -67,3 +67,25 @@ test("同批超过 30 场时，窗口内仍能对每场去重", () => {
     assert.equal(out.storage.notifiedIds.length, 31);
     assert.equal(run("2026-12-01T14:29:50", out.storage).notice, undefined);
 });
+
+test("冷却期内夹一次用户操作，窗口过后仍能补发且不重复", () => {
+    const records = [
+        record("a", "甲公司"),
+        { ...record("b", "乙公司"), startTime: "2026-12-01 14:31", endTime: "15:31" }
+    ];
+    let out = run("2026-12-01T14:15:45", { records });
+    assert.match(out.notice?.title ?? "", /甲公司/);
+    assert.equal(out.storage.notifiedIds.length, 1);
+
+    // 冷却期内用户操作触发 render，第二场保留为待发送，不提前记为已发
+    out = run("2026-12-01T14:16:05", out.storage, "open-edit-time");
+    assert.equal(out.notice, undefined);
+    assert.equal(out.storage.notifiedIds.length, 1);
+
+    // 冷却期满后刷新补发第二场，后续重复刷新不再重发
+    out = run("2026-12-01T14:16:45", out.storage);
+    assert.match(out.notice?.title ?? "", /乙公司/);
+    assert.equal(out.storage.notifiedIds.length, 2);
+    assert.equal(run("2026-12-01T14:17:00", out.storage).notice, undefined);
+    assert.equal(run("2026-12-01T14:18:00", out.storage).notice, undefined);
+});

@@ -20,6 +20,7 @@ const FOOTER_H = 24;
 const FOOTER_Y = HEIGHT - PAD - FOOTER_H;
 const BODY_TOP = PANEL_TOP + PAD;
 const MINUTE_MS = 60000;
+const NOTICE_COOLDOWN_MS = MINUTE_MS;
 const DAY_MS = 86400000;
 const PINNED_WIDTH = 156;
 const NOTE_FIELD_MAX = 200;
@@ -296,7 +297,8 @@ function init(input) {
         remindMinutes,
         staleDays,
         pinnedMode,
-        notifiedIds: Array.isArray(saved.notifiedIds) ? saved.notifiedIds : []
+        notifiedIds: Array.isArray(saved.notifiedIds) ? saved.notifiedIds : [],
+        lastNoticeAt: Number.isFinite(saved.lastNoticeAt) ? saved.lastNoticeAt : 0
     };
 }
 
@@ -304,6 +306,10 @@ function makeNotice(state) {
     const notified = new Set(state.notifiedIds);
     const upcomingNotified = new Set();
     const due = [];
+    // 宿主对同一插件的通知有 60 秒冷却；冷却期内保持待发送，避免先记为已发而被丢弃。
+    const inCooldown = state.lastNoticeAt > 0
+        && state.now >= state.lastNoticeAt
+        && state.now - state.lastNoticeAt < NOTICE_COOLDOWN_MS;
     for (const record of state.records) {
         if (record.group !== "active" || record.status === "Offer") continue;
         const schedule = interviewSchedule(record, state);
@@ -313,7 +319,7 @@ function makeNotice(state) {
         const key = `${record.id}@${schedule.start}`;
         if (notified.has(key)) {
             upcomingNotified.add(key);
-        } else if (remaining <= state.remindMinutes * MINUTE_MS) {
+        } else if (!inCooldown && remaining <= state.remindMinutes * MINUTE_MS) {
             due.push({ record, remaining, key });
             notified.add(key);
             upcomingNotified.add(key);
@@ -323,6 +329,8 @@ function makeNotice(state) {
     const history = state.notifiedIds.filter(key => !upcomingNotified.has(key)).slice(-30);
     state.notifiedIds = [...history, ...upcomingNotified];
     if (!due.length) return null;
+
+    state.lastNoticeAt = state.now;
 
     const { record, remaining, key } = due[0];
     if (due.length === 1) {
@@ -904,6 +912,7 @@ function snapshot(state) {
         removedCompanies: state.removedCompanies,
         removedRoles: state.removedRoles,
         notifiedIds: state.notifiedIds,
+        lastNoticeAt: state.lastNoticeAt,
         ui: state.ui
     };
 }
