@@ -1377,7 +1377,8 @@ function normalizeStorage(input) {
         cache: Array.isArray(storage.cache) ? storage.cache.slice(0, 20) : [],
         cacheAt: Number(storage.cacheAt) || 0,
         sourceCache: storage.sourceCache && typeof storage.sourceCache === "object" ? storage.sourceCache : {},
-        finished: Array.isArray(storage.finished) ? storage.finished.filter(item => item && item.id).slice(0, 8) : []
+        finished: Array.isArray(storage.finished) ? storage.finished.filter(item => item && item.id).slice(0, 8) : [],
+        remindDay: typeof storage.remindDay === "string" ? storage.remindDay : ""
     };
 }
 
@@ -1589,6 +1590,8 @@ function compute(input) {
     }
     const sent = storage.sent.slice();
     const pending = storage.pending.slice();
+    // 比分通知默认开；关掉后进球和完场提醒都不再推送。
+    const goalsOn = String(settings.goals) !== "false";
     if (board.ready && !board.cached) {
         for (const match of board.matches) {
             if (match.cached) continue;
@@ -1596,10 +1599,10 @@ function compute(input) {
             if (!before) continue;
             if (match.state === "in" && (match.home.score > before.h || match.away.score > before.a)) {
                 const notice = goalNotice(match);
-                if (!sent.includes(notice.id)) pending.push(notice);
+                if (goalsOn && !sent.includes(notice.id)) pending.push(notice);
             } else if (before.state === "in" && match.state === "post") {
                 const id = `ft-${match.id}`;
-                if (!sent.includes(id)) {
+                if (goalsOn && !sent.includes(id)) {
                     pending.push({
                         id,
                         title: `完场 · ${match.league}`,
@@ -1609,6 +1612,33 @@ function compute(input) {
             }
         }
     }
+    // 比赛提醒日：设置里的日期走到当天时，推送一条关注球队的当日赛程，同一天只推一次。
+    const remindDay = settings.date;
+    // 「每天提醒」打开后不用设日期，每天都会提醒；关着时只有日期走到当天才提醒。
+    const dailyOn = String(settings.daily) === "true";
+    const dayId = `day-${today}`;
+    if ((dailyOn || (validDay(remindDay) && remindDay === today)) && storage.remindDay !== today) {
+        const localHour = new Date(now + offset * 60000).getUTCHours();
+        // 深夜不推送；等当天 8 点后的第一次刷新再提醒。
+        if (localHour >= 8 && !sent.includes(dayId) && !pending.some(item => item.id === dayId)) {
+            // 只提醒今天还没开赛的比赛；未来第 3 天之后的下一场不算「今天」。
+            const todayMatches = matches
+                .filter(match => match.state === "pre" && match.day === today && match.kickoff >= now)
+                .sort((a, b) => a.kickoff - b.kickoff);
+            if (todayMatches.length) {
+                const lines = todayMatches.slice(0, 3).map(match =>
+                    `${match.time} ${match.labelHome} vs ${match.labelAway}`);
+                const more = todayMatches.length > 3 ? ` 另有 ${todayMatches.length - 3} 场` : "";
+                pending.push({
+                    id: dayId,
+                    title: `比赛提醒 · ${dayTitle(today)}`,
+                    body: `${lines.join(" · ")}${more}`
+                });
+                storage.remindDay = today;
+            }
+        }
+    }
+
     let notice;
     let lastNoticeAt = storage.lastNoticeAt;
     const nowSeconds = Math.floor(now / 1000);
@@ -1690,7 +1720,8 @@ function compute(input) {
             finished: finishedList,
             cache: board.matches.slice(0, 20),
             cacheAt: board.cached ? (storage.cacheAt || board.cacheAt) : (board.ready ? now : storage.cacheAt),
-            sourceCache: board.sourceCache
+            sourceCache: board.sourceCache,
+            remindDay: storage.remindDay || ""
         },
         next_refresh_at: nowSeconds + nextRefresh
     };
