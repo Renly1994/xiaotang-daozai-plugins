@@ -193,20 +193,17 @@ function text(value, x, y, size, options = {}) {
 }
 
 function buildItems(settings, storage, sources) {
+    const legacy = legacySlots(settings);
     let codes = splitCodes(settings.codes);
-    let positions = readPositions(settings.positions);
+    if (!codes.length) codes = legacy.map(s => s.code);
 
-    // 旧平铺设置迁移：新字段为空时回退到 code1..3 等，并把代码写进每条持仓。
-    if (!codes.length) {
-        const legacy = legacySlots(settings);
-        codes = legacy.map(s => s.code);
-        positions = legacy.map(s => ({ code: s.code, cost: s.cost, shares: s.shares }));
-    }
-
-    // 持仓按规范化股票代码绑定；重排、删除、去重后不会串到别的股票。
-    // 只按代码匹配：新代码没有对应持仓时不套用旧行的成本与股数。
+    // 持仓按代码绑定：新持仓列表优先；旧版平铺持仓作为补充按代码保留，
+    // 直到用户在新列表里填写同代码持仓。未带代码的旧行不参与匹配。
     const byCode = {};
-    for (const p of positions) {
+    for (const s of legacy) {
+        if (s.code) byCode[s.code] = s;
+    }
+    for (const p of readPositions(settings.positions)) {
         if (p.code) byCode[p.code] = p;
     }
 
