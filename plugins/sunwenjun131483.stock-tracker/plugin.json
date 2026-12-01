@@ -32,7 +32,7 @@
       "qt.gtimg.cn"
     ],
     "sources": [
-      { "key": "quotes", "url": "https://qt.gtimg.cn/utf8/q={settings.codes}" }
+      { "key": "quotes", "url": "https://qt.gtimg.cn/utf8/q={settings.codes},{settings.code1},{settings.code2},{settings.code3}" }
     ],
     "minRefreshSeconds": 60
   },
