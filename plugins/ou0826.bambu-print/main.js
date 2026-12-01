@@ -89,8 +89,10 @@ function printerCanvas(model, dim) {
     return {
         height: 56,
         nodes: [
-            { image: image, rect: [2, 2, 52, 52], fit: 'contain', opacity: dim ? 0.42 : 1 },
-            { text: cut(model, 16), at: [64, 38], size: 14, weight: 700, fill: dim ? '$muted' : '$text' }
+            // 画布原点在页面 x=38、缩放约 0.886；x=20 让图左缘落在正文列（页面 56），
+            // 与卡片（42 起）留出内边距，不会探出灰块左侧。
+            { image: image, rect: [30, 2, 52, 52], fit: 'contain', opacity: dim ? 0.42 : 1 },
+            { text: cut(model, 16), at: [90, 38], size: 14, weight: 700, fill: dim ? '$muted' : '$text' }
         ]
     };
 }
