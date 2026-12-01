@@ -42,7 +42,7 @@
   "settings": [
     {
       "key": "codes",
-      "label": "股票代码（sh/sz/bj 前缀+6位，英文逗号分隔，如 sh600519,sz000001）",
+      "label": "股票代码（小写 sh/sz/bj 前缀+6位，英文逗号分隔，代码间不加空格，如 sh600519,sz000001）",
       "type": "text",
       "default": "输入股票代码"
     },
