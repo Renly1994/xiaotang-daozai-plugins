@@ -42,7 +42,7 @@
   "settings": [
     {
       "key": "codes",
-      "label": "股票代码（前缀+6位，逗号分隔；sh 沪市 / sz 深市 / bj 北交所，如 sh603716）",
+      "label": "股票代码（sh/sz/bj 前缀+6位，英文逗号分隔，如 sh600519,sz000001）",
       "type": "text",
       "default": "输入股票代码"
     },
@@ -55,7 +55,7 @@
       "item": [
         {
           "key": "code",
-          "label": "股票代码",
+          "label": "股票代码（带前缀，如 sh600519）",
           "type": "text",
           "default": "sh600519"
         },
