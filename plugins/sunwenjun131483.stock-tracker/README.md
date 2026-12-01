@@ -14,7 +14,7 @@
 
 ## 更新说明
 
-从 1.0.1 升级后，旧版平铺的代码、成本价、持股数量设置会在首次读取时自动迁移到新的代码框与持仓列表，无需重新填写；行情域名仍为 `qt.gtimg.cn`，沿用原有 HTTPS 授权。界面为朴素列表样式；行情改为一次批量请求列表内全部代码。
+从 1.0.1 升级后，旧版平铺的代码、成本价、持股数量设置会在首次读取时自动迁移到新的代码框与持仓列表，无需重新填写；为兼容原位升级，旧版 `code1..3`、`cost1..3`、`shares1..3` 字段仍保留在清单中，仅作迁移来源。行情域名仍为 `qt.gtimg.cn`，沿用原有 HTTPS 授权。界面为朴素列表样式；行情改为一次批量请求列表内全部代码。
 
 ## 来源与范围
 
@@ -30,7 +30,7 @@
 | 设置 | 说明 | 默认 |
 | --- | --- | --- |
 | 股票代码 | 带市场前缀的代码，逗号分隔，最多 3 只；留空则不盯 | 占位提示 |
-| 持仓 | 每条绑定一只股票代码，填写成本价与持股数量，`0` 表示不计算盈亏；重排、删除后持仓仍跟随对应股票，不会串到另一只 | 空列表 |
+| 持仓 | 每条绑定一只股票代码，填写成本价与持股数量，`0` 表示不计算盈亏；重排、删除后持仓仍跟随对应股票；未配置持仓的股票不套用其他股票的成本与股数 | 空列表 |
 | 涨跌颜色 | 红涨绿跌 / 绿涨红跌 | 红涨绿跌 |
 | 显示浮动盈亏 | 是否在列表上显示按成本计算的盈亏 | 开启 |
 
@@ -39,6 +39,7 @@
 ```powershell
 & daozai.exe --plugin-test ./plugin.json
 & daozai.exe --plugin-test ./plugin.json --input ./fixtures/mock.json
+& daozai.exe --plugin-test ./plugin.json --input ./fixtures/legacy.json
 & daozai.exe --plugin-test ./plugin.json --input ./fixtures/profit-off.json
 & daozai.exe --plugin-test ./plugin.json --input ./fixtures/empty-change.json
 & daozai.exe --plugin-test ./plugin.json --input ./fixtures/cached.json

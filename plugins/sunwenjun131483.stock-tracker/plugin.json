@@ -82,6 +82,84 @@
       ]
     },
     {
+      "key": "code1",
+      "label": "旧版代码 1（升级迁移用，无需填写）",
+      "type": "text",
+      "default": "输入股票代码"
+    },
+    {
+      "key": "code2",
+      "label": "旧版代码 2（升级迁移用，无需填写）",
+      "type": "text",
+      "default": "输入股票代码"
+    },
+    {
+      "key": "code3",
+      "label": "旧版代码 3（升级迁移用，无需填写）",
+      "type": "text",
+      "default": "输入股票代码"
+    },
+    {
+      "key": "cost1",
+      "label": "旧版成本价 1（升级迁移用）",
+      "type": "number",
+      "default": "0",
+      "min": 0,
+      "max": 1000000,
+      "step": 0.01,
+      "precision": 2
+    },
+    {
+      "key": "cost2",
+      "label": "旧版成本价 2（升级迁移用）",
+      "type": "number",
+      "default": "0",
+      "min": 0,
+      "max": 1000000,
+      "step": 0.01,
+      "precision": 2
+    },
+    {
+      "key": "cost3",
+      "label": "旧版成本价 3（升级迁移用）",
+      "type": "number",
+      "default": "0",
+      "min": 0,
+      "max": 1000000,
+      "step": 0.01,
+      "precision": 2
+    },
+    {
+      "key": "shares1",
+      "label": "旧版持股 1（升级迁移用）",
+      "type": "number",
+      "default": "0",
+      "min": 0,
+      "max": 1000000,
+      "step": 1,
+      "precision": 0
+    },
+    {
+      "key": "shares2",
+      "label": "旧版持股 2（升级迁移用）",
+      "type": "number",
+      "default": "0",
+      "min": 0,
+      "max": 1000000,
+      "step": 1,
+      "precision": 0
+    },
+    {
+      "key": "shares3",
+      "label": "旧版持股 3（升级迁移用）",
+      "type": "number",
+      "default": "0",
+      "min": 0,
+      "max": 1000000,
+      "step": 1,
+      "precision": 0
+    },
+    {
       "key": "up_color",
       "label": "涨跌颜色",
       "type": "choice",
