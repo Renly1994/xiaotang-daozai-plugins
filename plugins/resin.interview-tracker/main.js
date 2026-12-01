@@ -137,6 +137,18 @@ function formatMD(ms) {
     return formatYMD(ms).slice(5);
 }
 
+function interviewDateByOffset(state, offset) {
+    return (Math.floor(state.localNow / DAY_MS) + offset) * DAY_MS;
+}
+
+function editInterviewDate(state, current) {
+    const draft = state.ui.draft;
+    if (draft.ivDate !== undefined) return draft.ivDate;
+    if (draft.ivDayOffset == null) return null;
+    // 旧编辑草稿缺少选中日期的基准日，优先保留记录原来的日期。
+    return interviewSchedule(current, state)?.localDate ?? interviewDateByOffset(state, draft.ivDayOffset);
+}
+
 function minutesOfDay(hhmm) {
     const m = String(hhmm ?? "").match(/^(\d{1,2}):(\d{2})$/);
     if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) return null;
@@ -301,20 +313,36 @@ function init(input) {
         remindMinutes,
         staleDays,
         pinnedMode,
-        notifiedIds: Array.isArray(saved.notifiedIds) ? saved.notifiedIds.slice(-30) : []
+        notifiedIds: Array.isArray(saved.notifiedIds) ? saved.notifiedIds : []
     };
 }
 
 function makeNotice(state) {
-    // 保存时间或归档后，用新记录计算提醒。修改同一场的其他字段不会重复提醒。
+    const notified = new Set(state.notifiedIds);
+    const upcomingNotified = new Set();
+    const due = [];
     for (const record of state.records) {
         if (record.group !== "active" || record.status === "Offer") continue;
         const schedule = interviewSchedule(record, state);
         if (!schedule) continue;
         const remaining = schedule.start - state.now;
+        if (remaining < 0) continue;
         const key = `${record.id}@${schedule.start}`;
-        if (remaining < 0 || remaining > state.remindMinutes * MINUTE_MS || state.notifiedIds.includes(key)) continue;
-        state.notifiedIds = [...state.notifiedIds, key].slice(-30);
+        if (notified.has(key)) {
+            upcomingNotified.add(key);
+        } else if (remaining <= state.remindMinutes * MINUTE_MS) {
+            due.push({ record, remaining, key });
+            notified.add(key);
+            upcomingNotified.add(key);
+        }
+    }
+    // 面试开始前保留每场的去重键，历史提醒仍只保留最近 30 条。
+    const history = state.notifiedIds.filter(key => !upcomingNotified.has(key)).slice(-30);
+    state.notifiedIds = [...history, ...upcomingNotified];
+    if (!due.length) return null;
+
+    const { record, remaining, key } = due[0];
+    if (due.length === 1) {
         const minutes = Math.ceil(remaining / MINUTE_MS);
         const when = minutes === 0 ? "现在开始" : `将在 ${minutes} 分钟后开始`;
         return {
@@ -323,7 +351,15 @@ function makeNotice(state) {
             body: `${trimStr(record.role, 60)}（${record.status}）${when}`
         };
     }
-    return null;
+    // 宿主每次接收一条提醒。正文展示前两场，标题包含本次提醒的总数。
+    const summary = due.slice(0, 2)
+        .map(({ record }) => `${trimStr(record.company, 20)} · ${trimStr(record.role, 20)}`)
+        .join("、");
+    return {
+        id: "iv-" + key,
+        title: `面试提醒 · ${due.length} 场`,
+        body: due.length === 2 ? `${summary} 即将开始` : `${summary} 等面试即将开始，请查看面试进度本。`
+    };
 }
 
 function getList(state) {
@@ -705,7 +741,7 @@ function drawAddMode(nodes, state) {
 function drawEditTimeMode(nodes, state, current) {
     const draft = state.ui.draft ?? {};
     const appDaysAgo = draft.appDaysAgo;
-    const ivDayOffset = draft.ivDayOffset; // null = 待约面, number = offset from today
+    const ivDate = editInterviewDate(state, current);
     const sTime = draft.ivTime ?? "14:30";
     const dur = draft.ivDur ?? 60;
 
@@ -713,7 +749,7 @@ function drawEditTimeMode(nodes, state, current) {
         ? current.appliedAt || "待定"
         : formatYMD(state.localNow - appDaysAgo * DAY_MS);
     const previewIv = draft.scheduleChanged
-        ? ivDayOffset === null ? "待约面" : `${formatMD(state.localNow + ivDayOffset * DAY_MS)} ${sTime}~${addMinutesToTime(sTime, dur)}`
+        ? ivDate === null ? "待约面" : `${formatMD(ivDate)} ${sTime}~${addMinutesToTime(sTime, dur)}`
         : `${current.startTime || "待约面"}${current.endTime ? `~${current.endTime}` : ""}`;
 
     nodes.push(
@@ -746,25 +782,26 @@ function drawEditTimeMode(nodes, state, current) {
     ];
     nodes.push(label(`面试时间 (${previewIv})`, 16, PANEL_TOP + 68, { size: 9.5, weight: 700, fill: COLOR.accent }));
     ivOpts.forEach((o, i) => {
-        const picked = ivDayOffset === o.val;
+        const date = o.val === null ? null : interviewDateByOffset(state, o.val);
+        const picked = ivDate === date;
         nodes.push(...button(o.label, 16 + i * 59, PANEL_TOP + 76, 55, `et-day-${o.val === null ? "none" : o.val}`, picked ? "primary" : "neutral", { height: 21, r: 5, size: 9 }));
     });
 
     // 3. 开始时刻选择
     nodes.push(label("开始时刻", 16, PANEL_TOP + 114, { size: 9.5, weight: 700, fill: COLOR.accent }));
     START_TIMES.slice(0, 7).forEach((t, i) => {
-        const picked = ivDayOffset !== null && sTime === t;
+        const picked = ivDate !== null && sTime === t;
         nodes.push(...button(t, 16 + i * 51, PANEL_TOP + 122, 47, `et-time-${t.replace(":", "-")}`, picked ? "primary" : "neutral", { height: 20, r: 5, size: 8.5 }));
     });
     START_TIMES.slice(7).forEach((t, i) => {
-        const picked = ivDayOffset !== null && sTime === t;
+        const picked = ivDate !== null && sTime === t;
         nodes.push(...button(t, 16 + i * 51, PANEL_TOP + 146, 47, `et-time-${t.replace(":", "-")}`, picked ? "primary" : "neutral", { height: 20, r: 5, size: 8.5 }));
     });
 
     // 4. 时长选择
     nodes.push(label("面试时长", 16, PANEL_TOP + 183, { size: 9.5, weight: 700, fill: COLOR.accent }));
     DURATIONS.forEach((d, i) => {
-        const picked = ivDayOffset !== null && dur === d;
+        const picked = ivDate !== null && dur === d;
         nodes.push(...button(`${d}分钟`, 74 + i * 74, PANEL_TOP + 170, 68, `et-dur-${d}`, picked ? "primary" : "neutral", { height: 21, r: 5, size: 9 }));
     });
 
@@ -1027,7 +1064,7 @@ function action(input) {
         state.ui.mode = "edit-time";
         state.ui.draft = {
             appDaysAgo: null,
-            ivDayOffset: schedule ? schedule.localDate / DAY_MS - Math.floor(state.localNow / DAY_MS) : null,
+            ivDate: schedule?.localDate ?? null,
             ivTime: schedule?.time ?? "14:30",
             ivDur: schedule?.duration ?? 60,
             scheduleChanged: false
@@ -1036,7 +1073,7 @@ function action(input) {
         state.ui.draft.appDaysAgo = Number(id.slice(7)) || 0;
     } else if (id.startsWith("et-day-")) {
         const v = id.slice(7);
-        state.ui.draft.ivDayOffset = v === "none" ? null : Number(v);
+        state.ui.draft.ivDate = v === "none" ? null : interviewDateByOffset(state, Number(v));
         state.ui.draft.scheduleChanged = true;
     } else if (id.startsWith("et-time-")) {
         state.ui.draft.ivTime = id.slice(8).replace("-", ":");
@@ -1048,9 +1085,9 @@ function action(input) {
         const d = state.ui.draft;
         if (d.appDaysAgo != null) current.appliedAt = formatYMD(state.localNow - d.appDaysAgo * DAY_MS);
         if (d.scheduleChanged) {
-            const date = d.ivDayOffset === null ? null : formatYMD(state.localNow + d.ivDayOffset * DAY_MS);
-            current.startTime = date ? `${date} ${d.ivTime}` : "待约面";
-            current.endTime = date ? addMinutesToTime(d.ivTime, d.ivDur) : "";
+            const date = editInterviewDate(state, current);
+            current.startTime = date === null ? "待约面" : `${formatYMD(date)} ${d.ivTime}`;
+            current.endTime = date === null ? "" : addMinutesToTime(d.ivTime, d.ivDur);
         }
         current.updatedAt = state.now;
         state.ui.mode = "browse";
