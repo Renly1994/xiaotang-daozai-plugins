@@ -52,6 +52,9 @@ Get-ChildItem .\fixtures\*.json | ForEach-Object {
 | h2d-pro | H2D Pro（带 HMS） | `printer-h2d-pro.png` |
 | bridge-down / bad-api / unconfigured | — | 不画机型图 |
 
+三种离线都核对过「当前区无旧值 + 历史区两行」：`progress_pct` 与 `metrics` 为空，
+`items` 恰好是「上次读数」（进度 · 层数 · 多久以前）和「上次温度」两项；离线文案不再引用旧的任务状态。
+
 版式检查（宿主 `expanded_height()` 实测）：打印中 239、暂停 267、打印机离线 176，均低于岛仔的状态页上限 348；
 旧版（环形进度 + 124 pt 大图 + 折线 + 列表 + 标签）约 418，超出上限导致底部导航被裁切。
 

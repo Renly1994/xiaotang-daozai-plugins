@@ -45,6 +45,9 @@
       },
       {
         "type": "text"
+      },
+      {
+        "type": "list"
       }
     ],
     "style": {

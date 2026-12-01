@@ -134,7 +134,9 @@ function tempText(cur, target) {
     return v + ' / ' + Math.round(target) + ' °C';
 }
 
-// 统一的“没有实时数据”出口：说清原因，必要时带上「上次」的读数。
+// 统一的“没有实时数据”出口。
+// 当前区（进度、读数）一律留空，只写真实原因；历史读数单独放进标了「上次读数」的列表项，
+// 避免旧值被当成当前状态。
 function noLive(state, label, reason, last, model) {
     var status = {
         state: state,
@@ -143,11 +145,17 @@ function noLive(state, label, reason, last, model) {
         observed_at: nowSec()
     };
     if (last) {
-        if (last.percent != null) { status.progress_pct = clamp(last.percent, 0, 100); }
-        if (last.metrics) { status.metrics = last.metrics; }
+        var items = [];
+        var bits = [];
+        if (last.percent != null) { bits.push(Math.round(last.percent) + '%'); }
+        if (last.layer) { bits.push(last.layer); }
         var when = last.at ? agoText(nowSec() - last.at) : '';
-        var prev = (last.label ? '上次：' + last.label : '') + (when ? '（' + when + '）' : '');
-        if (prev) { status.note = cut(prev + '。' + reason, 300); }
+        if (when) { bits.push(when); }
+        // 兼容旧版记录：没有结构化字段时退回原摘要
+        var readout = bits.length ? bits.join(' · ') : (last.detail || last.label || '');
+        if (readout) { items.push({ label: '上次读数', detail: cut(readout, 80), state: 'idle' }); }
+        if (last.temps) { items.push({ label: '上次温度', detail: cut(last.temps, 80), state: 'idle' }); }
+        if (items.length) { status.items = items; }
     }
     return { status: status, canvas: printerCanvas(model, true), storage: { last: last || null } };
 }
@@ -199,15 +207,15 @@ function refresh(input) {
 
     // 4) 桥活着，但打印机没连上
     if (!online) {
-        var offlineWord = (stateWord && stateWord !== '未知') ? stateWord : '未连接打印机';
+        // 只说实际原因：桥在线、打印机没连上。不引用旧快照里的任务状态。
         return noLive('offline', '打印机离线',
-            model + ' · ' + offlineWord + '；恢复后自动继续。', last, model);
+            '打印机与云端或局域网未连接，恢复后自动继续。', last, model);
     }
 
     // 5) 桥活着、打印机在线，但快照停更（监控界面线程没再刷新）
     if (age != null && age > STALE_SECONDS) {
         return noLive('offline', '监控没有新数据',
-            '已经 ' + Math.round(age) + ' 秒没有收到打印状态；检查监控是否还在运行。', last, model);
+            '已经 ' + Math.round(age) + ' 秒没有收到打印状态；检查监控或打印机。', last, model);
     }
 
     var state = stateOf(gcode);
@@ -247,6 +255,19 @@ function refresh(input) {
 
     var label = stateWord + (file && jobIsCurrent ? ' · ' + cut(file, 30) : '');
 
+    // 历史区数据：分开存「读数」和「温度」，离线时各占一行短文本
+    var historyLayer = '';
+    if (layer != null && totalLayer != null) {
+        historyLayer = Math.round(layer) + '/' + Math.round(totalLayer) + ' 层';
+    } else if (layer != null) {
+        historyLayer = Math.round(layer) + ' 层';
+    }
+    var historyTemps = [];
+    if (nozzleText) { historyTemps.push('喷嘴 ' + nozzleText); }
+    if (bedText) { historyTemps.push('热床 ' + bedText); }
+    var historyTempsText = cut(historyTemps.join(' · '), 80);
+    var historyDetail = cut(historyLayer, 80);
+
     var status = {
         state: state,
         label: cut(label, 36),
@@ -272,8 +293,10 @@ function refresh(input) {
         storage: {
             last: {
                 label: cut(label, 60),
+                detail: historyDetail,
+                layer: historyLayer,
+                temps: historyTempsText,
                 percent: percent == null ? null : clamp(percent, 0, 100),
-                metrics: metrics,
                 model: model,
                 at: observed
             }
