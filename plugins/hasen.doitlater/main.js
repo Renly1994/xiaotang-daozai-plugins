@@ -1,9 +1,10 @@
 // 先记后办 · Daozai SDK v1 (v0.6.70).
 // Only main.js/plugin.json/cover.png are maintained. Host owns the top clock,
-// native input, live countdown, wheel scrolling, storage and notice details.
+// native input, live countdown, wheel scrolling, storage and notice dismissal.
 // Native Pomodoro exposes focus.finished only, no start/pause/reset control API.
-var APP='focus-pocket',TYPES=['task','reminder','idea'];
+var APP='hasen.doitlater',TYPES=['task','reminder','idea'];
 var LABELS={task:'小事',reminder:'提醒',idea:'灵感'};
+var DESCRIPTION='做事情经常有杂念出来？记下来留到后面集中处理，既不会错过当前正事，也不会忘了临时的想法。';
 var C={bg:'#000000',ink:'#FFFFFF',muted:'#B2B2BA',dim:'#8E8E99',line:'#303034',card:'#161618',button:'#28282B',accent:'#F23046',primary:'#B92437',note:'#30D158',noteButton:'#185E2E',soft:'#102818',blue:'#3EACF8',blueButton:'#155A85',amber:'#FFC43D'};
 function number(v,d,min,max){return typeof v==='number'&&isFinite(v)?Math.max(min,Math.min(max,v)):d;}
 function text(v,max,multi){var s=String(v==null?'':v).replace(/\r\n?/g,'\n').replace(multi?/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g:/[\x00-\x1F\x7F]/g,' ');return Array.from(s.trim()).slice(0,max||80).join('');}
@@ -27,7 +28,8 @@ function restoreTimer(raw,now){
 }
 function load(i,now){
  var s=initial(),r=i.storage;if(!r||typeof r!=='object')return s;
- if(r.app!==APP){s.legacyDino={highScore:number(r.highScore,number(r.best,0,0,1e12),0,1e12),totalRuns:number(r.totalRuns,number(r.runs,0,0,1e12),0,1e12)};return s;}
+ // Keep the former local storage marker readable after importing an old backup.
+ if(r.app!==APP&&r.app!=='focus-pocket'){s.legacyDino={highScore:number(r.highScore,number(r.best,0,0,1e12),0,1e12),totalRuns:number(r.totalRuns,number(r.runs,0,0,1e12),0,1e12)};return s;}
  var seen={};function entries(items,notes){var out=[];if(Array.isArray(items))items.slice(0,500).forEach(function(e){
   if(!e||!/^n[1-9][0-9]{0,11}$/.test(String(e.id))||seen[e.id])return;
   var type=notes&&TYPES.indexOf(e.type)>=0?e.type:'task',body=text(e.text,type==='idea'?8000:80,type==='idea');if(!body)return;
@@ -81,11 +83,12 @@ function reconcile(s,now){
  if(s.lastNoticeAt&&now-s.lastNoticeAt<60000)return null;
  var due=[];s.notes.forEach(function(e){if(!active(e)||e.type!=='reminder'||!e.atMs)return;if(now>=e.atMs&&!e.dueSentAt)due.push({e:e,early:false});else if(e.leadMinutes>0&&now>=e.atMs-e.leadMinutes*60000&&now<e.atMs&&!e.earlySentAt)due.push({e:e,early:true});});
  if(due.length){due.forEach(function(d){if(d.early)d.e.earlySentAt=now;else{d.e.dueSentAt=now;if(d.e.leadMinutes)d.e.earlySentAt=d.e.earlySentAt||now;}});s.lastNoticeAt=now;
-  var one=due[0],title=due.length>1?'有'+due.length+'条提醒待查看':(one.early?'提前提醒：':'提醒到点：')+one.e.text;
-  var body=due.map(function(d){return d.e.text+' · '+localLabel(d.e.atMs,now)+(d.early?'（提前'+d.e.leadMinutes+'分钟）':'（已到点）');}).join('\n');
-  return {id:'reminder-'+s.noticeSeq++,title:text(title,40),body:text(body,120,true)};
+  var one=due[0],title=due.length>1?due.length+'条提醒：'+due.map(function(d){return d.e.text;}).join('、'):(one.early?'提前提醒：':'提醒到点：')+one.e.text;
+  // No body: the host omits the banner detail button. Unread-icon clicks are
+  // still controlled by the host; SDK v1 has no dismiss-on-click callback.
+  return {id:'reminder-'+s.noticeSeq++,title:text(title,40)};
  }
- if(t.status==='finished'&&t.sessionId>s.notifiedId){s.notifiedId=t.sessionId;s.lastNoticeAt=now;return {id:'session-'+t.sessionId,title:t.kind==='focus'?'本轮专注结束':t.kind==='side'?'小事时间结束':'休息结束',body:'打开先记后办，选择继续、完成或回到原任务。'};}
+ if(t.status==='finished'&&t.sessionId>s.notifiedId){s.notifiedId=t.sessionId;s.lastNoticeAt=now;return {id:'session-'+t.sessionId,title:t.kind==='focus'?'本轮专注结束':t.kind==='side'?'小事时间结束':'休息结束'};}
  return null;
 }
 function preserve(s,form){if(!s.drafts.inbox)s.drafts.inbox={task:'',reminder:'',idea:''};if(Object.prototype.hasOwnProperty.call(form,'main')){var key=s.ui.left==='edit'?'mainEdit':'main';s.drafts[key]=text(form.main,80);}if(Object.prototype.hasOwnProperty.call(form,'capture')){if(s.ui.right==='reminder-time'&&s.ui.timeMode==='text')s.drafts.when=text(form.capture,80);else{s.drafts.capture=text(form.capture,200,true);if(s.ui.right==='list')s.drafts.inbox[s.type]=s.drafts.capture;}}if(Object.prototype.hasOwnProperty.call(form,'edit'))s.drafts.edit=block(form.edit,200);}
@@ -140,11 +143,11 @@ function handle(s,i,now){
  else if(id==='reminder-time'){var e=find(s.notes,s.ui.rightEditId);if(!s.drafts.capture)s.toast='先写提醒事项';else{if(e)e.text=text(s.drafts.capture,80);s.ui.right='reminder-time';}}
  else if(id==='save-edit'){
   if(s.ui.left==='edit'&&s.ui.right!=='idea-edit'&&s.ui.right!=='task-edit'){var e=find(s.mainTasks,s.ui.leftEditId),v=text(Object.prototype.hasOwnProperty.call(form,'edit')?form.edit:s.drafts.mainEdit,80);if(e&&v){e.text=v;s.toast='修改已保存';}else s.toast='内容不能为空';}
-  else if(s.ui.right==='idea-edit'){var body=block(s.drafts.edit,200),e=find(s.notes,s.ui.rightEditId);if(!body.trim())s.toast='先写下一段想法';else if(e){var parts=ideaSegments(e.text);if(!s.ui.append)parts[Math.min(s.ui.paragraph,parts.length-1)]=body;var all=s.ui.append?e.text+'\n\n'+body:parts.join('');if(Array.from(all).length>8000||bytes(s)+body.length*3>220*1024)s.toast='这条灵感太长，请另存一条';else{e.text=all;s.ui.right='idea-read';s.ui.append=false;s.toast='灵感已保存';}}
+  else if(s.ui.right==='idea-edit'){var body=block(s.drafts.edit,200),e=find(s.notes,s.ui.rightEditId);if(!body.trim())s.toast='先写下一段想法';else if(e){var parts=ideaSegments(e.text);if(!s.ui.append)parts[Math.min(s.ui.paragraph,parts.length-1)]=body;var all=s.ui.append?e.text+'\n-----\n'+body:parts.join('');if(Array.from(all).length>8000||bytes(s)+body.length*3>220*1024)s.toast='这条灵感太长，请另存一条';else{e.text=all;s.ui.right='idea-read';s.ui.append=false;s.toast='灵感已保存';}}
    else{var e=pushEntry(s,true,body,'idea',now);if(e){s.drafts.capture='';s.drafts.inbox.idea='';s.drafts.edit='';s.ui.rightEditId=e.id;s.ui.right='idea-read';s.toast='灵感已保存';}}
   }else if(s.ui.right==='task-edit'){var e=find(s.notes,s.ui.rightEditId),v=text(s.drafts.capture,80);if(v&&(e||s.type==='reminder')){if(e)e.text=v;s.ui.right=(e?e.type:s.type)==='reminder'?'reminder-time':'task-edit';s.toast='修改已保存';}else s.toast='内容不能为空';}
  }else if(id==='save-reminder'){
-  var at=parseWhen(s.drafts.when,now),title=text(s.drafts.capture,80);if(!title)s.toast='先写提醒事项';else if(at===null)s.toast='时间格式如：今天20:00 或10分钟后';else if(at<=now)s.toast='时间已过，请设定未来时间';else{var e=find(s.notes,s.ui.rightEditId),creating=!e;if(!e)e=pushEntry(s,true,title,'reminder',now);if(e){e.text=title;e.type='reminder';e.atMs=at;e.leadMinutes=s.drafts.lead;e.earlySentAt=0;e.dueSentAt=0;if(creating)s.drafts.inbox.reminder='';rightListView(s);s.toast='提醒已保存，通知可手动展开';}}
+  var at=parseWhen(s.drafts.when,now),title=text(s.drafts.capture,80);if(!title)s.toast='先写提醒事项';else if(at===null)s.toast='时间格式如：今天20:00 或10分钟后';else if(at<=now)s.toast='时间已过，请设定未来时间';else{var e=find(s.notes,s.ui.rightEditId),creating=!e;if(!e)e=pushEntry(s,true,title,'reminder',now);if(e){e.text=title;e.type='reminder';e.atMs=at;e.leadMinutes=s.drafts.lead;e.earlySentAt=0;e.dueSentAt=0;if(creating)s.drafts.inbox.reminder='';rightListView(s);s.toast='提醒已保存，横幅点关闭收起';}}
  }else if(/^lead-\d+$/.test(id)){s.drafts.lead=number(Number(id.slice(5)),0,0,10080);s.ui.leadCustom=false;}else if(id==='lead-custom')s.ui.leadCustom=true;else if(id==='lead-presets')s.ui.leadCustom=false;
  else if(id==='when-10')s.drafts.when='10分钟后';
  else if(id==='when-hour')s.drafts.when='1小时后';
@@ -175,7 +178,18 @@ function txt(v,x,y,size,color,max,lines){var n={text:String(v),at:[x,y],size:siz
 function bold(n){n.weight=700;return n;}
 function box(x,y,w,h,fill,stroke,r){var n={rect:[x,y,w,h],fill:fill||C.card,r:r||0};if(stroke){n.stroke=stroke;n.width=1;}return n;}
 function tap(x,y,w,h,id){return {rect:[x,y,w,h],fill:'#00000000',hit:{action:id}};}
-function button(label,id,x,y,w,color,h){h=h||22;var fill=color==='green'?C.noteButton:color==='blue'?C.blueButton:color==='red'?C.primary:C.button;return {group:[box(x,y,w,h,fill,null,h/2),Object.assign(txt(label,x+w/2,y+h/2+3.5,10.5,C.ink,w-6),{align:'center',weight:600})],hit:{action:id},hover:{opacity:0.82}};}
+function buttonGlyph(label,cx,cy){
+ if(label==='⋯')return [-4,0,4].map(function(dx){return {circle:[cx+dx,cy,1],fill:C.ink};});
+ if(label==='‹')return [line(cx+2,cy-4,cx-2,cy,C.ink,1.5),line(cx-2,cy,cx+2,cy+4,C.ink,1.5)];
+ if(label==='›')return [line(cx-2,cy-4,cx+2,cy,C.ink,1.5),line(cx+2,cy,cx-2,cy+4,C.ink,1.5)];
+ if(label==='−')return [line(cx-3,cy,cx+3,cy,C.ink,1.5)];
+ if(label==='↻')return [{arc:{c:[cx,cy],r:4,start:-60,sweep:290},stroke:C.ink,width:1.3},line(cx-3,cy-3,cx-3,cy,C.ink,1.3),line(cx-3,cy-3,cx-6,cy-3,C.ink,1.3)];
+ return null;
+}
+function button(label,id,x,y,w,color,h){h=h||22;var fill=color==='green'?C.noteButton:color==='blue'?C.blueButton:color==='red'?C.primary:C.button,glyph=buttonGlyph(label,x+w/2,y+h/2),content=[box(x,y,w,h,fill,null,h/2)];
+ if(glyph)content=content.concat(glyph);else content.push(Object.assign(txt(label,x+w/2,y+h/2+3.5,10.5,C.ink,w-6),{align:'center',weight:600}));
+ return {group:content,hit:{action:id},hover:{opacity:0.82}};
+}
 function line(x1,y1,x2,y2,color,w){return {line:[x1,y1,x2,y2],stroke:color||C.dim,width:w||1.2,cap:'round'};}
 function pinIcon(x,y,on){var c=on?C.note:C.dim;return [line(x-3,y-5,x+3,y-5,c),line(x-2,y-5,x-2,y,c),line(x+2,y-5,x+2,y,c),line(x-2,y,x-4,y+2,c),line(x+2,y,x+4,y+2,c),line(x-4,y+2,x+4,y+2,c),line(x,y+2,x,y+6,c)];}
 function row(e,x,y,w,h,pinned,selected,sub,isMain){var small=!isMain&&e.type==='task',n=[box(x,y,w,h,selected?C.soft:C.card,null,7)];
@@ -244,7 +258,7 @@ function leftPanel(s,i,now,binds,fields){if(s.ui.left==='focus')return leftFocus
 }
 function rightHeader(s){var n=[bold(txt('随手',154,16,13,C.ink)),bold(txt('记',180,16,13,C.note))];
  if(s.ui.right==='list'||s.ui.right==='reminder-time'){n.push(box(203,0,178,23,C.card,null,12));TYPES.forEach(function(type,j){var x=204+j*59;if(type===s.type)n.push(box(x,2,57,19,C.button,null,10));n.push(Object.assign(txt(LABELS[type],x+28,16,11,type===s.type?C.note:C.muted),{align:'center',weight:type===s.type?700:400}),tap(x,0,57,23,'tab-'+type));});}
- else n.push(txt(s.ui.right==='reminder-time'?'提醒时间':s.ui.right==='idea-read'?'灵感全文':s.ui.right==='idea-edit'?'记完整':'编辑记录',211,16,11,C.muted,113),button('返回','right-back',342,0,39));return n;
+ else n.push(txt(s.ui.right==='reminder-time'?'提醒时间':s.ui.right==='idea-read'?'灵感全文':s.ui.right==='idea-edit'?(s.ui.append?'追加灵感':'记完整'):'编辑记录',211,16,11,C.muted,113),button('返回','right-back',342,0,39));return n;
 }
 function typeActions(s,y){return TYPES.map(function(type,j){return button(LABELS[type],'type-'+type,154+j*58,y,53,type===s.type?'green':false,20);});}
 function rightList(s,i,now,h,fields){var n=[],type=s.type,example=type==='task'?'比如：待会点个外卖':type==='reminder'?'比如：今晚20:00抢票，提前5分钟':'比如：突然想到某个功能可以这样改';
@@ -254,7 +268,7 @@ function rightList(s,i,now,h,fields){var n=[],type=s.type,example=type==='task'?
  var result=scrollRows(s,orderedNotes(s),154,86,227,h-119,false,now);n=n.concat(result.nodes);var fy=h-25;
  if(type==='task')n.push(button(s.pickedId?'做这件':'抽一件',s.pickedId?'start-side':'draw',154,fy,64,s.pickedId?'green':false));
  else if(type==='idea')n.push(button('展开写','expand-idea',154,fy,64));
- else n.push(txt('通知可展开',154,fy+15,9,C.dim,79));
+ else n.push(txt('通知点关闭',154,fy+15,9,C.dim,79));
  if(type==='task'&&s.pickedId)n.push(button('↻','draw',223,fy,19));
  n.push(button(s.ui.listExpanded?'收起':'展开','toggle-list',246,fy,32));
  if(result.pages>1)n.push(button('‹','note-prev',318,fy,27),button('›','note-next',350,fy,31));
@@ -291,11 +305,11 @@ function reminderPanel(s,now,fields){var e=find(s.notes,s.ui.rightEditId),manual
   if(minute%5)minutes.push({value:minute,label:String(minute).padStart(2,'0'),action:'wheel-minute-'+minute});minutes.sort(function(a,b){return a.value-b.value;});
   n.push(txt('日期',160,97,9,C.dim),txt('小时',246,97,9,C.dim),txt('分钟',319,97,9,C.dim));
   n=n.concat(wheelColumn('day',nearFirst(days,day),day,154,81,103),wheelColumn('hour',nearFirst(hours,hour),hour,243,62,103),wheelColumn('minute',nearFirst(minutes,minute),minute,313,68,103));
-  n.push(button('‹','wheel-week-prev',154,178,24,false,18),button('›','wheel-week-next',183,178,24,false,18),button(half?'下午 ›':'上午 ›','wheel-hour-page',243,178,62,false,18),button('−1','wheel-minute-minus',313,178,31,false,18),button('+1','wheel-minute-plus',350,178,31,false,18));
+  n.push(button('‹','wheel-week-prev',154,178,24,false,18),button('›','wheel-week-next',183,178,24,false,18),button(half?'换上午':'换下午','wheel-hour-page',243,178,62,false,18),button('-1','wheel-minute-minus',313,178,31,false,18),button('+1','wheel-minute-plus',350,178,31,false,18));
   n.push(txt(localLabel(at,now)+' 提醒',154,214,10,C.ink,166),button('输入时间','when-manual',321,201,60,false,18));
  }
  n.push(txt('提前提醒',154,manual?177:235,10,C.muted,100));var leadY=manual?186:243;
- if(s.ui.leadCustom)n.push(button('−1分','lead-minus',154,leadY,53),button('+1分','lead-plus',212,leadY,53),button('+1小时','lead-hour',270,leadY,57),button('预设','lead-presets',333,leadY,48));
+ if(s.ui.leadCustom)n.push(button('-1分','lead-minus',154,leadY,53),button('+1分','lead-plus',212,leadY,53),button('+1小时','lead-hour',270,leadY,57),button('预设','lead-presets',333,leadY,48));
  else{[0,5,15,60].forEach(function(v,j){n.push(button(v===0?'到点':v===60?'1小时':v+'分','lead-'+v,154+j*58,leadY,53,s.drafts.lead===v?'green':false,20));});n.push(button('自定义','lead-custom',324,leadY+25,57,false,18));}
  n.push(txt('提前 '+s.drafts.lead+' 分钟',154,leadY+39,9,C.muted,161));
  n.push(button('保存提醒','save-reminder',154,leadY+50,227,'green',25));
@@ -303,17 +317,29 @@ function reminderPanel(s,now,fields){var e=find(s.notes,s.ui.rightEditId),manual
  return n;
 }
 function ideaSegments(value){var out=[],arr=Array.from(value);while(arr.length){out.push(arr.splice(0,200).join(''));}return out.length?out:[''];}
+// Separate visual line layout from 200-character editing chunks. Paragraphs
+// get a single dashed divider and a fixed 14px baseline gap, never guessed boxes.
+function ideaReadPages(value){var rows=[],pages=[],page=[],count=0;
+ String(value).replace(/\r\n?/g,'\n').split('\n').forEach(function(raw){
+  if(!raw.trim()||raw.trim()==='-----'){if(rows.length&&rows[rows.length-1]!=='-----')rows.push('-----');return;}
+  var row='',width=0;Array.from(raw).forEach(function(ch){var unit=/[\u0000-\u007F]/.test(ch)?0.6:1;if(width+unit>18&&row){rows.push(row);row='';width=0;}row+=ch;width+=unit;});if(row)rows.push(row);
+ });
+ rows.forEach(function(row){var n=Array.from(row).length;if(page.length&&(page.length>=45||count+n>1000)){pages.push(page);page=[];count=0;}page.push(row);count+=n;});
+ if(page.length)pages.push(page);return pages.length?pages:[[]];
+}
 function ideaPanel(s,fields){var e=find(s.notes,s.ui.rightEditId),n=[];
  if(s.ui.right==='idea-edit'){
-  n.push(txt(s.ui.append?'追加一段（每段200字）':'展开记录 · 每次编辑200字',154,39,10,C.muted,227),box(153,50,229,108,C.card,C.line,8));
+  var context=s.ui.append&&e?'接着：'+Array.from(e.text.trim()).slice(-18).join('').replace(/\s+/g,' '):'展开记录 · 每次编辑200字';
+  n.push(txt(context,154,39,10,C.muted,227),box(153,50,229,108,C.card,C.line,8));if(s.ui.append&&e)n.push(txt('-----',154,49,8,C.dim,227));
   fields.push({key:'edit',label:'灵感正文',max:200,multiline:true,value:s.drafts.edit});
   n.push(button('保存灵感','save-edit',154,166,227,'green',26));
   if(e&&!s.ui.append)n.push(button('上一段','paragraph-prev',154,201,66),button('下一段','paragraph-next',226,201,66),txt((s.ui.paragraph+1)+' / '+ideaSegments(e.text).length,303,216,10,C.dim,78));
   n.push(txt('Enter换行 · Ctrl+Enter保存',154,239,9,C.dim,227));
- }else if(e){var parts=ideaSegments(e.text),pages=Math.max(1,Math.ceil(parts.length/5));s.ui.ideaPage=Math.min(s.ui.ideaPage,pages-1);var contents=[],offset=0;parts.slice(s.ui.ideaPage*5,s.ui.ideaPage*5+5).forEach(function(p){var lines=Math.ceil(Array.from(p).length/19)+p.split('\n').length-1;contents.push(txt(p,162,62+offset,11,C.ink,208,Math.max(1,Math.min(24,lines))));offset+=Math.max(24,lines*16+14);});
-  n.push(txt('灵感先留下，之后再完善',154,39,10,C.muted,227),box(154,48,227,143,C.card,null,8),{id:'idea-'+e.id+'-'+s.ui.ideaPage,group:contents,clip:[154,48,227,143],scroll:{axis:'y',content:Math.max(143,offset)}});
+ }else if(e){var pages=ideaReadPages(e.text),pageCount=pages.length;s.ui.ideaPage=Math.min(s.ui.ideaPage,pageCount-1);var contents=[];
+  pages[s.ui.ideaPage].forEach(function(row,j){contents.push(txt(row,162,62+j*14,11,row==='-----'?C.dim:C.ink,208,1));});
+  n.push(txt('灵感先留下，之后再完善',154,39,10,C.muted,227),box(154,48,227,143,C.card,null,8),{id:'idea-'+e.id+'-'+s.ui.ideaPage,group:contents,clip:[154,48,227,143],scroll:{axis:'y',content:Math.max(143,pages[s.ui.ideaPage].length*14+6)}});
   n.push(button('编辑','edit-idea',154,201,51),button('追加一段','append-idea',210,201,74,'green'));
-  if(pages>1)n.push(button('‹','idea-prev',318,201,27),button('›','idea-next',350,201,31));
+  if(pageCount>1)n.push(button('‹','idea-prev',318,201,27),button('›','idea-next',350,201,31));
   n=n.concat(typeActions(s,235));
  }return n;
 }
@@ -336,7 +362,7 @@ function render(s,i,now,notice){var timed=s.timer.status==='running'||s.timer.st
  // A footer below the controls keeps feedback and undo away from native inputs.
  // Feedback uses the existing subtitle/footer instead of extending the card.
  var actions=[];fields.forEach(function(f){actions.push({id:f.key==='main'?'submit-main':f.key==='capture'?'submit-capture':'save-edit',label:f.key==='main'?'保存正事':f.key==='capture'?'保存记录':'保存灵感'});});
- var out={storage:s,canvas:{height:height,nodes:nodes,binds:binds},status:{state:'idle',label:'先记后办',summary:'把打断先记下，专心做完眼前这一件。',fields:fields,actions:actions}};var pinned=pinnedTimer(s,i,now);if(pinned)out.pinned=pinned;if(notice)out.notice=notice;return out;
+ var out={storage:s,canvas:{height:height,nodes:nodes,binds:binds},status:{state:'idle',label:'先记后办',summary:DESCRIPTION,fields:fields,actions:actions}};var pinned=pinnedTimer(s,i,now);if(pinned)out.pinned=pinned;if(notice)out.notice=notice;return out;
 }
 function refresh(i){var now=nowAt(i),s=load(i,now),notice=reconcile(s,now);return render(s,i,now,notice);}
 function action(i){var now=nowAt(i),s=load(i,now);settleTimer(s,now);handle(s,i,now);var notice=reconcile(s,now);return render(s,i,now,notice);}

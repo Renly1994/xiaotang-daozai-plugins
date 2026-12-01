@@ -1,9 +1,9 @@
 {
-  "id": "hasen.dinosaurgame",
+  "id": "hasen.doitlater",
   "name": "先记后办",
   "titleAccent": "后办",
   "author": "hasen",
-  "version": "3.1.0",
+  "version": "3.1.1",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",
