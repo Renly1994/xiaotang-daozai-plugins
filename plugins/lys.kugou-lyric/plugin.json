@@ -1,0 +1,83 @@
+{
+  "id": "lys.kugou-lyric",
+  "name": "酷狗歌词",
+  "author": "1336Lys",
+  "version": "1.0.1",
+  "api": 1,
+  "runtime": "js",
+  "refreshSeconds": 60,
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "tasks",
+  "capabilities": [
+    "settings",
+    "card",
+    "storage",
+    "timer"
+  ],
+  "dataVersion": 1,
+  "permissions": {
+    "source.read": "https"
+  },
+  "network": {
+    "hosts": [
+      "lrclib.net"
+    ],
+    "sources": [
+      {
+        "key": "lyric",
+        "url": "https://lrclib.net/api/get?artist_name={settings.singer}&track_name={settings.song}"
+      },
+      {
+        "key": "search",
+        "url": "https://lrclib.net/api/search?q={settings.song}"
+      }
+    ]
+  },
+  "attribution": {
+    "label": "LRCLIB 歌词库",
+    "url": "https://lrclib.net"
+  },
+  "settings": [
+    {
+      "key": "song",
+      "label": "歌曲名（你在酷狗循环的那首）",
+      "type": "text",
+      "default": "晴天"
+    },
+    {
+      "key": "singer",
+      "label": "歌手名（用于精确匹配，可改）",
+      "type": "text",
+      "default": "周杰伦"
+    },
+    {
+      "key": "date",
+      "label": "纪念日 / 目标日期",
+      "type": "date",
+      "default": "2026-12-25"
+    },
+    {
+      "key": "mode",
+      "label": "日期用法",
+      "type": "choice",
+      "default": "companion",
+      "choices": [
+        {
+          "value": "companion",
+          "label": "陪伴天数（从那天起）"
+        },
+        {
+          "value": "countdown",
+          "label": "倒计时天数（到那天）"
+        }
+      ]
+    },
+    {
+      "key": "custom",
+      "label": "专属歌词（可选，固定显示一句；填 - 恢复轮播）",
+      "type": "text",
+      "default": "-"
+    }
+  ]
+}
