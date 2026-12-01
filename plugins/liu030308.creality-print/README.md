@@ -15,8 +15,9 @@
 
 橋接程式預設讀取 `%APPDATA%/Daozai`。鬼島使用者可先在同一個 PowerShell 視窗執行 `$env:DAOZAI_DATA_DIR = Join-Path $env:APPDATA 'Kuidao'`，再啟動橋接程式。
 
-## 橋接程式原始碼
+完成、失敗或持續離線會在島仔刷新時提示。卡片顯示讀數時間，離線時保留最後讀數。列印中可逐秒倒數，暫停會停止。可用「立即更新」主動讀取狀態橋。
 
+## 橋接程式原始碼
 
 ```js
 import { readFileSync, watchFile } from "node:fs";
@@ -93,16 +94,22 @@ const now = () => Math.floor(Date.now() / 1000);
 function snapshot(printer) {
     const { name, ip, telemetry = {}, seenAt = 0, connected } = printer;
     if (printer.invalidAddress) return { name, state: "error", label: "請檢查 IP", invalidAddress: true };
-    if (!connected || now() - seenAt > 30) return { name, ip, state: "offline", label: "離線或沒有新資料" };
-    const [state, label] = states[telemetry.state] ?? ["idle", "狀態未知"];
+    const offline = !connected || now() - seenAt > 30;
+    const [printState, printLabel] = states[telemetry.state] ?? ["idle", "狀態未知"];
+    const reportedModel = ({ F005: "Ender-3 V3 KE", F002: "Ender-3 V3 Plus" })[telemetry.model]
+        ?? (typeof telemetry.hostname === "string" ? telemetry.hostname.slice(0, 80) : null);
     const progress = numeric(telemetry.printProgress ?? telemetry.dProgress);
-    const active = ["running", "paused", "succeeded", "error"].includes(state);
+    const active = ["running", "paused", "succeeded", "error"].includes(printState);
     const remaining = numeric(telemetry.printLeftTime);
     return {
-        name, ip, state, label,
+        name, ip, reportedModel,
+        state: offline ? "offline" : printState,
+        label: offline ? "離線或沒有新資料" : printLabel,
+        seenAt: seenAt || null,
+        offlineSince: offline ? printer.disconnectedAt ?? (seenAt ? seenAt + 30 : null) : null,
         updated: printer.remainingAt ?? seenAt,
         percent: active && progress !== null ? Math.round(Math.min(100, Math.max(0, progress))) : null,
-        remaining: active && remaining >= 0 ? remaining : null,
+        remaining: active && remaining !== null && remaining >= 0 ? remaining : null,
         file: active && typeof telemetry.printFileName === "string"
             ? telemetry.printFileName.split(/[\\/]/).pop().slice(0, 100) : "",
         layer: active ? numeric(telemetry.layer) : null,
@@ -122,13 +129,12 @@ function connect(printer) {
     const request = JSON.stringify({ method: "get", params: { reqStatus: 1 } });
     const watchdog = setInterval(() => {
         if (socket.readyState !== WebSocket.OPEN) return;
-        if (now() - printer.seenAt > 30) socket.close();
+        if (now() - Math.max(printer.seenAt ?? 0, printer.openedAt) > 30) socket.close();
         else socket.send(request);
     }, 5000);
     socket.addEventListener("open", () => {
-        printer.telemetry = {};
-        printer.remainingAt = undefined;
-        printer.seenAt = now();
+        printer.telemetry ??= {};
+        printer.openedAt = now();
         socket.send(request);
     });
     socket.addEventListener("message", ({ data }) => {
@@ -138,13 +144,25 @@ function connect(printer) {
         if (payload?.ModeCode === "heart_beat") { socket.send("ok"); return; }
         const fields = payload?.params ?? payload;
         if (!fields || typeof fields !== "object" || Array.isArray(fields)) return;
-        if (!["state", "printProgress", "dProgress", "printLeftTime", "nozzleTemp", "bedTemp", "bedTemp0", "temperature", "printFileName", "layer", "TotalLayer", "err"].some(key => Object.hasOwn(fields, key))) return;
+        if (![
+            "state", "printProgress", "dProgress", "printLeftTime", "printJobTime",
+            "nozzleTemp", "targetNozzleTemp", "nozzleTemp2",
+            "bedTemp", "bedTemp0", "targetBedTemp0", "targetBedTemp", "temperature",
+            "printFileName", "layer", "TotalLayer", "err", "model", "hostname"
+        ].some(key => Object.hasOwn(fields, key))) return;
         if (typeof fields.printFileName === "string" && fields.printFileName !== printer.telemetry.printFileName) {
-            printer.telemetry = {};
+            for (const key of ["printProgress", "dProgress", "printLeftTime", "printJobTime", "layer", "TotalLayer"]) {
+                delete printer.telemetry[key];
+            }
             printer.remainingAt = undefined;
         }
         Object.assign(printer.telemetry, fields);
+        const nozzleTarget = numeric(fields.targetNozzleTemp ?? fields.nozzleTemp2 ?? fields.temperature?.nozzle?.target);
+        const bedTarget = numeric(fields.targetBedTemp0 ?? fields.targetBedTemp ?? fields.temperature?.bed?.target);
+        if (nozzleTarget !== null) printer.telemetry.targetNozzleTemp = nozzleTarget;
+        if (bedTarget !== null) printer.telemetry.targetBedTemp0 = bedTarget;
         printer.connected = true;
+        printer.disconnectedAt = undefined;
         printer.seenAt = now();
         if (Object.hasOwn(fields, "printLeftTime")) printer.remainingAt = printer.seenAt;
     });
@@ -152,6 +170,7 @@ function connect(printer) {
         clearInterval(watchdog);
         clearTimeout(connectTimeout);
         printer.connected = false;
+        if (printer.seenAt) printer.disconnectedAt ??= now();
         if (!printer.stopped) printer.retry = setTimeout(() => connect(printer), 5000);
     });
     const connectTimeout = setTimeout(() => {

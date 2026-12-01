@@ -3,7 +3,7 @@
   "name": "創想三維列印進度",
   "author": "liu030308",
   "titleAccent": "列印進度",
-  "version": "0.4.6",
+  "version": "0.4.9",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",
@@ -13,6 +13,7 @@
     "status.page",
     "status.canvas",
     "action",
+    "notice",
     "storage",
     "settings",
     "timer"
