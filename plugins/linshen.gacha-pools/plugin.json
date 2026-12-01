@@ -1,0 +1,61 @@
+{
+  "id": "linshen.gacha-pools",
+  "name": "卡池速览",
+  "author": "linshen",
+  "version": "1.1.0",
+  "api": 1,
+  "runtime": "js",
+  "dataVersion": 1,
+  "settings": [],
+  "owner": "status",
+  "capabilities": [
+    "status.page",
+    "status.canvas",
+    "timer",
+    "action",
+    "storage"
+  ],
+  "refreshSeconds": 3600,
+  "entry": "entry.js",
+  "cover": "cover.png",
+  "permissions": {
+    "source.read": "https"
+  },
+  "network": {
+    "hosts": [
+      "xiao-qilin.github.io",
+      "cdn.jsdelivr.net",
+      "gcore.jsdelivr.net",
+      "fastly.jsdelivr.net"
+    ],
+    "sources": [
+      {
+        "key": "pools",
+        "url": "https://xiao-qilin.github.io/gacha-pools-data/pools.json"
+      },
+      {
+        "key": "pools2",
+        "url": "https://cdn.jsdelivr.net/gh/Xiao-QiLin/gacha-pools-data@main/pools.json"
+      },
+      {
+        "key": "pools3",
+        "url": "https://gcore.jsdelivr.net/gh/Xiao-QiLin/gacha-pools-data@main/pools.json"
+      }
+    ]
+  },
+  "attribution": {
+    "label": "数据来自 bannerhistory.app 与各游戏官网公告",
+    "url": "https://cdn.jsdelivr.net/gh/Xiao-QiLin/gacha-pools-data@main/pools.json"
+  },
+  "statusLayout": {
+    "components": [
+      {
+        "type": "canvas"
+      }
+    ]
+  },
+  "navigationIcon": {
+    "path": "M6 5H18V19H6Z M9 9H15 M9 12H15 M9 15H13",
+    "background": "#5A7FB8"
+  }
+}
