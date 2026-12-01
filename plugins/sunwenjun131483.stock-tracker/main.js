@@ -204,14 +204,14 @@ function buildItems(settings, storage, sources) {
     }
 
     // 持仓按规范化股票代码绑定；重排、删除、去重后不会串到别的股票。
-    // 未带代码的旧行按行序作兜底。
+    // 只按代码匹配：新代码没有对应持仓时不套用旧行的成本与股数。
     const byCode = {};
     for (const p of positions) {
         if (p.code) byCode[p.code] = p;
     }
 
-    return codes.map((code, i) => {
-        const position = byCode[code] || positions[i] || {};
+    return codes.map((code) => {
+        const position = byCode[code] || {};
         return pickSlot(code, position, sources, storage);
     }).filter(Boolean);
 }
