@@ -136,6 +136,33 @@ function tempText(cur, target) {
     return v + ' / ' + Math.round(target) + ' °C';
 }
 
+// 1.0.0 把层数与温度放在 last.metrics（[{label,value}]）里，1.0.1 改存 last.layer / last.temps。
+// 原位升级时回读旧结构，保证升级后第一次离线仍能看到上次的层数和温度。
+function historyFromLegacy(last) {
+    var layer = '', temps = [];
+    var metrics = Array.isArray(last.metrics) ? last.metrics : [];
+    for (var i = 0; i < metrics.length; i++) {
+        var m = metrics[i] || {};
+        var label = trim(m.label), value = trim(m.value);
+        if (!value) { continue; }
+        if (label === '层数') { layer = value; }
+        else if (label === '喷嘴' || label === '热床') { temps.push(label + ' ' + value); }
+    }
+    return { layer: layer, temps: temps.join(' · ') };
+}
+
+function lastHistory(last) {
+    // 注意：1.0.0 的 last.temps 是数字数组（温度采样），不能当字符串用。
+    var layer = (typeof last.layer === 'string' && last.layer) ? last.layer : '';
+    var temps = (typeof last.temps === 'string' && last.temps) ? last.temps : '';
+    if (!layer || !temps) {
+        var legacy = historyFromLegacy(last);
+        if (!layer) { layer = legacy.layer; }
+        if (!temps) { temps = legacy.temps; }
+    }
+    return { layer: layer, temps: temps };
+}
+
 // 统一的“没有实时数据”出口。
 // 当前区（进度、读数）一律留空，只写真实原因；历史读数单独放进标了「上次读数」的列表项，
 // 避免旧值被当成当前状态。
@@ -149,14 +176,15 @@ function noLive(state, label, reason, last, model) {
     if (last) {
         var items = [];
         var bits = [];
+        var history = lastHistory(last);
         if (last.percent != null) { bits.push(Math.round(last.percent) + '%'); }
-        if (last.layer) { bits.push(last.layer); }
+        if (history.layer) { bits.push(history.layer); }
         var when = last.at ? agoText(nowSec() - last.at) : '';
         if (when) { bits.push(when); }
-        // 兼容旧版记录：没有结构化字段时退回原摘要
+        // 再退化一层：旧记录连 metrics 都没有时，用原来的摘要文字
         var readout = bits.length ? bits.join(' · ') : (last.detail || last.label || '');
         if (readout) { items.push({ label: '上次读数', detail: cut(readout, 80), state: 'idle' }); }
-        if (last.temps) { items.push({ label: '上次温度', detail: cut(last.temps, 80), state: 'idle' }); }
+        if (history.temps) { items.push({ label: '上次温度', detail: cut(history.temps, 80), state: 'idle' }); }
         if (items.length) { status.items = items; }
     }
     return { status: status, canvas: printerCanvas(model, true), storage: { last: last || null } };
