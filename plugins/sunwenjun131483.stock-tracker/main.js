@@ -112,6 +112,7 @@ function readPositions(raw) {
         }
     }
     return rows.slice(0, MAX_SLOTS).map(row => ({
+        code: normalizeCode(row && row.code),
         cost: num(row && row.cost),
         shares: num(row && row.shares)
     }));
@@ -195,14 +196,24 @@ function buildItems(settings, storage, sources) {
     let codes = splitCodes(settings.codes);
     let positions = readPositions(settings.positions);
 
-    // 旧平铺设置迁移：新字段为空时回退到 code1..3 等。
+    // 旧平铺设置迁移：新字段为空时回退到 code1..3 等，并把代码写进每条持仓。
     if (!codes.length) {
         const legacy = legacySlots(settings);
         codes = legacy.map(s => s.code);
-        positions = legacy.map(s => ({ cost: s.cost, shares: s.shares }));
+        positions = legacy.map(s => ({ code: s.code, cost: s.cost, shares: s.shares }));
     }
 
-    return codes.map((code, i) => pickSlot(code, positions[i], sources, storage)).filter(Boolean);
+    // 持仓按规范化股票代码绑定；重排、删除、去重后不会串到别的股票。
+    // 未带代码的旧行按行序作兜底。
+    const byCode = {};
+    for (const p of positions) {
+        if (p.code) byCode[p.code] = p;
+    }
+
+    return codes.map((code, i) => {
+        const position = byCode[code] || positions[i] || {};
+        return pickSlot(code, position, sources, storage);
+    }).filter(Boolean);
 }
 
 function toCanvas(items, settings) {

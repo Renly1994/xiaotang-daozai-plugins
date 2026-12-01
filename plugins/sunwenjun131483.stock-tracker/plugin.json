@@ -48,11 +48,17 @@
     },
     {
       "key": "positions",
-      "label": "持仓（按代码顺序填写，0 为不计算盈亏）",
+      "label": "持仓（代码与上方股票一一对应，0 为不计算盈亏）",
       "type": "list",
       "default": "[]",
       "maxItems": 3,
       "item": [
+        {
+          "key": "code",
+          "label": "股票代码",
+          "type": "text",
+          "default": "sh600519"
+        },
         {
           "key": "cost",
           "label": "成本价",
