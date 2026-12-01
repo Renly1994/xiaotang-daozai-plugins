@@ -201,36 +201,19 @@ function rounds(value, fallback = 2) {
     return Math.max(1, Math.min(ROUND_NAMES.length, Math.trunc(Number(value)) || fallback));
 }
 
-function parseSettingsList(raw, withRounds) {
-    const value = String(raw ?? "").trim();
-    if (value.startsWith("[")) {
-        // 岛仔列表子字段的值都是字符串，轮数进入记录前再转换成整数。
-        let rows;
-        try { rows = JSON.parse(value); } catch { return []; }
-        if (!Array.isArray(rows)) return [];
-        return rows.filter(row => typeof row?.name === "string" && row.name.trim())
-            .map(row => withRounds ? { name: row.name.trim(), rounds: rounds(row.rounds) } : row.name.trim());
-    }
-    const parts = value.split(/[,，\n]/).map(s => s.trim()).filter(Boolean);
-    return withRounds ? parts.map(item => {
-        const [name, r] = item.split(/[:：]/).map(s => s.trim());
-        return { name, rounds: rounds(r) };
-    }).filter(x => x.name) : parts;
-}
-
-function mergeCompanies(bundled, fromSettings, custom, removed) {
+function mergeCompanies(bundled, custom, removed) {
     const hidden = new Set(removed ?? []);
     const map = new Map();
-    for (const item of [...bundled, ...fromSettings, ...custom]) {
+    for (const item of [...bundled, ...custom]) {
         if (!item?.name || hidden.has(item.name)) continue;
         map.set(item.name, { name: item.name, rounds: rounds(item.rounds) });
     }
     return [...map.values()];
 }
 
-function mergeRoles(bundled, fromSettings, custom, removed) {
+function mergeRoles(bundled, custom, removed) {
     const hidden = new Set(removed ?? []);
-    const set = new Set([...bundled, ...fromSettings, ...custom].map(s => String(s).trim()).filter(s => s && !hidden.has(s)));
+    const set = new Set([...bundled, ...custom].map(s => String(s).trim()).filter(s => s && !hidden.has(s)));
     return [...set];
 }
 
@@ -274,8 +257,8 @@ function init(input) {
     const removedCompanies = Array.isArray(saved.removedCompanies) ? saved.removedCompanies : [];
     const removedRoles = Array.isArray(saved.removedRoles) ? saved.removedRoles : [];
 
-    const companies = mergeCompanies(bundledCompanies, parseSettingsList(settings.preset_companies, true), customCompanies, removedCompanies);
-    const roles = mergeRoles(bundledRoles, parseSettingsList(settings.preset_roles, false), customRoles, removedRoles);
+    const companies = mergeCompanies(bundledCompanies, customCompanies, removedCompanies);
+    const roles = mergeRoles(bundledRoles, customRoles, removedRoles);
 
     const records = Array.isArray(saved.records) ? saved.records : [];
     const ui = {
