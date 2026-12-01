@@ -67,10 +67,17 @@ function parseQuote(source, code) {
 const CODE_RE = /^(sh|sz|bj)\d{6}$/;
 const PLACEHOLDER = "输入股票代码";
 
-// 单段严格校验：必须是 sh/sz/bj 前缀 + 6 位数字；大小写归一、去首尾空格，其余非法返回空。
-// 取价 URL 由宿主按输入原文拼接、无法在请求前归一化，因此输入校验与取价必须用同一格式。
+// 持仓列表（结构化数据）内的代码：去首尾空格并转小写后归一，仅用于和代码框匹配持仓。
 function normalizeCode(raw) {
     const s = String(raw || "").trim().toLowerCase();
+    return CODE_RE.test(s) ? s : "";
+}
+
+// 进取价 URL 的标量输入（代码框、旧版 code1..3）：宿主按输入原文发请求，
+// 无法在请求前归一化，因此必须按原文严格校验——不去首尾空格、不转小写，
+// 前缀只认小写 sh/sz/bj + 6 位数字；其余一律判无效，由状态页提示正确格式。
+function strictCode(raw) {
+    const s = String(raw ?? "");
     return CODE_RE.test(s) ? s : "";
 }
 
@@ -80,21 +87,21 @@ function isBlankInput(raw) {
     return s === "" || s === PLACEHOLDER;
 }
 
-// 拆分代码：仅接受英文逗号分隔，每段必须为 前缀+6 位。
-// invalid 收集未通过校验的非空片段，用于在状态页提示格式问题；不再按中文逗号、顿号、空格拆分，
-// 也不再给纯数字补前缀——这类输入在取价 URL 里同样不被行情接口识别。
+// 拆分代码：仅接受英文逗号分隔，每段必须为小写前缀+6 位且段内不带空格。
+// invalid 收集未通过校验的非空片段（保留原文），用于在状态页提示格式问题；
+// 不再按中文逗号、顿号、空格拆分，也不给纯数字、大写前缀补前缀——这类输入在
+// 取价 URL 里同样不被行情接口识别。
 function parseCodes(raw) {
     const codes = [];
     const invalid = [];
     if (isBlankInput(raw)) return { codes, invalid };
     for (const part of String(raw).split(",")) {
-        const s = part.trim();
-        if (s === "") continue;
-        const code = normalizeCode(s);
+        if (part === "") continue;
+        const code = strictCode(part);
         if (code) {
             if (!codes.includes(code) && codes.length < MAX_SLOTS) codes.push(code);
         } else {
-            invalid.push(s);
+            invalid.push(part);
         }
     }
     return { codes, invalid };
@@ -120,10 +127,11 @@ function readPositions(raw) {
 }
 
 // 兼容旧版平铺设置：新字段为空时，从 code1..3、cost1..3、shares1..3 迁移。
+// 旧 code1..3 同样会拼进取价 URL，按原文严格校验。
 function legacySlots(settings) {
     const slots = [];
     for (let i = 1; i <= MAX_SLOTS; i++) {
-        const code = normalizeCode(settings[`code${i}`]);
+        const code = strictCode(settings[`code${i}`]);
         if (code) slots.push({ code, cost: settings[`cost${i}`], shares: settings[`shares${i}`] });
     }
     return slots;
@@ -245,8 +253,8 @@ function toCanvas(view, settings) {
     if (view.mode === "invalid") {
         nodes.push(
             text("代码格式不正确", 193, 74, 16, { align: "center", weight: 700, fill: "$text" }),
-            text("应为 sh600519,sz000001：前缀 + 6 位数字", 193, 100, 11, { align: "center", fill: "$muted" }),
-            text("英文逗号分隔，最多 3 只；不用中文逗号或空格", 193, 120, 11, { align: "center", fill: "$muted" })
+            text("应为 sh600519,sz000001：小写前缀 + 6 位数字", 193, 100, 11, { align: "center", fill: "$muted" }),
+            text("英文逗号分隔，代码间不要加空格，最多 3 只", 193, 120, 11, { align: "center", fill: "$muted" })
         );
         nodes.push(...refreshButton(170));
         return { height: 196, nodes };
