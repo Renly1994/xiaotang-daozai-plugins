@@ -1,23 +1,27 @@
-// 酷狗歌词 —— 岛仔独立状态页 + 岛上常驻歌词条（实时跟随酷狗正在播放）
+// 酷狗歌词 —— 岛仔独立状态页 + 岛上常驻歌词条
 //
-// 数据链路：本机桥接服务（kugou-bridge，见 README）监视酷狗窗口标题，
-// 拿到"正在播放"的歌名/歌手并从 LRCLIB 取词，通过回环 HTTP 提供一份 JSON：
-//   { ok, title, song, singer, lyrics(LRC 或纯文本), changedAt(切歌时刻 Unix 秒), pending, error }
-// 插件在「授权数据源」授权 http://127.0.0.1:17960/kugou.json 后，
-// refresh 从 input.source 读取这份 JSON，按 LRC 时间戳 + 切歌时刻推算当前句。
+// 玩法：把你在酷狗音乐里单曲循环的那首歌填进插件设置（歌名、歌手、纪念日），
+// 展开岛仔时在「状态详情」看到整页歌词（可滚动），收起时在岛上的常驻位
+// 轮换显示当前歌词句和陪伴 / 倒计时天数。
 //
 // 实现要点（对应岛仔 SDK v1 的约定）：
 // 1. refresh 每次都从头运行，需要记住的内容全部放进返回值 storage；
-// 2. 权限为 source.read: "loopback"（单一只读来源，input.source）；
-// 3. storage 记录歌词属于哪首歌（song）：切歌后不拿旧词顶着；
-//    响应指纹（sig）未变化时复用缓存，不做重复解析；
-// 4. 输出为自绘画布（status.canvas）+ 常驻小画布（island.pinned，两条每 8 秒轮换）。
+// 2. 歌词来源：设置里的"专属歌词"优先（固定一句，离线也能用）；
+//    其次是两个已授权的 HTTPS 来源（lrclib.net）：
+//    - lyric ：/api/get 按歌名+歌手精确取单条，响应小、命中快；
+//    - search：/api/search 按歌名模糊搜索，做兜底；
+//    谁先成功用谁；两个来源各自独立退避，网络抖动时仍有一个可能在窗口内恢复；
+// 3. storage 记录歌词属于哪首歌（song）：换歌后不再拿旧歌词顶着，
+//    显示"正在找"；miss 只认当前歌；
+// 4. 输出为自绘画布（status.canvas）+ 常驻小画布（island.pinned，两条每 8 秒轮换），
+//    不输出待办卡片——本插件不占用待办模块。
 
-var DWELL_SECONDS = 60;      // 无时间戳时的兜底轮播间隔，与清单 refreshSeconds 对齐
+var DWELL_SECONDS = 60;      // 每句歌词停留时长，与清单 refreshSeconds 对齐
 var MAX_LINES = 120;         // 存进 storage 的歌词行数上限
 var MAX_LINE_CHARS = 24;     // 单句截断长度
 var TRACK_CHARS = 14;        // 标题里歌名段的截断长度
 var SIG_CHARS = 64;          // 缓存指纹取样长度
+var NO_CUSTOM = "-";         // 专属歌词的"未填写"哨兵（清单默认值，校验要求非空白）
 var PAGE_LINES = 78;         // 歌词页最多渲染行数（文字总量须 ≤ 2000 字）
 var PIN_WIDTH = 156;         // 常驻小画布宽度上限
 var PIN_PERIOD = 9000;       // 常驻滚动周期（毫秒，≥800）
@@ -36,50 +40,66 @@ function _nowSec(input) {
     return 0;
 }
 
-// 解析歌词：LRC（带 [mm:ss.xx] 时间戳）返回 [{t, text}] 并按时间排序；
-// 纯文本返回 [{t: null, text}] 顺序行。空行与 [ti:] 等元数据行丢弃。
-function _parseLyricLines(raw) {
+// 把 LRC 或纯文本歌词拆成干净的一行行：去掉 [00:29.30] 时间标记和 <..> 逐字标记
+function _parseLyricText(raw) {
     if (typeof raw !== "string" || !raw.trim()) return [];
-    const rows = [];
-    let sawTime = false;
+    const lines = [];
     for (const rawLine of raw.split(/\r\n|\n|\r/)) {
-        const times = [];
-        const re = /\[(\d{1,3}):(\d{2})(?:\.(\d{1,3}))?\]/g;
-        let m;
-        while ((m = re.exec(rawLine)) !== null) {
-            sawTime = true;
-            times.push(parseInt(m[1], 10) * 60 + parseInt(m[2], 10) + (m[3] ? parseFloat("0." + m[3]) : 0));
-        }
-        let text = rawLine.replace(/\[[^\]\[]{1,32}\]/g, " ").replace(/<[^<>]{1,32}>/g, " ");
+        let text = rawLine.replace(/^\s*(?:\[[^\]\[]{1,32}\])+/, "");
+        text = text.replace(/\[[^\]\[]{1,32}\]/g, " ").replace(/<[^<>]{1,32}>/g, " ");
         text = text.replace(/\s+/g, " ").trim();
         if (!text) continue;
-        if (times.length) {
-            for (const t of times) rows.push({ t: t, text: text });
-        } else {
-            rows.push({ t: null, text: text });
-        }
+        lines.push(text.length > MAX_LINE_CHARS ? text.slice(0, MAX_LINE_CHARS - 1) + "…" : text);
+        if (lines.length >= MAX_LINES) break;
     }
-    if (!rows.length) return [];
-    let out = [];
-    if (sawTime) {
-        rows.sort(function (a, b) { return (a.t || 0) - (b.t || 0); });
-        for (const row of rows) {
-            if (row.t === null) continue;
-            out.push(row);
-        }
-    } else {
-        out = rows;
-    }
-    const capped = [];
-    for (const row of out) {
-        const text = row.text.length > MAX_LINE_CHARS ? row.text.slice(0, MAX_LINE_CHARS - 1) + "…" : row.text;
-        capped.push({ t: sawTime ? row.t : null, text: text });
-        if (capped.length >= MAX_LINES) break;
-    }
-    return capped;
+    return lines;
 }
 
-// 响应文本的简易指纹：长度 + 开头若干字符。相同就复用 storage，省掉重复解析
+function _cleanLines(arr) {
+    if (!Array.isArray(arr)) return [];
+    const out = [];
+    for (const line of arr) {
+        if (typeof line === "string" && line.trim()) {
+            out.push(line.length > MAX_LINE_CHARS ? line.slice(0, MAX_LINE_CHARS - 1) + "…" : line);
+        }
+        if (out.length >= MAX_LINES) break;
+    }
+    return out;
+}
+
+// 从 lrclib /api/search 的结果数组里挑最合适的一条：
+// 歌手匹配且带时间轴 > 任意带时间轴 > 歌手匹配纯文本 > 任意纯文本
+function _pickFromSearch(json, singer) {
+    if (!Array.isArray(json)) return null;
+    const want = singer ? singer.toLowerCase() : "";
+    let firstSynced = null;
+    let matchedPlain = null;
+    let firstPlain = null;
+    for (const item of json) {
+        if (!item) continue;
+        const synced = typeof item.syncedLyrics === "string" ? item.syncedLyrics.trim() : "";
+        const plain = typeof item.plainLyrics === "string" ? item.plainLyrics.trim() : "";
+        if (!synced && !plain) continue;
+        const matched = !!(want && typeof item.artistName === "string"
+            && item.artistName.toLowerCase().indexOf(want) >= 0);
+        if (matched && synced) return item;
+        if (synced && !firstSynced) firstSynced = item;
+        if (matched && plain && !matchedPlain) matchedPlain = item;
+        if (plain && !firstPlain) firstPlain = item;
+    }
+    return firstSynced || matchedPlain || firstPlain;
+}
+
+function _trackLabel(item, fallback) {
+    if (!item) return fallback || "";
+    const artist = typeof item.artistName === "string" ? item.artistName.trim() : "";
+    const track = typeof item.trackName === "string" ? item.trackName.trim() : "";
+    const label = track && artist ? track + "·" + artist : (track || artist);
+    if (!label) return fallback || "";
+    return label.length > TRACK_CHARS ? label.slice(0, TRACK_CHARS - 1) + "…" : label;
+}
+
+// 响应文本的简易指纹：长度 + 开头若干字符。相同就复用 storage 里的歌词，省掉重复解析
 function _sig(text) {
     const t = typeof text === "string" ? text : "";
     return t.length + ":" + t.slice(0, SIG_CHARS);
@@ -103,23 +123,6 @@ function _datePart(settings, today) {
     return "陪伴第 " + (1 - days) + " 天";
 }
 
-// 当前句：有时间轴时按"切歌时刻 + 已播放秒数"定位；否则按分钟兜底轮播
-function _currentLineIdx(lines, changedAt, nowSec) {
-    if (!lines.length) return 0;
-    const timed = typeof lines[0].t === "number";
-    if (timed && typeof changedAt === "number" && isFinite(changedAt) && changedAt > 0) {
-        const elapsed = Math.max(0, nowSec - changedAt);
-        let idx = 0;
-        for (let i = 0; i < lines.length; i++) {
-            if (typeof lines[i].t !== "number") continue;
-            if (lines[i].t <= elapsed) idx = i;
-            else break;
-        }
-        return idx;
-    }
-    return Math.floor(nowSec / DWELL_SECONDS) % lines.length;
-}
-
 // —— 画布构建 ——
 
 // 歌词页：标题 + 天数 + 可滚动歌词列表（当前句高亮）
@@ -136,9 +139,9 @@ function _lyricPage(track, datePart, lines, currentIdx) {
     const inner = [];
     for (let i = 0; i < shown.length; i++) {
         if (i === currentIdx && currentIdx < shown.length) {
-            inner.push({ text: shown[i].text, at: [10, 20 + i * 22], size: 13, fill: "$accent", weight: 600, id: "lyr-" + i });
+            inner.push({ text: shown[i], at: [10, 20 + i * 22], size: 13, fill: "$accent", weight: 600, id: "lyr-" + i });
         } else {
-            inner.push({ text: shown[i].text, at: [10, 20 + i * 22], size: 12, fill: "$text", id: "lyr-" + i });
+            inner.push({ text: shown[i], at: [10, 20 + i * 22], size: 12, fill: "$text", id: "lyr-" + i });
         }
     }
     nodes.push({
@@ -164,7 +167,7 @@ function _messagePage(mainText, hintText, datePart) {
     return { height: 360, nodes: nodes };
 }
 
-// 常驻小画布两条：滚动歌词句 + 天数（或歌名），每 8 秒轮换
+// 常驻小画布两条：滚动歌词句 + 天数（或插件名），每 8 秒轮换
 function _pinnedCanvases(mainText, subText) {
     const line = {
         width: PIN_WIDTH,
@@ -197,133 +200,107 @@ function refresh(input) {
     input = input || {};
     const settings = input.settings || {};
     const storage = (input.storage && typeof input.storage === "object") ? input.storage : null;
+    const song = _s(settings.song, "").trim();
+    const songName = song || "这首歌";
     const datePart = _datePart(settings, input.today);
 
-    let lyrics = null;          // { lines: [{t,text}], track: "歌名·歌手" }
+    let lyrics = null;          // { lines: [...], track: "歌名·歌手" }
     let fresh = null;           // 本次要写回的 storage（只在解析出新结果时产生）
-    let sawReady = false;       // 桥接本次是否成功返回
-    let offline = false;        // 桥接本次是否读取失败
+    let sawReady = false;       // 本次有没有来源成功返回
+    let offline = false;        // 本次有没有来源读取失败
 
-    // —— 从桥接 JSON 解析 ——
-    const src = input.source;
-    let state = null;           // { song, singer, track, lines, changedAt, pending, hasSong, hasLyrics }
-    if (src && typeof src === "object") {
+    // 1) 专属歌词优先：默认 "-" 或留空表示未填写，走网络歌词轮播
+    const custom = _s(settings.custom, "").trim();
+    if (custom && custom !== NO_CUSTOM) {
+        const lines = _parseLyricText(custom);
+        if (lines.length) lyrics = { lines: lines, track: song || "我的专属歌词" };
+    }
+
+    // 2) 两个授权来源：lyric（/api/get 精确单条）优先，search（/api/search 模糊）兜底
+    const sources = input.sources || {};
+    function trySource(src, key, kind) {
+        if (!src || typeof src !== "object") return null;
         if (src.status === "offline") offline = true;
-        if (src.status === "ready" && typeof src.text === "string" && src.text.trim()) {
-            sawReady = true;
-            const sig = _sig(src.text);
-            if (storage && storage.src === "bridge" && storage.sig === sig) {
-                // 响应没变：复用缓存，不做重复解析
-                const cached = _cleanLines(storage.lines);
-                if (cached.length) {
-                    state = { song: storage.song, singer: storage.singer, track: storage.track,
-                              lines: cached, changedAt: storage.changedAt, hasSong: !!storage.song, hasLyrics: true };
-                } else {
-                    state = { song: storage.song, singer: storage.singer, lines: null,
-                              changedAt: storage.changedAt, hasSong: !!storage.song, hasLyrics: false };
-                }
-            } else {
-                let j = null;
-                try { j = JSON.parse(src.text); } catch (e) { j = null; }
-                const song = j && typeof j.song === "string" ? j.song.trim() : "";
-                const singer = j && typeof j.singer === "string" ? j.singer.trim() : "";
-                const changedAt = j && typeof j.changedAt === "number" && isFinite(j.changedAt) ? j.changedAt : 0;
-                const pending = !!(j && j.pending);
-                const hasSong = !!(j && j.ok !== false && song);
-                if (!j) { offline = true; } // 桥接返回了非 JSON（服务异常），按取不到处理
-                else if (hasSong) {
-                    const lines = _parseLyricLines(j && typeof j.lyrics === "string" ? j.lyrics : "");
-                    if (lines.length) {
-                        const track = singer ? (song.length + 1 + singer.length <= TRACK_CHARS + 1
-                            ? song + "·" + singer
-                            : song.slice(0, Math.max(1, TRACK_CHARS - singer.length - 1)) + "·" + singer)
-                            : song;
-                        fresh = { v: 1, song: song, singer: singer, track: track, lines: lines,
-                                  changedAt: changedAt, sig: sig, src: "bridge", from: "web" };
-                        state = { song: song, singer: singer, track: track, lines: lines,
-                                  changedAt: changedAt, hasSong: true, hasLyrics: true };
-                    } else if (pending) {
-                        state = { song: song, singer: singer, lines: null, changedAt: changedAt, hasSong: true, hasLyrics: false, pending: true };
-                    } else {
-                        fresh = { v: 1, song: song, singer: singer, track: "", lines: null,
-                                  changedAt: changedAt, sig: sig, src: "bridge", from: "miss" };
-                        state = { song: song, singer: singer, lines: null, hasSong: true, hasLyrics: false };
-                    }
-                } else {
-                    state = { song: "", singer: "", lines: null, hasSong: false, hasLyrics: false };
-                }
-            }
+        if (src.status !== "ready" || typeof src.text !== "string" || !src.text.trim()) return null;
+        sawReady = true;
+        const sig = _sig(src.text);
+        if (storage && storage.src === key && storage.sig === sig) {
+            // 响应没变：直接复用缓存，不在 30ms 预算里重复解析
+            const cached = _cleanLines(storage.lines);
+            if (cached.length) return { lines: cached, track: storage.track || song };
+            return { miss: true };
         }
+        let item = null;
+        try {
+            const parsed = JSON.parse(src.text);
+            // get 应返回单条对象；万一拿到数组或形状对不上，也按搜索结果挑一条，别浪费这次响应
+            item = (kind === "get" && parsed && !Array.isArray(parsed))
+                ? parsed
+                : _pickFromSearch(parsed, _s(settings.singer, "").trim());
+        } catch (e) { item = null; }
+        const raw = item && typeof item.syncedLyrics === "string" && item.syncedLyrics.trim()
+            ? item.syncedLyrics
+            : (item && typeof item.plainLyrics === "string" ? item.plainLyrics : "");
+        const lines = _parseLyricText(raw);
+        if (lines.length) {
+            const track = _trackLabel(item, song);
+            fresh = { v: 1, song: song, lines: lines, track: track, sig: sig, src: key, from: "web" };
+            return { lines: lines, track: track };
+        }
+        fresh = { v: 1, song: song, lines: null, track: "", sig: sig, src: key, from: "miss" };
+        return { miss: true };
     }
 
-    // —— 状态判定 ——
-    if (state && state.hasLyrics && state.lines && state.lines.length) {
-        lyrics = { lines: state.lines, track: state.track || state.song || "酷狗歌词", changedAt: state.changedAt };
+    if (!lyrics) {
+        const got = trySource(sources.lyric, "lyric", "get");
+        if (got && got.lines) lyrics = got;
     }
-    let missSolid = false;      // 桥接查过但没有词
-    let pendingFetch = false;   // 桥接正在查词
-    let noKugou = false;        // 桥接正常但酷狗没在播
-    if (state && state.hasSong && !lyrics) {
-        if (state.pending) pendingFetch = true;
-        else missSolid = true;
+    if (!lyrics) {
+        const got = trySource(sources.search, "search", "search");
+        if (got && got.lines) lyrics = got;
     }
-    if (state && state.hasSong === false) noKugou = true;
+    // 只有当前歌真的两路都找不到，才算 miss；
+    // 若 search 还处于失败退避而 miss 来自 lyric，先按"取不到"处理，不急着下结论
+    let missSolid = false;
+    if (!lyrics && sawReady) {
+        missSolid = !(fresh && fresh.src === "lyric"
+            && sources.search && sources.search.status === "offline");
+    }
 
-    // 缓存：桥接断连时兜底显示最近一次拿到的歌词（它本来就是"最后一次已知"的歌）
-    if (!lyrics && !missSolid && !pendingFetch && !noKugou && offline
-        && storage && _cleanLines(storage.lines).length) {
-        const cached = _cleanLines(storage.lines);
-        const idx = _currentLineIdx(cached, storage.changedAt, _nowSec(input));
-        lyrics = { lines: cached, track: storage.track || storage.song || "酷狗歌词", changedAt: storage.changedAt };
+    // 3) 缓存：只属于当前歌（换歌后的旧缓存不顶用）
+    if (!lyrics && !missSolid && storage && storage.song === song && _cleanLines(storage.lines).length) {
+        lyrics = { lines: _cleanLines(storage.lines), track: storage.track || song };
     }
 
     if (!fresh) {
-        fresh = storage && typeof storage.v === "number" && (!state || storage.song === state.song)
+        fresh = storage && typeof storage.v === "number" && storage.song === song
             ? storage
-            : { v: 1, song: null, singer: "", track: "", lines: null, changedAt: 0, sig: "", src: "", from: "none" };
+            : { v: 1, song: song, lines: null, track: "", sig: "", src: "", from: "none" };
     }
 
     // —— 组画布输出 ——
+    const waiting = !lyrics && !missSolid && storage && storage.song !== song;
     let page;
     let pinMain;
-    if (lyrics) {
-        const idx = _currentLineIdx(lyrics.lines, lyrics.changedAt, _nowSec(input));
+    if (lyrics && lyrics.lines.length) {
+        const idx = Math.floor(_nowSec(input) / DWELL_SECONDS) % lyrics.lines.length;
         page = _lyricPage(lyrics.track, datePart, lyrics.lines, idx);
-        pinMain = "♪ " + lyrics.lines[idx].text;
-    } else if (pendingFetch) {
-        page = _messagePage("正在找《" + (state.song || "这首歌") + "》的歌词…", "桥接服务正在查询，最多约一个刷新周期", datePart);
-        pinMain = "正在找《" + (state.song || "这首歌") + "》的歌词…";
+        pinMain = "♪ " + lyrics.lines[idx];
     } else if (missSolid) {
-        page = _messagePage("没找到《" + (state.song || "这首歌") + "》的歌词", "可到 lrclib.net 贡献歌词", datePart);
-        pinMain = "没找到《" + (state.song || "这首歌") + "》的歌词";
-    } else if (noKugou) {
-        page = _messagePage("未检测到酷狗正在播放", "打开酷狗音乐播放一首歌，桥接服务会自动跟上", datePart);
-        pinMain = "未检测到酷狗正在播放";
+        page = _messagePage("没找到《" + songName + "》的歌词", "可在设置里粘贴专属歌词，或到 lrclib.net 贡献歌词", datePart);
+        pinMain = "没找到歌词，可粘专属歌词";
+    } else if (waiting) {
+        page = _messagePage("正在找《" + songName + "》的歌词…", "拿到歌词后会自动开始轮播，最多约一个刷新周期", datePart);
+        pinMain = "正在找《" + songName + "》的歌词…";
     } else if (offline) {
-        page = _messagePage("桥接服务未运行", "先启动 kugou-bridge（见 README），稍后自动重试", datePart);
-        pinMain = "桥接服务未运行";
+        page = _messagePage("歌词暂时取不到", "网络恢复后会自动重试", datePart);
+        pinMain = "歌词暂时取不到";
     } else {
-        page = _messagePage("先在「授权数据源」允许本机桥接地址", "启动 kugou-bridge 后授权 http://127.0.0.1:17960/kugou.json", datePart);
-        pinMain = "先授权桥接地址，或启动桥接";
+        page = _messagePage("先在「授权数据源」允许歌词来源", "或在设置里粘贴一句专属歌词，离线也能用", datePart);
+        pinMain = "先授权歌词来源，或填专属歌词";
     }
 
     const pinSub = datePart || (lyrics && lyrics.track) || "酷狗歌词";
 
     return { canvas: page, pinned: { canvas: _pinnedCanvases(pinMain, pinSub) }, storage: fresh };
-}
-
-// storage.lines 兼容辅助：1.1.0 之前存的是字符串数组，这里统一成 {t,text}
-function _cleanLines(arr) {
-    if (!Array.isArray(arr)) return [];
-    const out = [];
-    for (const row of arr) {
-        if (typeof row === "string" && row.trim()) {
-            out.push({ t: null, text: row.length > MAX_LINE_CHARS ? row.slice(0, MAX_LINE_CHARS - 1) + "…" : row });
-        } else if (row && typeof row === "object" && typeof row.text === "string" && row.text.trim()) {
-            out.push({ t: typeof row.t === "number" ? row.t : null,
-                       text: row.text.length > MAX_LINE_CHARS ? row.text.slice(0, MAX_LINE_CHARS - 1) + "…" : row.text });
-        }
-        if (out.length >= MAX_LINES) break;
-    }
-    return out;
 }
