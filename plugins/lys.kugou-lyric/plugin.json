@@ -2,7 +2,7 @@
   "id": "lys.kugou-lyric",
   "name": "酷狗歌词",
   "author": "1336Lys",
-  "version": "1.4.2",
+  "version": "1.5.0",
   "api": 1,
   "runtime": "js",
   "refreshSeconds": 60,
@@ -13,8 +13,9 @@
     "status.page",
     "status.canvas",
     "island.pinned",
-    "timer",
-    "storage"
+    "settings",
+    "storage",
+    "timer"
   ],
   "dataVersion": 1,
   "permissions": {
@@ -26,8 +27,12 @@
     ],
     "sources": [
       {
+        "key": "lyric",
+        "url": "https://lrclib.net/api/get?artist_name={settings.singer}&track_name={settings.song}"
+      },
+      {
         "key": "search",
-        "url": "https://lrclib.net/api/search?q=%E6%99%B4%E5%A4%A9"
+        "url": "https://lrclib.net/api/search?q={settings.song}"
       }
     ]
   },
@@ -35,5 +40,18 @@
     "label": "LRCLIB 歌词库",
     "url": "https://lrclib.net"
   },
-  "settings": []
+  "settings": [
+    {
+      "key": "song",
+      "label": "歌曲名（你在酷狗循环的那首）",
+      "type": "text",
+      "default": "晴天"
+    },
+    {
+      "key": "singer",
+      "label": "歌手名（用于精确匹配，可改）",
+      "type": "text",
+      "default": "周杰伦"
+    }
+  ]
 }
