@@ -15,7 +15,6 @@ var MAX_LINES = 120;         // 存进 storage 的歌词行数上限
 var MAX_LINE_CHARS = 24;     // 单句截断长度
 var TRACK_CHARS = 14;        // 标题里歌名段的截断长度
 var SIG_CHARS = 64;          // 缓存指纹取样长度
-var PAGE_LINES = 78;         // 歌词页最多渲染行数（文字总量须 ≤ 2000 字）
 var PIN_WIDTH = 156;         // 常驻小画布宽度上限
 var PIN_PERIOD = 9000;       // 常驻滚动周期（毫秒，≥800）
 
@@ -61,30 +60,10 @@ function _sig(text) {
 }
 
 // —— 画布构建 ——
+// 状态详情页仅作承载（岛仔规定常驻位必须挂靠在状态详情上），只显示一行提示；
+// 歌词本体在收起岛仔的常驻位滚动显示。
 
-// 歌词页：整页只有歌词（当前句高亮，可滚动）
-function _lyricPage(track, lines, currentIdx) {
-    const nodes = [
-        { rect: [0, 0, 387, 360], r: 10, fill: "$card" }
-    ];
-    const shown = lines.slice(0, PAGE_LINES);
-    const inner = [];
-    for (let i = 0; i < shown.length; i++) {
-        if (i === currentIdx && currentIdx < shown.length) {
-            inner.push({ text: shown[i], at: [10, 14 + i * 22], size: 13, fill: "$accent", weight: 600, id: "lyr-" + i });
-        } else {
-            inner.push({ text: shown[i], at: [10, 14 + i * 22], size: 12, fill: "$text", id: "lyr-" + i });
-        }
-    }
-    nodes.push({
-        group: inner,
-        clip: [8, 8, 371, 344],
-        scroll: { axis: "y", content: shown.length * 22 + 8 }
-    });
-    return { height: 360, nodes: nodes };
-}
-
-// 等待 / 出错页：主提示 + 次提示
+// 等待 / 出错 / 承载页：主提示 + 次提示
 function _messagePage(mainText, hintText) {
     return {
         height: 360,
@@ -181,9 +160,8 @@ function refresh(input) {
     let page;
     let pinMain;
     if (lyrics && lyrics.lines.length) {
-        const idx = Math.floor(_nowSec(input) / DWELL_SECONDS) % lyrics.lines.length;
-        page = _lyricPage(lyrics.track, lyrics.lines, idx);
-        pinMain = "♪ " + lyrics.lines[idx];
+        page = _messagePage("歌词显示在收起岛仔的常驻位", "此页仅用于承载常驻歌词条，可忽略");
+        pinMain = "♪ " + lyrics.lines[Math.floor(_nowSec(input) / DWELL_SECONDS) % lyrics.lines.length];
     } else if (missSolid) {
         page = _messagePage("没找到这首歌的歌词", "可到 lrclib.net 贡献歌词");
         pinMain = "没找到这首歌的歌词";
