@@ -50,7 +50,7 @@ const GUTTER = 12;
 const ROW_N = 44;
 const ROW_R = 48;
 
-// ── 字号角色（只有 4 档，避免 9.5/10/10.5/11 混用） ──
+// ── 字号角色（只有 4 档：15 / 12 / 10 / 10，辅助信息也用 meta 档，靠字重和颜色分层） ──
 const T_TITLE = 15;   // 页面标题
 const T_ROW = 12;     // 行主信息
 const T_META = 10;    // 行次信息、时间、计数
@@ -126,12 +126,12 @@ function num(n) {
 function friendlyError(msg) {
   const m = String(msg || "");
   if (/not accessible by personal access token|resource not accessible/i.test(m)) {
-    return "令牌缺少权限：通知要 notifications，仓库要 repo，且都得用经典令牌";
+    return { msg: "令牌缺少权限：通知要 notifications，仓库要 repo，且都得用经典令牌", kind: "scope" };
   }
-  if (/bad credentials/i.test(m)) return "令牌无效，请检查 GitHub 令牌";
-  if (/rate limit/i.test(m)) return "请求过于频繁，稍后再试";
-  if (/not found/i.test(m)) return "请求地址不存在";
-  return m;
+  if (/bad credentials/i.test(m)) return { msg: "令牌无效，请检查 GitHub 令牌", kind: "token" };
+  if (/rate limit/i.test(m)) return { msg: "请求过于频繁，稍后再试", kind: "network" };
+  if (/not found/i.test(m)) return { msg: "请求地址不存在", kind: "network" };
+  return { msg: m, kind: "" };
 }
 // 通知 → 网页链接：优先 subject.latest_comment_url，其次把 API 地址转成网页地址。
 function resolveUrl(n) {
@@ -163,7 +163,7 @@ function relTime(iso, now) {
   return String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
 }
 
-function parseNotifs(src, allowed) {
+function parseNotifs(src) {
   if (!src || typeof src.text !== "string" || !src.text.trim()) return { items: [], message: "" };
   let json;
   try {
@@ -176,8 +176,6 @@ function parseNotifs(src, allowed) {
     for (const n of json) {
       if (!n || !n.subject) continue;
       const reason = String(n.reason || "subscribed");
-      // allowed 为 null 表示不筛选；只拦"已知且被关掉"的原因，未知原因照样显示，免得漏掉新类型
-      if (allowed && KNOWN_REASONS.indexOf(reason) >= 0 && allowed.indexOf(reason) < 0) continue;
       const title = singleLine(n.subject.title);
       if (!title) continue;
       items.push({
@@ -248,19 +246,35 @@ function collect(input) {
   const nSrc = sources.notifications || {};
   const rSrc = sources.repos || {};
 
+  let allRaw = [];
   let all = [];
   let error = "";
+  let errorKind = "";
   if (nSrc.status === "ready") {
-    const p = parseNotifs(nSrc, filter);
-    if (p.message) error = friendlyError(p.message);
-    else all = p.items;
+    const p = parseNotifs(nSrc);
+    if (p.message) {
+      const fe = friendlyError(p.message);
+      error = fe.msg; errorKind = fe.kind;
+    } else {
+      allRaw = p.items;
+    }
   } else if (nSrc.status === "unconfigured") {
     error = "请先在插件授权里填写 GitHub 令牌";
+    errorKind = "noToken";
   } else {
-    const p = parseNotifs(nSrc, filter);
-    if (p.items.length) all = p.items;
-    else error = friendlyError(p.message) || "网络或令牌问题，点刷新重试";
+    const p = parseNotifs(nSrc);
+    if (p.items.length) {
+      allRaw = p.items;
+    } else {
+      const fe = friendlyError(p.message);
+      error = fe.msg || "网络异常，点刷新重试";
+      errorKind = fe.kind || "network";
+    }
   }
+  // 过滤只影响展示，不影响 seen 去重（见 refresh）；未知 reason 一律放行，避免漏掉新类型
+  all = filter
+    ? allRaw.filter(function (it) { return KNOWN_REASONS.indexOf(it.reason) < 0 || filter.indexOf(it.reason) >= 0; })
+    : allRaw;
 
   let stale = false;
   if (!all.length && error) {
@@ -273,17 +287,23 @@ function collect(input) {
 
   let repos = [];
   let repoError = "";
+  let repoErrorKind = "";
   const repoText = typeof rSrc.text === "string" ? rSrc.text : "";
   if (rSrc.status === "ready") {
     const p = parseRepos(rSrc);
-    if (p.message) repoError = friendlyError(p.message);
-    else repos = p.items;
+    if (p.message) {
+      const fe = friendlyError(p.message);
+      repoError = fe.msg; repoErrorKind = fe.kind;
+    } else {
+      repos = p.items;
+    }
   } else if (rSrc.status === "unconfigured") {
     repoError = error || "请先在插件授权里填写 GitHub 令牌";
+    repoErrorKind = error ? errorKind : "noToken";
   } else if (rSrc.status) {
     const p = parseRepos(rSrc);
     repos = p.items;
-    if (!repos.length) repoError = "网络或令牌问题";
+    if (!repos.length) { repoError = "网络异常，点刷新重试"; repoErrorKind = "network"; }
   }
 
   let repoStale = false;
@@ -291,9 +311,10 @@ function collect(input) {
     repos = storage.repoList;
     repoStale = true;
   }
-  if (!repos.length && !repoError) {
-    if (!repoText.trim()) repoError = "仓库接口没有返回数据，点刷新重试";
-    else repoError = "令牌名下没有仓库";
+  // 接口正常返回空数组 = 名下没有仓库，是合法空状态，不算错误，交给空状态文案
+  if (!repos.length && !repoError && !repoText.trim()) {
+    repoError = "仓库接口没有返回数据，点刷新重试";
+    repoErrorKind = "network";
   }
 
   // ── 「不监控的仓库」：owner/repo 逗号分隔，默认 "-" 表示不过滤 ──
@@ -350,9 +371,9 @@ function collect(input) {
   return {
     settings: settings, storage: storage, now: now,
     maxItems: maxItems, maxRepos: maxRepos,
-    all: all, shown: all.slice(0, maxItems), unread: all.length,
-    repos: repos, repoError: repoError, repoStale: repoStale,
-    error: error, stale: stale,
+    all: all, allRaw: allRaw, shown: all.slice(0, maxItems), unread: all.length,
+    repos: repos, repoError: repoError, repoErrorKind: repoErrorKind, repoStale: repoStale,
+    error: error, errorKind: errorKind, stale: stale,
     view: view, kind: kind, sel: sel, tab: tab
   };
 }
@@ -380,6 +401,13 @@ function deltaText(d) {
   // 和列表里的计数同口径：open_issues 含 PR，所以一处写 Issue+PR，另一处也写 Issue+PR
   if (d.di > 0) parts.push("Issue+PR+" + d.di);
   return parts.join(" ");
+}
+// 刘海/状态页的短摘要：只取第一个非零维度，避免出现 "★+0" 这种错误文案
+function deltaShort(d) {
+  if (d.ds > 0) return "★+" + d.ds;
+  if (d.df > 0) return "Fork+" + d.df;
+  if (d.di > 0) return "Issue+PR+" + d.di;
+  return "★+1";
 }
 
 function text(value, x, y, size, options) {
@@ -470,7 +498,7 @@ function detailCanvas(state) {
     const nameText = clip(item.name, 26);
     nodes.push(text(nameText, GUTTER, 80, T_TITLE, { weight: 700, fill: "$text", max_width: 210 }));
     if (item.fork) {
-      nodes.push(text("fork", GUTTER + Math.min(textW(nameText, T_TITLE), 210) + 8, 80, 9.5, { weight: 700, fill: BLUE }));
+      nodes.push(text("fork", GUTTER + Math.min(textW(nameText, T_TITLE), 210) + 8, 80, T_META, { weight: 700, fill: BLUE }));
     }
     nodes.push(text(clip(item.full, 44), GUTTER, 100, T_META, { fill: "$muted", max_width: 260 }));
     nodes.push(text(item.priv ? "私有仓库" : "公开仓库", W - GUTTER, 100, T_META, { align: "right", fill: "$muted" }));
@@ -539,12 +567,13 @@ function buildCanvas(state) {
   let y = 0;
 
   const errMsg = state.error || state.repoError;
+  const errKind = state.error ? state.errorKind : state.repoErrorKind;
   const listIsEmpty = tab === "notif" ? !state.shown.length : !state.repos.length;
   if (listIsEmpty) {
     // 空/错状态跟着当前分段走，只喊一次
-    const tokenIssue = !!errMsg && /令牌|token|classic|scope|权限/i.test(errMsg);
-    const scopeIssue = !!errMsg && /权限|classic|经典|notifications|scope/i.test(errMsg);
-    const noToken = !!errMsg && /填写.*令牌|没有令牌|未配置/.test(errMsg);
+    const noToken = errKind === "noToken";
+    const scopeIssue = errKind === "scope";
+    const tokenIssue = errKind === "token";
     if (errMsg) {
       nodes.push(text("获取失败", W / 2, 74, T_TITLE, { align: "center", weight: 700, fill: "$text" }));
       const rl = wrapWidth(errMsg, T_META, W - GUTTER * 4);
@@ -575,7 +604,7 @@ function buildCanvas(state) {
       }
 
       // 令牌问题直接给一个建令牌的深链（scope 已预勾），省掉翻四层设置
-      if (tokenIssue) {
+      if (noToken || scopeIssue || tokenIssue) {
         gy += 6;
         nodes.push(rect(GUTTER, gy, 150, 26, 8, ACCENT,
           { hover: { fill: "#5B34A8" }, hit: { open: "https://github.com/settings/tokens/new?scopes=notifications&description=Daozai" } }));
@@ -595,7 +624,7 @@ function buildCanvas(state) {
     // 出错时底栏那颗按钮就是「测试连接」：重新取一次数，成功即恢复
     // 令牌问题已经有「打开令牌创建页」当主按钮，这里退成次要按钮，避免两个紫色抢戏
     const errLabel = errMsg ? "测试连接" : "刷新";
-    const errPrimary = !!errMsg && !tokenIssue;
+    const errPrimary = !!errMsg && !(noToken || scopeIssue || tokenIssue);
     const errW = errMsg ? 70 : 59;
     nodes.push(rect(W - GUTTER - errW, FOOT_Y + 2, errW, 24, 8, errPrimary ? ACCENT : "$card",
       { hover: { fill: errPrimary ? "#5B34A8" : "$track" }, hit: { action: "refresh" } }));
@@ -620,9 +649,9 @@ function buildCanvas(state) {
       // 类型放在第二行开头，和仓库名一起当"出处"读；标题行保持统一左边缘
       let mx = GUTTER + 14;
       if (tg) {
-        rows.push(text(tg, mx, y + 32, 9.5, { weight: 700, fill: it.type === "PullRequest" ? BLUE : "$muted" }));
-        mx += textW(tg, 9.5) + 4;
-        rows.push(text("·", mx, y + 32, 9.5, { fill: "$muted" }));
+        rows.push(text(tg, mx, y + 32, T_META, { weight: 700, fill: it.type === "PullRequest" ? BLUE : "$muted" }));
+        mx += textW(tg, T_META) + 4;
+        rows.push(text("·", mx, y + 32, T_META, { fill: "$muted" }));
         mx += 9;
       }
       rows.push(text(clip(it.repo, 36), mx, y + 32, T_META, { fill: "$muted", max_width: W - GUTTER - mx - 4 }));
@@ -642,7 +671,7 @@ function buildCanvas(state) {
       const nameW = Math.min(textW(nameText, T_ROW), 170);
       rows.push(text(nameText, GUTTER, y + 18, T_ROW, { weight: 600, fill: "$text", max_width: 170 }));
       if (r.fork) {
-        rows.push(text("fork", GUTTER + nameW + 7, y + 18, 9.5, { weight: 700, fill: BLUE }));
+        rows.push(text("fork", GUTTER + nameW + 7, y + 18, T_META, { weight: 700, fill: BLUE }));
       }
       rows.push(text("★ " + num(r.stars) + " · Fork " + num(r.forks), W - GUTTER, y + 18, T_META,
         { align: "right", fill: "$muted" }));
@@ -650,7 +679,7 @@ function buildCanvas(state) {
       rows.push(text(issueText, GUTTER, y + 36, T_META, { fill: "$muted", max_width: 120 }));
       if (d) {
         // 三个增量全中时 "★+2 Fork+1 Issue+1" 约 100px，留 132 才不会截成省略号
-        rows.push(text(deltaText(d), GUTTER + Math.max(52, textW(issueText, T_META)) + 10, y + 36, 9.5,
+        rows.push(text(deltaText(d), GUTTER + Math.max(52, textW(issueText, T_META)) + 10, y + 36, T_META,
           { weight: 700, fill: GREEN, max_width: 132 }));
       }
       rows.push(text(relTime(r.pushed, state.now) + (r.priv ? " · 私有" : ""), W - GUTTER, y + 36, T_META,
@@ -690,7 +719,11 @@ function refresh(input) {
 
   // ── 新通知 ──
   const seen = Array.isArray(storage.seen) ? storage.seen : [];
-  const ids = state.all.map(function (it) { return it.id; });
+  // seen 用"未过滤的全量 id"去重：切换类型开关不会把旧通知误判成新通知；
+  // 读取失败走缓存时保留旧 seen，避免恢复后把历史通知全弹一遍
+  const ids = (state.allRaw.length || !state.error)
+    ? state.allRaw.map(function (it) { return it.id; })
+    : seen;
   const initialized = !!storage.initialized;
   const newItems = initialized ? state.all.filter(function (it) { return seen.indexOf(it.id) < 0; }) : [];
 
@@ -716,7 +749,7 @@ function refresh(input) {
     const single = deltas.length === 1;
     const top = deltas.slice(0, 3).map(function (d) { return d.repo.name + " " + deltaText(d); });
     notice = {
-      id: "ghrepo-" + d0.repo.full + "-" + d0.repo.stars + "-" + d0.repo.issues + "-" + nowSec,
+      id: "ghrepo-" + d0.repo.full + "-" + d0.repo.stars + "-" + d0.repo.issues,
       title: single ? (d0.repo.name + " " + deltaText(d0)) : deltas.length + " 个仓库有新动静",
       body: clip(single
         ? ("现在 ★" + num(d0.repo.stars) + " · Fork " + num(d0.repo.forks) + " · Issue+PR " + num(d0.repo.issues))
@@ -754,12 +787,14 @@ function refresh(input) {
   return {
     status: {
       state: ok ? "succeeded" : "offline",
-      label: state.unread ? "GitHub " + state.unread : (deltas.length ? "GitHub ★+" + deltas[0].ds : "GitHub"),
+      label: state.unread ? "GitHub " + state.unread : (deltas.length ? "GitHub " + deltaShort(deltas[0]) : "GitHub"),
       summary: summary,
       note: note
     },
     canvas: buildCanvas(view),
-    pinned: state.unread ? { text: clip("GitHub " + state.unread, MAX_PIN) } : null,
+    pinned: state.unread
+      ? { text: clip("GitHub " + state.unread, MAX_PIN) }
+      : (deltas.length ? { text: clip("GitHub " + deltaShort(deltas[0]), MAX_PIN) } : null),
     notice: notice,
     storage: {
       initialized: true,
