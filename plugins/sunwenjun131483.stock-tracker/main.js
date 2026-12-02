@@ -204,8 +204,16 @@ function text(value, x, y, size, options = {}) {
 function buildItems(settings, storage, sources) {
     const legacy = legacySlots(settings);
     const parsed = parseCodes(settings.codes);
+    const positions = readPositions(settings.positions);
+
+    // 接管标记（存入私有 storage，跨刷新保留）：用户一旦在新代码框填入合规代码，
+    // 即视为已切换到新配置；此后即使清空新代码框，也不再回退旧版 code1..3，
+    // 避免旧股票在被清空后又自动出现。脚本无法把旧值回填进设置项，接管前旧槽位
+    // 仅作为升级过渡期的展示回退。
+    const tookOver = storage?.takenOver === true || parsed.codes.length > 0;
+
     let codes = parsed.codes;
-    if (!codes.length) codes = legacy.map(s => s.code);
+    if (!codes.length && !tookOver) codes = legacy.map(s => s.code);
 
     // 持仓按代码绑定：新持仓列表优先；旧版平铺持仓作为补充按代码保留，
     // 直到用户在新列表里填写同代码持仓。未带代码的旧行不参与匹配。
@@ -213,7 +221,7 @@ function buildItems(settings, storage, sources) {
     for (const s of legacy) {
         if (s.code) byCode[s.code] = s;
     }
-    for (const p of readPositions(settings.positions)) {
+    for (const p of positions) {
         if (p.code) byCode[p.code] = p;
     }
 
@@ -223,8 +231,8 @@ function buildItems(settings, storage, sources) {
     }).filter(Boolean);
 
     // 新字段填了但没有任何合规代码（旧版回退也为空）：进入格式错误提示。
-    const filled = !isBlankInput(settings.codes) || legacy.length > 0;
-    return { items, invalid: parsed.invalid, filled };
+    const filled = !isBlankInput(settings.codes) || (!tookOver && legacy.length > 0);
+    return { items, invalid: parsed.invalid, filled, tookOver };
 }
 
 function refreshButton(y) {
@@ -387,7 +395,7 @@ function refresh(input) {
         status,
         canvas: toCanvas(view, settings),
         pinned: toPinned(items[0], settings),
-        storage: { quotes }
+        storage: { quotes, takenOver: view.tookOver }
     };
 }
 
