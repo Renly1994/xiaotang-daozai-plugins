@@ -33,7 +33,7 @@ function siteCanvas(sites, page) {
         // 画布宽 387，记录宽 314，左右各留 36.5；三个命中区域互不重叠。
         nodes.push(
             { rect: [36.5, y, 314, 30], r: 7, fill: "$card" },
-            { rect: [36.5, y, 248, 30], fill: "#00000000", hit: canOpen ? { open: site.url } : { copy: site.url }, hover: { hint: canOpen ? (target.direct ? "打开网站" : "确认后打开网站") : "复制网址" } },
+            { rect: [36.5, y, 248, 30], fill: "#00000000", hit: canOpen ? { open: site.url } : { copy: site.url }, hover: { hint: canOpen ? (target.direct ? "直接打开网站" : "点击后在岛内确认打开") : "复制网址" } },
             { text: site.name, at: [49, y + 20], size: 12, weight: 600, fill: "$text", max_width: 62, lines: 1 },
             { text: site.url, at: [119, y + 20], size: 11, fill: "$muted", max_width: 156, lines: 1 },
             { rect: [287, y + 1, 28, 28], fill: "#00000000", hit: { action: "edit-" + index }, hover: { hint: "修改网站" } },
