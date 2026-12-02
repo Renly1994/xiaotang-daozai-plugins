@@ -5,7 +5,7 @@
 展开后头部有两个分段——「通知」和「仓库」，各自占满整屏、互不挤占：
 
 - **通知**：谁 @ 了你、谁请你评审、哪个仓库报了安全告警。每条第二行标物件类型（Issue / PR / Release / 讨论 / 安全告警 / CI / 提交），右侧是原因与时间。
-- **仓库**：你自己名下的全部仓库（含 fork），显示 star、Fork、Issue（含 PR）与最近推送。和上次刷新比对后，变多的一项会在该仓库后标绿，例如 `★+2 Fork+1 Issue+PR+1`；fork 来的仓库在名字后标一个 `fork`。
+- **仓库**：你自己名下最近有推送的前 30 个仓库（含 fork），显示 star、Fork、Issue（含 PR）与最近推送。和上次刷新比对后，变多的一项会在该仓库后标绿，例如 `★+2 Fork+1 Issue+PR+1`；fork 来的仓库在名字后标一个 `fork`。
 - **刘海**：有未读时显示未读数（`GitHub 3`），没有未读但有仓库动静时显示 `GitHub ★+1`。
 - **详情页**：点任一条在岛仔内展开详情，可点「在 GitHub 打开」跳网页，不会切走当前页。
 - **系统通知**：有新通知或仓库增量时弹一次；新通知优先，其次才是仓库增量。首次运行只记基线，不提醒。
@@ -50,14 +50,14 @@ GitHub 的通知接口只支持**经典令牌**，细粒度令牌（Fine-grained
 | 板块 | 数据来源 | 读取字段 |
 |---|---|---|
 | 未读通知 | `GET https://api.github.com/notifications?per_page=50` | `id`、`unread`、`reason`、`updated_at`、`subject.title`、`subject.type`、`subject.url`、`repository.full_name` |
-| 我的仓库 | `GET https://api.github.com/user/repos?affiliation=owner&sort=pushed&direction=desc&per_page=100` | `full_name`、`stargazers_count`、`forks_count`、`open_issues_count`、`pushed_at`、`fork` |
+| 我的仓库 | `GET https://api.github.com/user/repos?affiliation=owner&sort=pushed&direction=desc&per_page=30` | `full_name`、`stargazers_count`、`forks_count`、`open_issues_count`、`pushed_at`、`fork` |
 
-- **权限**：只要令牌能读 `notifications`（私有仓库详情另需 `repo`），全部接口都是只读 GET，不写、不代你标记已读、不改任何仓库状态。
-- **额度**：默认 60 秒刷新一次，一次刷新 2 个请求，认证额度 5000 次/小时，占用不到 3%。只有仓库数超过 100 时才需要翻页，也在同一份额度里。
+- **权限**：默认只要令牌勾选 `notifications` 就能读未读通知和你的公开仓库；只有要读**私有**仓库时才需要额外的 `repo` 权限。全部接口都是只读 GET，不写、不代你标记已读、不改任何仓库状态。
+- **额度**：默认 60 秒刷新一次，一次刷新 2 个请求，认证额度 5000 次/小时，占用不到 3%。仓库列表按最近推送排序、暂不分页，只取前 30 个，单次响应控制在宿主 256 KiB 上限内。
 - **域名**：数据只发往 `api.github.com`；「在 GitHub 打开」等跳转只允许 `github.com`，不会发往其他域名。
 - **口径**：GitHub 的 `open_issues_count` **本身含 PR**，插件统一写作 `Issue+PR`，不拆成两个数（拆开要按仓库多打两次请求，会把额度从 3% 抬到 19%）。
 - **覆盖不到的**：GitHub 不会因为「有人 fork 你」或「有人 star 你」生成通知，这类变化只能通过计数增量间接看到；真正的通知来自别人开 Issue、发评论、@ 你等动作。
-- **失败与离线**：接口失败时沿用上次缓存并在底栏标「缓存」；没有网络时只显示本地快照，不会清空列表。
+- **失败与离线**：暂时网络故障时沿用上次缓存并在底栏标「缓存」；撤权或令牌失效时清掉旧账号的私有数据，不再继续显示；接口成功返回空数组时按空状态处理，不回退旧缓存。
 - **许可**：MIT，见 `LICENSE`。
 
 开发用的假数据与画布快照脚本不在本目录内（投稿只带 `plugin.json`、`main.js`、`cover.png`、`README.md`、`LICENSE`），放在仓库同级的 `github.notify-dev/` 便于复现：`node fixtures/mock-test.cjs` 跑 19 个场景的逻辑断言，`node fixtures/gen-canvas.cjs` 重新生成画布节点树。

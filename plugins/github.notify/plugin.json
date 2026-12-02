@@ -29,7 +29,7 @@
     "hosts": ["api.github.com", "github.com"],
     "sources": [
       { "key": "notifications", "url": "https://api.github.com/notifications?per_page=50" },
-      { "key": "repos", "url": "https://api.github.com/user/repos?affiliation=owner&sort=pushed&direction=desc&per_page=100" }
+      { "key": "repos", "url": "https://api.github.com/user/repos?affiliation=owner&sort=pushed&direction=desc&per_page=30" }
     ],
     "credential": { "label": "GitHub 个人访问令牌（PAT）", "header": "Authorization", "prefix": "Bearer " },
     "minRefreshSeconds": 60

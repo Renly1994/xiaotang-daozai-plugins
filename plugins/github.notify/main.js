@@ -49,6 +49,9 @@ const CANVAS_H = 336;
 const GUTTER = 12;
 const ROW_N = 44;
 const ROW_R = 48;
+// 分页：列表只渲染当前页，控制整张画布的文字总量（宿主上限约 2000 字）
+const PAGE_NOTIF = 8;
+const PAGE_REPO = 6;
 
 // ── 字号角色（只有 4 档：15 / 12 / 10 / 10，辅助信息也用 meta 档，靠字重和颜色分层） ──
 const T_TITLE = 15;   // 页面标题
@@ -126,7 +129,7 @@ function num(n) {
 function friendlyError(msg) {
   const m = String(msg || "");
   if (/not accessible by personal access token|resource not accessible/i.test(m)) {
-    return { msg: "令牌缺少权限：通知要 notifications，仓库要 repo，且都得用经典令牌", kind: "scope" };
+    return { msg: "令牌缺少权限：需要经典令牌并勾选 notifications（读私有仓库才需要 repo）", kind: "scope" };
   }
   if (/bad credentials/i.test(m)) return { msg: "令牌无效，请检查 GitHub 令牌", kind: "token" };
   if (/rate limit/i.test(m)) return { msg: "请求过于频繁，稍后再试", kind: "network" };
@@ -277,7 +280,8 @@ function collect(input) {
     : allRaw;
 
   let stale = false;
-  if (!all.length && error) {
+  // 暂时性故障（网络/格式异常/未知错误）回退缓存；撤权/无效凭据/成功空结果不回退，避免泄露旧账号私有数据
+  if (!all.length && error && errorKind !== "noToken" && errorKind !== "scope" && errorKind !== "token") {
     const cached = storage.items;
     if (Array.isArray(cached) && cached.length && storage.v === CACHE_VERSION) {
       all = cached;
@@ -307,7 +311,9 @@ function collect(input) {
   }
 
   let repoStale = false;
-  if (!repos.length && Array.isArray(storage.repoList) && storage.repoList.length && storage.v === CACHE_VERSION) {
+  // 同样只对暂时性故障回退；成功空结果（名下无仓库）和撤权都不回退
+  if (!repos.length && repoError && repoErrorKind !== "noToken" && repoErrorKind !== "scope" && repoErrorKind !== "token"
+      && Array.isArray(storage.repoList) && storage.repoList.length && storage.v === CACHE_VERSION) {
     repos = storage.repoList;
     repoStale = true;
   }
@@ -368,13 +374,30 @@ function collect(input) {
     }
   }
 
+  // ── 分页：列表只渲染当前页，控制整张画布的文字总量，未读总数仍看 all.length ──
+  let notifPage = Math.max(0, Number(storage.notifPage) || 0);
+  let repoPage = Math.max(0, Number(storage.repoPage) || 0);
+  if (actionId === "prev-page") { if (tab === "notif") notifPage--; else repoPage--; }
+  else if (actionId === "next-page") { if (tab === "notif") notifPage++; else repoPage++; }
+  const notifPages = Math.max(1, Math.ceil(notifList.length / PAGE_NOTIF));
+  const repoPages = Math.max(1, Math.ceil(repoList.length / PAGE_REPO));
+  notifPage = Math.min(Math.max(0, notifPage), notifPages - 1);
+  repoPage = Math.min(Math.max(0, repoPage), repoPages - 1);
+  const pageNotifs = notifList.slice(notifPage * PAGE_NOTIF, notifPage * PAGE_NOTIF + PAGE_NOTIF);
+  const pageRepos = repoList.slice(repoPage * PAGE_REPO, repoPage * PAGE_REPO + PAGE_REPO);
+
   return {
     settings: settings, storage: storage, now: now,
     maxItems: maxItems, maxRepos: maxRepos,
-    all: all, allRaw: allRaw, shown: all.slice(0, maxItems), unread: all.length,
+    all: all, allRaw: allRaw, shown: notifList, unread: all.length,
     repos: repos, repoError: repoError, repoErrorKind: repoErrorKind, repoStale: repoStale,
     error: error, errorKind: errorKind, stale: stale,
-    view: view, kind: kind, sel: sel, tab: tab
+    notifOk: nSrc.status === "ready" && !error,
+    repoOk: rSrc.status === "ready" && !repoError,
+    view: view, kind: kind, sel: sel, tab: tab,
+    notifPage: notifPage, repoPage: repoPage,
+    notifPages: notifPages, repoPages: repoPages,
+    pageNotifs: pageNotifs, pageRepos: pageRepos
   };
 }
 
@@ -618,7 +641,7 @@ function buildCanvas(state) {
         { align: "center", fill: "$muted", max_width: W - GUTTER * 4 }));
     } else {
       nodes.push(text("还没有读到仓库", W / 2, 140, T_TITLE, { align: "center", weight: 700, fill: "$text" }));
-      nodes.push(text("令牌需要勾选 repo 权限，或该账号名下没有仓库", W / 2, 168, T_META,
+      nodes.push(text("名下没有公开仓库，或令牌需要勾选 notifications", W / 2, 168, T_META,
         { align: "center", fill: "$muted", max_width: W - GUTTER * 4 }));
     }
     // 出错时底栏那颗按钮就是「测试连接」：重新取一次数，成功即恢复
@@ -640,10 +663,11 @@ function buildCanvas(state) {
   }
 
   if (tab === "notif") {
-    state.shown.forEach(function (it, ni) {
+    state.pageNotifs.forEach(function (it, ni) {
+      const gIdx = state.notifPage * PAGE_NOTIF + ni;
       const meta = reasonMeta(it.reason);
       const tg = typeLabel(it.type);
-      rows.push(rect(4, y, W - 8, ROW_N - 4, 8, "#00000000", { hover: { fill: "$card" }, hit: { action: "open-notif-" + ni } }));
+      rows.push(rect(4, y, W - 8, ROW_N - 4, 8, "#00000000", { hover: { fill: "$card" }, hit: { action: "open-notif-" + gIdx } }));
       rows.push(circle(GUTTER + 3, y + 12, 3, meta.color));
       rows.push(text(clip(it.title, 32), GUTTER + 14, y + 16, T_ROW, { weight: 500, fill: "$text", max_width: W - GUTTER - 28 }));
       // 类型放在第二行开头，和仓库名一起当"出处"读；标题行保持统一左边缘
@@ -664,9 +688,10 @@ function buildCanvas(state) {
       rows.push(text(clip(state.repoError, 34), GUTTER, y + 15, T_META, { fill: "#E8A15C", max_width: W - GUTTER * 2 }));
       y += 26;
     }
-    state.repos.slice(0, state.maxRepos).forEach(function (r, ri) {
+    state.pageRepos.forEach(function (r, ri) {
+      const gIdx = state.repoPage * PAGE_REPO + ri;
       const d = state.deltaOf(r.full);
-      rows.push(rect(4, y, W - 8, ROW_R - 4, 8, "#00000000", { hover: { fill: "$card" }, hit: { action: "open-repo-" + ri } }));
+      rows.push(rect(4, y, W - 8, ROW_R - 4, 8, "#00000000", { hover: { fill: "$card" }, hit: { action: "open-repo-" + gIdx } }));
       const nameText = clip(r.name, 24);
       const nameW = Math.min(textW(nameText, T_ROW), 170);
       rows.push(text(nameText, GUTTER, y + 18, T_ROW, { weight: 600, fill: "$text", max_width: 170 }));
@@ -686,7 +711,7 @@ function buildCanvas(state) {
         { align: "right", fill: "$muted", max_width: 110 }));
       y += ROW_R;
     });
-    if (state.repos.length > state.maxRepos) {
+    if (state.repoPage === state.repoPages - 1 && state.repos.length > state.maxRepos) {
       rows.push(text("还有 " + (state.repos.length - state.maxRepos) + " 个仓库 · ★" + num(totalStars), GUTTER, y + 16,
         T_META, { fill: "$muted", max_width: W - GUTTER * 2 }));
       y += 24;
@@ -706,7 +731,25 @@ function buildCanvas(state) {
   let hint = "";
   if (needScroll) hint = "向下滚查看更多";
   else if (state.stale || state.repoStale) hint = "缓存数据 · 点刷新更新";
-  if (hint) nodes.push(text(hint, GUTTER, FOOT_Y + 18, T_META, { fill: "$muted", max_width: 250 }));
+
+  // 底部分页：当前栏目的页码与翻页，未读总数始终显示在头部
+  const pages = tab === "notif" ? state.notifPages : state.repoPages;
+  const page = tab === "notif" ? state.notifPage : state.repoPage;
+  if (pages > 1) {
+    const prevOn = page > 0;
+    const nextOn = page < pages - 1;
+    nodes.push(rect(GUTTER, FOOT_Y + 2, 28, 24, 8, prevOn ? "$card" : "$track",
+      prevOn ? { hover: { fill: "$track" }, hit: { action: "prev-page" } } : {}));
+    nodes.push(text("‹", GUTTER + 14, FOOT_Y + 18, T_BTN, { align: "center", weight: 700, fill: prevOn ? "$text" : "$dim" }));
+    nodes.push(text((page + 1) + "/" + pages, 54, FOOT_Y + 18, T_META, { align: "center", fill: "$muted", max_width: 40 }));
+    nodes.push(rect(GUTTER + 70, FOOT_Y + 2, 28, 24, 8, nextOn ? "$card" : "$track",
+      nextOn ? { hover: { fill: "$track" }, hit: { action: "next-page" } } : {}));
+    nodes.push(text("›", GUTTER + 84, FOOT_Y + 18, T_BTN, { align: "center", weight: 700, fill: nextOn ? "$text" : "$dim" }));
+  }
+  if (hint) {
+    nodes.push(text(hint, pages > 1 ? GUTTER + 110 : GUTTER, FOOT_Y + 18, T_META,
+      { fill: "$muted", max_width: pages > 1 ? 190 : 250 }));
+  }
   nodes.push(rect(W - GUTTER - 59, FOOT_Y + 2, 59, 24, 8, "$card", { hover: { fill: "$track" }, hit: { action: "refresh" } }));
   nodes.push(text("刷新", W - GUTTER - 29.5, FOOT_Y + 18, T_BTN, { align: "center", weight: 600, fill: "$text" }));
   return { height: CANVAS_H, nodes: nodes };
@@ -718,18 +761,21 @@ function refresh(input) {
   const storage = state.storage;
 
   // ── 新通知 ──
+  // 去重键 = 线程 id + 更新时间：同一 Issue/PR 后续有新活动（updated_at 变）也要再提醒一次
   const seen = Array.isArray(storage.seen) ? storage.seen : [];
-  // seen 用"未过滤的全量 id"去重：切换类型开关不会把旧通知误判成新通知；
-  // 读取失败走缓存时保留旧 seen，避免恢复后把历史通知全弹一遍
-  const ids = (state.allRaw.length || !state.error)
-    ? state.allRaw.map(function (it) { return it.id; })
-    : seen;
+  const makeKey = function (it) { return it.id + "@" + it.time; };
+  // seen 用"未过滤的全量"去重，切换类型开关不会把旧通知误判成新通知；
+  // 只有本次成功读取才更新基线，未授权/错误不建基线，避免撤权后旧通知被当新通知
+  const ids = state.notifOk ? state.allRaw.map(makeKey) : seen;
   const initialized = !!storage.initialized;
-  const newItems = initialized ? state.all.filter(function (it) { return seen.indexOf(it.id) < 0; }) : [];
+  const newItems = (initialized && state.notifOk)
+    ? state.all.filter(function (it) { return seen.indexOf(makeKey(it)) < 0; })
+    : [];
 
-  // ── 仓库增量：首次只建快照，不提醒 ──
+  // ── 仓库增量：首次只建快照，不提醒；有快照且本次成功读取才比对 ──
   const snap = storage.repoSnap && typeof storage.repoSnap === "object" ? storage.repoSnap : {};
-  const deltas = initialized ? diffRepos(state.repos, snap) : [];
+  const hasSnap = Object.keys(snap).length > 0;
+  const deltas = (state.repoOk && hasSnap) ? diffRepos(state.repos, snap) : [];
   const deltaMap = {};
   for (const d of deltas) deltaMap[d.repo.full] = d;
   // 设置里关掉「仓库变化也弹提醒」时，列表里的绿字还留着，只是不弹系统通知
@@ -757,14 +803,44 @@ function refresh(input) {
     };
   }
 
-  const nextSnap = {};
-  for (const r of state.repos) nextSnap[r.full] = { s: r.stars, f: r.forks, i: r.issues };
-  const nextRepoList = state.repos.map(function (r) {
+  const newSnap = {};
+  for (const r of state.repos) newSnap[r.full] = { s: r.stars, f: r.forks, i: r.issues };
+  const newRepoList = state.repos.map(function (r) {
     return {
       full: r.full, name: r.name, stars: r.stars, forks: r.forks, issues: r.issues,
       pushed: r.pushed, url: r.url, priv: r.priv, fork: r.fork
     };
   });
+
+  // 缓存写入策略：成功写新、暂时性故障保留旧、撤权/无效凭据清空（不泄露旧账号私有数据）
+  let nextInit, nextSeen, nextItems;
+  if (state.notifOk) {
+    nextInit = true;
+    nextSeen = ids.slice(0, 200);
+    nextItems = state.all.map(function (it) {
+      return { id: it.id, title: it.title, repo: it.repo, reason: it.reason, type: it.type || "", time: it.time, url: it.url };
+    });
+  } else if (state.error && state.errorKind !== "noToken" && state.errorKind !== "scope" && state.errorKind !== "token") {
+    nextInit = !!storage.initialized;
+    nextSeen = seen.slice(0, 200);
+    nextItems = Array.isArray(storage.items) ? storage.items : [];
+  } else {
+    nextInit = false;
+    nextSeen = [];
+    nextItems = [];
+  }
+
+  let nextSnap, nextRepoList;
+  if (state.repoOk) {
+    nextSnap = newSnap;
+    nextRepoList = newRepoList;
+  } else if (state.repoError && state.repoErrorKind !== "noToken" && state.repoErrorKind !== "scope" && state.repoErrorKind !== "token") {
+    nextSnap = (storage.repoSnap && typeof storage.repoSnap === "object") ? storage.repoSnap : {};
+    nextRepoList = Array.isArray(storage.repoList) ? storage.repoList : [];
+  } else {
+    nextSnap = {};
+    nextRepoList = [];
+  }
 
   const view = Object.assign({}, state, { deltaOf: function (full) { return deltaMap[full]; } });
   const latest = state.shown[0];
@@ -797,17 +873,17 @@ function refresh(input) {
       : (deltas.length ? { text: clip("GitHub " + deltaShort(deltas[0]), MAX_PIN) } : null),
     notice: notice,
     storage: {
-      initialized: true,
-      seen: ids.slice(0, 200),
-      items: state.all.map(function (it) {
-        return { id: it.id, title: it.title, repo: it.repo, reason: it.reason, type: it.type || "", time: it.time, url: it.url };
-      }),
+      initialized: nextInit,
+      seen: nextSeen,
+      items: nextItems,
       repoSnap: nextSnap,
       repoList: nextRepoList,
       view: state.view,
       kind: state.kind,
       tab: state.tab,
       selKey: selKey,
+      notifPage: state.notifPage,
+      repoPage: state.repoPage,
       v: CACHE_VERSION
     },
     next_refresh_at: nowSec + REFRESH_SECONDS
