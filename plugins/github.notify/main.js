@@ -6,7 +6,6 @@
 // GitHub 的通知接口不支持细粒度令牌，见 README。
 
 const W = 387;
-const REFRESH_SECONDS = 60;
 const MAX_PIN = 12;
 const CACHE_VERSION = 2;
 
@@ -141,11 +140,14 @@ function resolveUrl(n) {
   const subject = n && n.subject ? n.subject : {};
   const latest = singleLine(subject.latest_comment_url);
   if (latest.startsWith("https://github.com/")) return latest.split("#")[0];
-  const api = singleLine(subject.url);
-  if (api.startsWith("https://api.github.com/repos/")) {
-    let web = "https://github.com/" + api.slice("https://api.github.com/repos/".length);
-    web = web.replace("/pulls/", "/pull/");
-    return web.split("#")[0];
+  // Release 的 subject.url 是 /releases/{数字 id}，网页地址是 /releases/tag/{tag}，直接转会 404，回退到仓库页
+  if (String(subject.type) !== "Release") {
+    const api = singleLine(subject.url);
+    if (api.startsWith("https://api.github.com/repos/")) {
+      let web = "https://github.com/" + api.slice("https://api.github.com/repos/".length);
+      web = web.replace("/pulls/", "/pull/");
+      return web.split("#")[0];
+    }
   }
   const html = n && n.repository ? singleLine(n.repository.html_url) : "";
   if (html.startsWith("https://github.com/")) return html;
@@ -270,7 +272,7 @@ function collect(input) {
       allRaw = p.items;
     } else {
       const fe = friendlyError(p.message);
-      error = fe.msg || "网络异常，点刷新重试";
+      error = fe.msg || "网络异常，宿主会自动重试";
       errorKind = fe.kind || "network";
     }
   }
@@ -280,7 +282,9 @@ function collect(input) {
     : allRaw;
 
   let stale = false;
-  // 暂时性故障（网络/格式异常/未知错误）回退缓存；撤权/无效凭据/成功空结果不回退，避免泄露旧账号私有数据
+  // 【当前不可达】任一数据源取数失败时，宿主不调用 refresh()，而是用自己的状态卡片接管页面
+  // （实测 storage 不会被写入）。因此下面的缓存回退在真实宿主里不会触发；
+  // 保留仅为兼容宿主将来改成「失败也回调插件」的场景，见 README「失败与离线」。
   if (!all.length && error && errorKind !== "noToken" && errorKind !== "scope" && errorKind !== "token") {
     const cached = storage.items;
     if (Array.isArray(cached) && cached.length && storage.v === CACHE_VERSION) {
@@ -307,11 +311,11 @@ function collect(input) {
   } else if (rSrc.status) {
     const p = parseRepos(rSrc);
     repos = p.items;
-    if (!repos.length) { repoError = "网络异常，点刷新重试"; repoErrorKind = "network"; }
+    if (!repos.length) { repoError = "网络异常，宿主会自动重试"; repoErrorKind = "network"; }
   }
 
   let repoStale = false;
-  // 同样只对暂时性故障回退；成功空结果（名下无仓库）和撤权都不回退
+  // 【当前不可达】同通知分支：取数失败时宿主不回调插件，缓存回退不会触发，仅为兼容保留。
   if (!repos.length && repoError && repoErrorKind !== "noToken" && repoErrorKind !== "scope" && repoErrorKind !== "token"
       && Array.isArray(storage.repoList) && storage.repoList.length && storage.v === CACHE_VERSION) {
     repos = storage.repoList;
@@ -319,9 +323,29 @@ function collect(input) {
   }
   // 接口正常返回空数组 = 名下没有仓库，是合法空状态，不算错误，交给空状态文案
   if (!repos.length && !repoError && !repoText.trim()) {
-    repoError = "仓库接口没有返回数据，点刷新重试";
+    repoError = "仓库接口没有返回数据";
     repoErrorKind = "network";
   }
+
+  // 宿主在 HTTP 错误时只给 status=error、不回传响应体，插件拿不到 GitHub 的 403 文案，
+  // 于是所有错误都落到「网络异常」这句兜底话上——让用户去查代理，方向完全错了。
+  // 两路是同一个域名、同一个令牌：只要有一路成功，就证明网络通、令牌有效、也没被限流，
+  // 那失败的那一路几乎只能是权限问题。据此把兜底文案改写成真正可执行的建议。
+  // 判据用「这次取数本身成没成功」（status=ready 且没解析出错误），
+  // 不能用 repos.length，否则缓存回退回来的旧列表会被误当成"这一路是通的"。
+  const notifFetched = nSrc.status === "ready" && !error;
+  const repoFetched = rSrc.status === "ready" && !repoError;
+  if (error && !all.length && repoFetched) {
+    error = "令牌缺少 notifications 权限：通知接口拒绝了请求，请确认用的是经典令牌并勾上 notifications";
+    errorKind = "scope";
+  } else if (repoError && !repos.length && notifFetched) {
+    repoError = "仓库接口拒绝了请求：令牌多半缺少 repo 权限，或这一路被限流";
+    repoErrorKind = "scope";
+  }
+
+  // 快照用「未过滤」的仓库列表构建：被屏蔽的仓库也持续更新基线，
+  // 取消屏蔽后不会把屏蔽期间的变化一次性误报
+  const reposAll = repos.slice();
 
   // ── 「不监控的仓库」：owner/repo 逗号分隔，默认 "-" 表示不过滤 ──
   const muteRaw = String(settings.mute_repos || "").toLowerCase().trim();
@@ -339,7 +363,7 @@ function collect(input) {
   else if (actionId === "tab-repo") tab = "repo";
   if (!tab) tab = all.length ? "notif" : (repos.length ? "repo" : "notif");
   // 仓库那边空着但通知有内容时，别让用户停在空栏目上
-  if (tab === "repo" && !repos.length && all.length) tab = "notif";
+  if (tab === "repo" && !repos.length && all.length && !repoError) tab = "notif";
   const notifList = all.slice(0, maxItems);
   const repoList = repos.slice(0, maxRepos);
   let view = storage.view === "detail" ? "detail" : "list";
@@ -390,7 +414,7 @@ function collect(input) {
     settings: settings, storage: storage, now: now,
     maxItems: maxItems, maxRepos: maxRepos,
     all: all, allRaw: allRaw, shown: notifList, unread: all.length,
-    repos: repos, repoError: repoError, repoErrorKind: repoErrorKind, repoStale: repoStale,
+    repos: repos, reposAll: reposAll, repoError: repoError, repoErrorKind: repoErrorKind, repoStale: repoStale,
     error: error, errorKind: errorKind, stale: stale,
     notifOk: nSrc.status === "ready" && !error,
     repoOk: rSrc.status === "ready" && !repoError,
@@ -431,6 +455,42 @@ function deltaShort(d) {
   if (d.df > 0) return "Fork+" + d.df;
   if (d.di > 0) return "Issue+PR+" + d.di;
   return "★+1";
+}
+// 仓库增量转成可入库的平铺结构，补发提醒时复用同一份数据
+function serializeDeltas(deltas) {
+  return deltas.map(function (d) {
+    return { full: d.repo.full, name: d.repo.name, ds: d.ds, df: d.df, di: d.di,
+             stars: d.repo.stars, forks: d.repo.forks, issues: d.repo.issues };
+  });
+}
+function repoNotice(deltas) {
+  const d0 = deltas[0];
+  const single = deltas.length === 1;
+  const top = deltas.slice(0, 3).map(function (d) { return clip(d.name + " " + deltaText(d), 38); });
+  return {
+    id: "ghrepo-" + d0.full.replace(/\//g, " · ") + "-" + d0.stars + "-" + d0.forks + "-" + d0.issues,
+    title: single ? (d0.name + " " + deltaText(d0)) : deltas.length + " 个仓库有新动静",
+    body: single
+      ? ("现在 ★" + num(d0.stars) + " · Fork " + num(d0.forks) + " · Issue+PR " + num(d0.issues))
+      : top.join("\n")
+  };
+}
+// 合并多批待补发的仓库增量：同一仓库跨轮累加增减量，数值取最新
+function mergeDeltas(a, b) {
+  const map = {};
+  for (const d of (a || []).concat(b || [])) {
+    const prev = map[d.full];
+    map[d.full] = prev
+      ? { full: d.full, name: d.name,
+          ds: prev.ds + d.ds, df: prev.df + d.df, di: prev.di + d.di,
+          stars: d.stars, forks: d.forks, issues: d.issues }
+      : d;
+  }
+  const merged = Object.keys(map).map(function (k) { return map[k]; });
+  merged.sort(function (x, y) {
+    return (y.ds * 3 + y.df * 2 + y.di) - (x.ds * 3 + x.df * 2 + x.di);
+  });
+  return merged;
 }
 
 function text(value, x, y, size, options) {
@@ -592,6 +652,9 @@ function buildCanvas(state) {
   const errMsg = state.error || state.repoError;
   const errKind = state.error ? state.errorKind : state.repoErrorKind;
   const listIsEmpty = tab === "notif" ? !state.shown.length : !state.repos.length;
+  // 【当前不可达】当 errMsg 非空且列表为空时，宿主已用「数据源失联」卡片接管页面，
+  // 不会走到这里的「获取失败 + 两步指引 + 测试连接」画布；仅「一路成功、一路失败」时
+  // 顶部那行提示（见下方 696 行附近）可能显示。此段保留供宿主将来回传失败原因时自愈。
   if (listIsEmpty) {
     // 空/错状态跟着当前分段走，只喊一次
     const noToken = errKind === "noToken";
@@ -605,17 +668,18 @@ function buildCanvas(state) {
       }
 
       // 两步指引：告诉用户去哪、勾什么，而不是只说「请换经典令牌」
+      // 不再引导点「测试连接」（那颗按钮已删）：改完令牌后宿主下一轮取数会自己带上新凭据
       const steps = noToken
         ? ["点下面的按钮在 GitHub 建一个经典令牌（Tokens classic）",
-           "勾选 notifications 后复制，填进插件授权，再点「测试连接」"]
+           "勾选 notifications 后复制，填进插件授权"]
         : scopeIssue
           ? ["打开 GitHub → Settings → Developer settings → Tokens (classic)",
              "勾选 notifications（要读私有仓库再补 repo），复制后填回插件授权"]
           : tokenIssue
             ? ["在插件授权里重新填写 GitHub 令牌（ghp_ 开头）",
-               "确认令牌没被吊销或过期，然后点下面的按钮重试"]
+               "确认令牌没被吊销或过期，填好后等下一轮刷新"]
             : ["检查网络或代理能否访问 api.github.com",
-               "稍等片刻点下面的按钮重试，抓取失败会沿用上次缓存"];
+               "稍等片刻，宿主下一轮取数会自动重试"];
       let gy = 98 + Math.min(rl.length, 2) * 18 + 16;
       for (let i = 0; i < steps.length; i++) {
         const sl = wrapWidth(steps[i], T_META, W - GUTTER * 2 - 18);
@@ -641,24 +705,26 @@ function buildCanvas(state) {
         { align: "center", fill: "$muted", max_width: W - GUTTER * 4 }));
     } else {
       nodes.push(text("还没有读到仓库", W / 2, 140, T_TITLE, { align: "center", weight: 700, fill: "$text" }));
-      nodes.push(text("名下没有公开仓库，或令牌需要勾选 notifications", W / 2, 168, T_META,
+      nodes.push(text("名下没有公开仓库；私有仓库要在令牌里勾上 repo 才会出现", W / 2, 168, T_META,
         { align: "center", fill: "$muted", max_width: W - GUTTER * 4 }));
     }
-    // 出错时底栏那颗按钮就是「测试连接」：重新取一次数，成功即恢复
-    // 令牌问题已经有「打开令牌创建页」当主按钮，这里退成次要按钮，避免两个紫色抢戏
-    const errLabel = errMsg ? "测试连接" : "刷新";
-    const errPrimary = !!errMsg && !(noToken || scopeIssue || tokenIssue);
-    const errW = errMsg ? 70 : 59;
-    nodes.push(rect(W - GUTTER - errW, FOOT_Y + 2, errW, 24, 8, errPrimary ? ACCENT : "$card",
-      { hover: { fill: errPrimary ? "#5B34A8" : "$track" }, hit: { action: "refresh" } }));
-    nodes.push(text(errLabel, W - GUTTER - errW / 2, FOOT_Y + 18, T_BTN,
-      { align: "center", weight: 600, fill: errPrimary ? "#FFFFFF" : "$text" }));
+    // 出错时不再放「测试连接」按钮：它只是让宿主再取一次数，不换令牌结果不会变，
+    // 反而和「打开令牌创建页」抢注意力。真正的动作在插件授权里，底栏留空交给刷新周期。
+    if (!errMsg) {
+      nodes.push(rect(W - GUTTER - 59, FOOT_Y + 2, 59, 24, 8, "$card",
+        { hover: { fill: "$track" }, hit: { action: "refresh" } }));
+      nodes.push(text("刷新", W - GUTTER - 29.5, FOOT_Y + 18, T_BTN,
+        { align: "center", weight: 600, fill: "$text" }));
+    }
     return { height: CANVAS_H, nodes: nodes };
   }
 
-  // ── 通知接口出错但另一路还在：顶部留一行提示，别静默失败 ──
-  if (state.error && state.shown.length) {
-    rows.push(text(clip(state.error, 34), GUTTER, y + 15, T_META, { fill: "#E05B4F", max_width: W - GUTTER * 2 }));
+  // ── 一路出错但另一路还在：顶部留一行提示，别静默失败 ──
+  // 通知失败时不管当前在哪一栏都要提示：停在「仓库」栏同样会看不到通知已经取不到。
+  // 顶部只有一行宽度，取错误文案的主句（冒号前），完整原因和指引在「通知」栏里。
+  if (state.error && (tab === "repo" || state.shown.length)) {
+    const banner = String(state.error).split("：")[0];
+    rows.push(text(clip(banner, 30), GUTTER, y + 15, T_META, { fill: "#E05B4F", max_width: W - GUTTER * 2 }));
     y += 26;
   }
 
@@ -683,6 +749,11 @@ function buildCanvas(state) {
         { align: "right", fill: "$muted", max_width: 122 }));
       y += ROW_N;
     });
+    if (state.notifPage === state.notifPages - 1 && state.all.length > state.shown.length) {
+      rows.push(text("还有 " + (state.all.length - state.shown.length) + " 条未读未显示，可调大“通知最多显示条数”", GUTTER, y + 16,
+        T_META, { fill: "$muted", max_width: W - GUTTER * 2 }));
+      y += 24;
+    }
   } else {
     if (state.repoError && state.repos.length) {
       rows.push(text(clip(state.repoError, 34), GUTTER, y + 15, T_META, { fill: "#E8A15C", max_width: W - GUTTER * 2 }));
@@ -757,7 +828,6 @@ function buildCanvas(state) {
 
 function refresh(input) {
   const state = collect(input);
-  const nowSec = Math.floor((Number(input.now) || Date.now()) / 1000);
   const storage = state.storage;
 
   // ── 新通知 ──
@@ -781,30 +851,35 @@ function refresh(input) {
   // 设置里关掉「仓库变化也弹提醒」时，列表里的绿字还留着，只是不弹系统通知
   const notifyRepo = String(state.settings.notify_repo ?? "true") !== "false";
 
+  // 上一轮被新通知挤掉的仓库增量，这一轮补发；通知成功读取才有意义
+  const pendingDeltas = Array.isArray(storage.pendingRepoDeltas) && storage.pendingRepoDeltas.length
+    ? storage.pendingRepoDeltas : null;
   let notice;
+  let pendingOut = notifyRepo ? pendingDeltas : null;
   if (newItems.length) {
-    const top = newItems.slice(0, 3).map(function (it) { return it.repo + " · " + it.title; });
+    const top = newItems.slice(0, 3).map(function (it) { return clip(it.repo + " · " + it.title, 38); });
+    const lead = newItems[0];
+    // 通知 ID 也要带「活动版本」：宿主会按 notice.id 去重，
+    // 同一线程 updated_at 变化时，只换线程 ID 的 ID 会被宿主吞掉，所以加上更新时间的时间戳
+    const leadMs = Date.parse(String(lead.time || ""));
+    const leadVer = Number.isFinite(leadMs) ? String(leadMs) : "0";
     notice = {
-      id: "gh-" + newItems[0].id,
+      id: "gh-" + String(lead.id).slice(0, 40) + "-" + leadVer,
       title: newItems.length + " 条新 GitHub 通知",
-      body: clip(top.join("\n"), 120)
+      body: top.join("\n")
     };
-  } else if (deltas.length && notifyRepo) {
-    const d0 = deltas[0];
-    // 只有一个仓库有动静时，标题写增量、正文写"现在是多少"，避免两行说同一句话
-    const single = deltas.length === 1;
-    const top = deltas.slice(0, 3).map(function (d) { return d.repo.name + " " + deltaText(d); });
-    notice = {
-      id: "ghrepo-" + d0.repo.full + "-" + d0.repo.stars + "-" + d0.repo.issues,
-      title: single ? (d0.repo.name + " " + deltaText(d0)) : deltas.length + " 个仓库有新动静",
-      body: clip(single
-        ? ("现在 ★" + num(d0.repo.stars) + " · Fork " + num(d0.repo.forks) + " · Issue+PR " + num(d0.repo.issues))
-        : top.join("\n"), 120)
-    };
+    if (notifyRepo && deltas.length) pendingOut = mergeDeltas(pendingOut, serializeDeltas(deltas));
+  } else if (notifyRepo && deltas.length) {
+    // 本轮又有新增量：把上一轮积压的 pending 一起补发，避免只报本轮而丢掉前面的增量
+    notice = repoNotice(mergeDeltas(pendingOut, serializeDeltas(deltas)));
+    pendingOut = null;
+  } else if (notifyRepo && pendingDeltas) {
+    notice = repoNotice(pendingDeltas);
+    pendingOut = null;
   }
 
   const newSnap = {};
-  for (const r of state.repos) newSnap[r.full] = { s: r.stars, f: r.forks, i: r.issues };
+  for (const r of state.reposAll) newSnap[r.full] = { s: r.stars, f: r.forks, i: r.issues };
   const newRepoList = state.repos.map(function (r) {
     return {
       full: r.full, name: r.name, stars: r.stars, forks: r.forks, issues: r.issues,
@@ -845,7 +920,12 @@ function refresh(input) {
   const view = Object.assign({}, state, { deltaOf: function (full) { return deltaMap[full]; } });
   const latest = state.shown[0];
   const totalStars = state.repos.reduce(function (s, r) { return s + r.stars; }, 0);
-  const ok = state.shown.length || state.repos.length || (!state.error && !state.repoError);
+  // 凭据类错误（401 / 细粒度令牌 403）不是「数据源失联」，而是用户在授权里填错了东西。
+  // 这类错误必须让插件自己的指引页上场：返回 offline 会被宿主的「数据源失联」卡片整块顶掉。
+  const credIssue = state.errorKind === "scope" || state.errorKind === "token"
+    || state.repoErrorKind === "scope" || state.repoErrorKind === "token";
+  const ok = state.shown.length || state.repos.length
+    || (!state.error && !state.repoError) || credIssue;
 
   const detailArr = state.kind === "repo" ? state.repos.slice(0, state.maxRepos) : state.shown;
   const detailItem = state.view === "detail" ? detailArr[state.sel] : null;
@@ -853,12 +933,21 @@ function refresh(input) {
     ? (state.kind === "repo" ? detailItem.full : detailItem.id)
     : storage.selKey;
 
+  // 错误态下没有再拿「暂无未读通知」当摘要，否则岛仔条会说 GPU 一切正常、画布却在喊取数失败
   const summary = latest
     ? clip(latest.title, 24)
-    : (state.repos.length ? state.repos.length + " 个仓库 · ★" + totalStars : "暂无未读通知");
+    : (state.repos.length
+      ? state.repos.length + " 个仓库 · ★" + totalStars
+      : ((state.error || state.repoError) ? clip(state.error || state.repoError, 20) : "暂无未读通知"));
   const note = state.error
     ? clip(state.error, 40)
     : (state.repoError ? clip(state.repoError, 40) : undefined);
+
+  // 详情页条目可能跨过列表分页边界，返回时让列表页跟着当前条目走
+  const outNotifPage = (state.view === "detail" && state.kind === "notif")
+    ? Math.floor(state.sel / PAGE_NOTIF) : state.notifPage;
+  const outRepoPage = (state.view === "detail" && state.kind === "repo")
+    ? Math.floor(state.sel / PAGE_REPO) : state.repoPage;
 
   return {
     status: {
@@ -882,11 +971,11 @@ function refresh(input) {
       kind: state.kind,
       tab: state.tab,
       selKey: selKey,
-      notifPage: state.notifPage,
-      repoPage: state.repoPage,
+      notifPage: outNotifPage,
+      repoPage: outRepoPage,
+      pendingRepoDeltas: pendingOut,
       v: CACHE_VERSION
-    },
-    next_refresh_at: nowSec + REFRESH_SECONDS
+    }
   };
 }
 
