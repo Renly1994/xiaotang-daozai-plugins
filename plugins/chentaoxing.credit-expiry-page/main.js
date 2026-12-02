@@ -77,6 +77,11 @@ function formatPoints(value) {
 }
 
 
+function formatExpiry(value, known) {
+    return known ? formatPoints(value) : "金额未知";
+}
+
+
 function validDate(value) {
     if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
     var date = new Date(value + "T00:00:00Z");
@@ -169,7 +174,33 @@ function parseDashboard(payload, today, now) {
             if (batchDate >= anchor && batchDate <= endDate) weekPoints += dated[k].amount;
             if (batchDate >= anchor && (nearest === null || batchDate < nearest)) nearest = batchDate;
         }
-        if (validDate(item.nearest_expiry) && item.nearest_expiry >= anchor) nearest = item.nearest_expiry;
+        var nearestFieldPresent = Object.prototype.hasOwnProperty.call(item, "nearest_expiry");
+        var nearestValid = validDate(item.nearest_expiry);
+        if (nearestValid && item.nearest_expiry >= anchor && (nearest === null || item.nearest_expiry < nearest)) {
+            nearest = item.nearest_expiry;
+        }
+        var nearestNone = nearestFieldPresent && item.nearest_expiry === null;
+        var nearestPast = nearestValid && item.nearest_expiry < anchor;
+        var hasDated = dated.length > 0;
+        var summaryUsable = snapshotToday === anchor;
+        var summaryToday = amount(item.expiring_today);
+        var summary7d = amount(item.expiring_7d);
+        var todayKnown = hasDated;
+        var weekKnown = hasDated;
+        if (!hasDated) {
+            if (summaryToday !== null && summaryUsable) {
+                todayPoints = summaryToday;
+                todayKnown = true;
+            } else if (nearestNone || nearestPast || (nearestValid && item.nearest_expiry > anchor)) {
+                todayKnown = true;
+            }
+            if (summary7d !== null && summaryUsable) {
+                weekPoints = summary7d;
+                weekKnown = true;
+            } else if (nearestNone || nearestPast || (nearestValid && item.nearest_expiry > endDate)) {
+                weekKnown = true;
+            }
+        }
         var nearestDayAmount = 0;
         if (nearest !== null) {
             for (var n = 0; n < dated.length; n += 1) {
@@ -177,13 +208,14 @@ function parseDashboard(payload, today, now) {
             }
             if (nearestDayAmount === 0) nearestDayAmount = amount(item.expiring_today) || amount(item.expiring_7d) || 0;
         }
-        var hasDated = dated.length > 0;
         platforms.push({
             key: platformKeyName,
             name: cleanText(PLATFORM_NAMES[platformKeyName] || item.platform, platformKeyName, 28),
             remaining: remaining,
-            expiringToday: hasDated ? todayPoints : (amount(item.expiring_today) || 0),
-            expiring7d: hasDated ? weekPoints : (amount(item.expiring_7d) || 0),
+            expiringToday: todayPoints,
+            expiringTodayKnown: todayKnown,
+            expiring7d: weekPoints,
+            expiring7dKnown: weekKnown,
             nearestExpiry: nearest,
             nearestDayAmount: nearestDayAmount,
             expiryKnown: nearest !== null || hasDated,
@@ -204,7 +236,7 @@ function parseDashboard(payload, today, now) {
         if (batches[b].expires === anchor) expiringToday += batches[b].amount;
         if (batches[b].expires >= anchor && batches[b].expires <= endDate) expiring7d += batches[b].amount;
     }
-    if (!datedCount) {
+    if (!datedCount && snapshotToday === anchor) {
         expiringToday = amount(report.expiring_today) || 0;
         expiring7d = amount(report.expiring_7d) || 0;
     }
@@ -275,8 +307,8 @@ function buildOutput(model, settings, storage) {
     settings = settings || {};
     var notice = null;
     var nextStorage = storage && typeof storage === "object" ? storage : {};
-    var todayPlatformCount = model.platforms.filter(function (entry) { return entry.expiringToday > 0; }).length;
-    var weekPlatformCount = model.platforms.filter(function (entry) { return entry.expiring7d > 0; }).length;
+    var todayPlatformCount = model.platforms.filter(function (entry) { return entry.expiringTodayKnown && entry.expiringToday > 0; }).length;
+    var weekPlatformCount = model.platforms.filter(function (entry) { return entry.expiring7dKnown && entry.expiring7d > 0; }).length;
     var unavailableCount = (model.missingNumericPlatforms || []).length + (model.nonNumericPlatforms || []).length;
     var platformCount = model.platforms.length + unavailableCount;
     if (settings.reminders !== "false" && todayPlatformCount > 0 && nextStorage.notifiedDate !== model.anchorToday) {
@@ -299,8 +331,8 @@ function buildOutput(model, settings, storage) {
         var expiry = entry.nearestExpiry ? "最近 " + entry.nearestExpiry.slice(5) : "最近到期 未知";
         var statusItem = {
             label: entry.name,
-            detail: "即将到期 " + formatPoints(entry.expiringToday) + " · 当前剩余 " + formatPoints(entry.remaining) + " · 近7日 " + formatPoints(entry.expiring7d) + " · " + expiry,
-            state: entry.expiringToday > 0 ? "error" : (entry.nearestExpiry ? "running" : "idle"),
+            detail: "即将到期 " + formatExpiry(entry.expiringToday, entry.expiringTodayKnown) + " · 当前剩余 " + formatPoints(entry.remaining) + " · 近7日 " + formatExpiry(entry.expiring7d, entry.expiring7dKnown) + " · " + expiry,
+            state: entry.expiringTodayKnown && entry.expiringToday > 0 ? "error" : (entry.nearestExpiry ? "running" : "idle"),
         };
         if (PLATFORM_URLS[entry.key]) statusItem.copy = PLATFORM_URLS[entry.key];
         return statusItem;
