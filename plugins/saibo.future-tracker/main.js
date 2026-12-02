@@ -31,6 +31,8 @@ var MARKETS = { "113": "上期所", "114": "大商所", "115": "郑商所", "225
 // 三个数据源：上期/郑商用「按市场全量快照」（可做品种名 + 月份映射），
 // 大商与广期合并成一个按代码直查的请求（四个市场总共只能 3 个源）
 var SOURCE_KEYS = ["s113", "s115", "s114_225"];
+// 固定市场的快照源：行内市场号必须与绑定市场一致，混入其它市场的行一律跳过
+var SOURCE_MARKET = { "s113": "113", "s115": "115" };
 var CZCE = "115";
 var CODE_ONLY = { "114": true, "225": true };
 
@@ -39,12 +41,14 @@ function textOf(value) {
 }
 
 // 从三个静态快照里建索引：market -> code(小写) -> 行
-// s113 / s115 是列表快照（data.list），s114_225 是直查结果（data.diff）
+// s113 / s115 是列表快照（data.list），只接收行内市场号与绑定市场一致的行；
+// s114_225 是直查结果（data.diff），按响应里的 f13 判断市场
 function buildIndex(sources) {
     var index = {};
     var counts = {};
     for (var i = 0; i < SOURCE_KEYS.length; i++) {
         var key = SOURCE_KEYS[i];
+        var bound = SOURCE_MARKET[key] || "";
         var source = sources[key] || {};
         var rows = [];
         if (source.text) {
@@ -61,7 +65,12 @@ function buildIndex(sources) {
             if (!raw) {
                 continue;
             }
-            var market = String(raw.f13 != null ? raw.f13 : key.slice(1));
+            var own = String(raw.f13 != null ? raw.f13 : "");
+            if (bound && own && own !== bound) {
+                // 固定市场快照里混入其它市场的行：跳过，不写入索引，也不覆盖同代码的已有报价
+                continue;
+            }
+            var market = bound || own || key.slice(1);
             var row = {
                 dm: raw.dm || raw.f12 || "",
                 name: raw.name || raw.f14 || "",
