@@ -1,25 +1,30 @@
-// 酷狗专属歌词 —— 岛仔待办卡片
+// 酷狗歌词 —— 岛仔独立状态页 + 岛上常驻歌词条
 //
 // 玩法：把你在酷狗音乐里单曲循环的那首歌填进插件设置（歌名、歌手、纪念日），
-// 岛上的卡片每分钟轮播一句这首歌的歌词，并显示陪伴 / 倒计时天数。
+// 展开岛仔时在「状态详情」看到整页歌词（可滚动），收起时在岛上的常驻位
+// 轮换显示当前歌词句和陪伴 / 倒计时天数。
 //
 // 实现要点（对应岛仔 SDK v1 的约定）：
-// 1. refresh 每次都从头运行，函数之间不留变量，需要记住的内容全部放进返回值 storage；
+// 1. refresh 每次都从头运行，需要记住的内容全部放进返回值 storage；
 // 2. 歌词来源：设置里的"专属歌词"优先（固定一句，离线也能用）；
-//    其次是两个已授权的 HTTPS 来源（lrclib.net，同一歌词库的两个接口）：
+//    其次是两个已授权的 HTTPS 来源（lrclib.net）：
 //    - lyric ：/api/get 按歌名+歌手精确取单条，响应小、命中快；
 //    - search：/api/search 按歌名模糊搜索，做兜底；
 //    谁先成功用谁；两个来源各自独立退避，网络抖动时仍有一个可能在窗口内恢复；
-// 3. storage 里记录歌词属于哪首歌（song）：换歌后不再拿旧歌词顶着，
-//    而是提示"正在找"；找了一遍确实没有（miss 只认当前歌）才提示粘专属歌词；
-// 4. 展示输出保持很小（单行文本卡），解析只在响应内容变化时进行一次。
+// 3. storage 记录歌词属于哪首歌（song）：换歌后不再拿旧歌词顶着，
+//    显示"正在找"；miss 只认当前歌；
+// 4. 输出为自绘画布（status.canvas）+ 常驻小画布（island.pinned，两条每 8 秒轮换），
+//    不输出待办卡片——本插件不占用待办模块。
 
 var DWELL_SECONDS = 60;      // 每句歌词停留时长，与清单 refreshSeconds 对齐
 var MAX_LINES = 120;         // 存进 storage 的歌词行数上限
 var MAX_LINE_CHARS = 24;     // 单句截断长度
-var TRACK_CHARS = 14;        // 卡片里歌名段的截断长度
+var TRACK_CHARS = 14;        // 标题里歌名段的截断长度
 var SIG_CHARS = 64;          // 缓存指纹取样长度
 var NO_CUSTOM = "-";         // 专属歌词的"未填写"哨兵（清单默认值，校验要求非空白）
+var PAGE_LINES = 78;         // 歌词页最多渲染行数（文字总量须 ≤ 2000 字）
+var PIN_WIDTH = 156;         // 常驻小画布宽度上限
+var PIN_PERIOD = 9000;       // 常驻滚动周期（毫秒，≥800）
 
 function _s(value, fallback) {
     return typeof value === "string" ? value : (value == null ? fallback : String(value));
@@ -118,8 +123,77 @@ function _datePart(settings, today) {
     return "陪伴第 " + (1 - days) + " 天";
 }
 
-function _appendDate(card, datePart) {
-    return datePart ? card + " · " + datePart : card;
+// —— 画布构建 ——
+
+// 歌词页：标题 + 天数 + 可滚动歌词列表（当前句高亮）
+function _lyricPage(track, datePart, lines, currentIdx) {
+    const nodes = [
+        { rect: [0, 0, 387, 360], r: 10, fill: "$card" },
+        { text: "♪ " + track, at: [16, 28], size: 14, fill: "$text", weight: 600 }
+    ];
+    if (datePart) {
+        nodes.push({ text: datePart, at: [371, 28], size: 11, fill: "$muted", align: "right" });
+    }
+    nodes.push({ line: [16, 40, 371, 40], stroke: "$track", width: 1 });
+    const shown = lines.slice(0, PAGE_LINES);
+    const inner = [];
+    for (let i = 0; i < shown.length; i++) {
+        if (i === currentIdx && currentIdx < shown.length) {
+            inner.push({ text: shown[i], at: [10, 20 + i * 22], size: 13, fill: "$accent", weight: 600, id: "lyr-" + i });
+        } else {
+            inner.push({ text: shown[i], at: [10, 20 + i * 22], size: 12, fill: "$text", id: "lyr-" + i });
+        }
+    }
+    nodes.push({
+        group: inner,
+        clip: [8, 48, 371, 306],
+        scroll: { axis: "y", content: 16 + shown.length * 22 + 8 }
+    });
+    return { height: 360, nodes: nodes };
+}
+
+// 等待 / 出错页：主提示 + 次提示
+function _messagePage(mainText, hintText, datePart) {
+    const nodes = [
+        { rect: [0, 0, 387, 360], r: 10, fill: "$card" },
+        { text: "♪ 酷狗歌词", at: [16, 28], size: 14, fill: "$text", weight: 600 }
+    ];
+    if (datePart) {
+        nodes.push({ text: datePart, at: [371, 28], size: 11, fill: "$muted", align: "right" });
+    }
+    nodes.push({ line: [16, 40, 371, 40], stroke: "$track", width: 1 });
+    nodes.push({ text: mainText, at: [16, 160], size: 15, fill: "$text", weight: 600 });
+    nodes.push({ text: hintText, at: [16, 190], size: 12, fill: "$muted" });
+    return { height: 360, nodes: nodes };
+}
+
+// 常驻小画布两条：滚动歌词句 + 天数（或插件名），每 8 秒轮换
+function _pinnedCanvases(mainText, subText) {
+    const line = {
+        width: PIN_WIDTH,
+        nodes: [{
+            group: [{
+                text: mainText,
+                at: [4, 16],
+                size: 12,
+                fill: "$text",
+                max_width: 150,
+                loop: { kind: "flow", period_ms: PIN_PERIOD }
+            }],
+            clip: [0, 0, PIN_WIDTH, 22]
+        }]
+    };
+    const sub = {
+        width: PIN_WIDTH,
+        nodes: [{
+            text: subText,
+            at: [PIN_WIDTH / 2, 16],
+            size: 12,
+            fill: "$muted",
+            align: "center"
+        }]
+    };
+    return [line, sub];
 }
 
 function refresh(input) {
@@ -204,25 +278,29 @@ function refresh(input) {
             : { v: 1, song: song, lines: null, track: "", sig: "", src: "", from: "none" };
     }
 
-    // —— 组卡片 ——
-    let card;
+    // —— 组画布输出 ——
+    const waiting = !lyrics && !missSolid && storage && storage.song !== song;
+    let page;
+    let pinMain;
     if (lyrics && lyrics.lines.length) {
         const idx = Math.floor(_nowSec(input) / DWELL_SECONDS) % lyrics.lines.length;
-        let base = "♪ " + lyrics.lines[idx];
-        if (lyrics.track && lyrics.track !== lyrics.lines[idx]) {
-            base += " ─ " + lyrics.track;
-        }
-        card = _appendDate(base, datePart);
+        page = _lyricPage(lyrics.track, datePart, lyrics.lines, idx);
+        pinMain = "♪ " + lyrics.lines[idx];
     } else if (missSolid) {
-        card = _appendDate("没找到《" + songName + "》的歌词，可在设置里粘贴专属歌词", datePart);
-    } else if (storage && storage.song !== song) {
-        // 缓存属于上一首：换歌后的正常等待窗口，最多约一个刷新周期
-        card = _appendDate("正在找《" + songName + "》的歌词…", datePart);
+        page = _messagePage("没找到《" + songName + "》的歌词", "可在设置里粘贴专属歌词，或到 lrclib.net 贡献歌词", datePart);
+        pinMain = "没找到歌词，可粘专属歌词";
+    } else if (waiting) {
+        page = _messagePage("正在找《" + songName + "》的歌词…", "拿到歌词后会自动开始轮播，最多约一个刷新周期", datePart);
+        pinMain = "正在找《" + songName + "》的歌词…";
     } else if (offline) {
-        card = _appendDate("歌词暂时取不到，稍后会自动重试", datePart);
+        page = _messagePage("歌词暂时取不到", "网络恢复后会自动重试", datePart);
+        pinMain = "歌词暂时取不到";
     } else {
-        card = _appendDate("先在「授权数据源」允许歌词来源，或在设置里粘贴专属歌词", datePart);
+        page = _messagePage("先在「授权数据源」允许歌词来源", "或在设置里粘贴一句专属歌词，离线也能用", datePart);
+        pinMain = "先授权歌词来源，或填专属歌词";
     }
 
-    return { card: card, storage: fresh };
+    const pinSub = datePart || (lyrics && lyrics.track) || "酷狗歌词";
+
+    return { canvas: page, pinned: { canvas: _pinnedCanvases(pinMain, pinSub) }, storage: fresh };
 }
