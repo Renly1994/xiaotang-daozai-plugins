@@ -160,7 +160,7 @@ function refresh(input) {
     let page;
     let pinMain;
     if (lyrics && lyrics.lines.length) {
-        page = _messagePage("歌词显示在收起岛仔的常驻位", "此页仅用于承载常驻歌词条，可忽略");
+        page = _messagePage("插件运行中", "歌词正在收起岛仔的常驻位滚动显示");
         pinMain = "♪ " + lyrics.lines[Math.floor(_nowSec(input) / DWELL_SECONDS) % lyrics.lines.length];
     } else if (missSolid) {
         page = _messagePage("没找到这首歌的歌词", "可到 lrclib.net 贡献歌词");

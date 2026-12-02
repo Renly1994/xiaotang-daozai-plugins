@@ -2,7 +2,7 @@
   "id": "lys.kugou-lyric",
   "name": "酷狗歌词",
   "author": "1336Lys",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "api": 1,
   "runtime": "js",
   "refreshSeconds": 60,
