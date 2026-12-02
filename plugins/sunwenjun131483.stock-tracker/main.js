@@ -379,8 +379,10 @@ function refresh(input) {
             mode = "empty";
             status = { state: "idle", label: "自选股盯盘", summary: "填写股票代码" };
         } else {
+            // 宿主状态枚举仅 running/paused/succeeded/error/offline/idle，没有 invalid；
+            // 格式错误属于待用户修正，归为 idle，具体格式提示由画布 invalid 分支承载。
             mode = "invalid";
-            status = { state: "invalid", label: "自选股盯盘", summary: "代码格式不正确" };
+            status = { state: "idle", label: "自选股盯盘", summary: "代码格式不正确" };
         }
     } else if (readyCount) {
         mode = "list";
