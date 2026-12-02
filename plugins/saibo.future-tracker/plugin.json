@@ -2,7 +2,7 @@
     "id":  "saibo.future-tracker",
     "name":  "期货岛屿",
     "author":  "赛博房东",
-    "version":  "1.0.0",
+    "version":  "1.1.0",
     "api":  1,
     "runtime":  "js",
     "entry":  "main.js",
@@ -23,20 +23,21 @@
     "refreshSeconds":  60,
     "network":  {
                     "hosts":  [
+                                  "futsseapi.eastmoney.com",
                                   "push2.eastmoney.com"
                               ],
                     "sources":  [
                                     {
-                                        "key":  "a",
-                                        "url":  "https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2\u0026invt=2\u0026fields=f2,f3,f4,f12,f13,f14,f18,f28,f124\u0026secids=113.{settings.code_1},114.{settings.code_1},115.{settings.code_1},225.{settings.code_1}"
+                                        "key":  "s113",
+                                        "url":  "https://futsseapi.eastmoney.com/list/113?orderBy=zdf\u0026sort=desc\u0026pageSize=500\u0026pageIndex=0\u0026field=dm,name,p,zdf,rzjsj,qrspj"
                                     },
                                     {
-                                        "key":  "b",
-                                        "url":  "https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2\u0026invt=2\u0026fields=f2,f3,f4,f12,f13,f14,f18,f28,f124\u0026secids=113.{settings.code_2},114.{settings.code_2},115.{settings.code_2},225.{settings.code_2}"
+                                        "key":  "s115",
+                                        "url":  "https://futsseapi.eastmoney.com/list/115?orderBy=zdf\u0026sort=desc\u0026pageSize=500\u0026pageIndex=0\u0026field=dm,name,p,zdf,rzjsj,qrspj"
                                     },
                                     {
-                                        "key":  "c",
-                                        "url":  "https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2\u0026invt=2\u0026fields=f2,f3,f4,f12,f13,f14,f18,f28,f124\u0026secids=113.{settings.code_3},114.{settings.code_3},115.{settings.code_3},225.{settings.code_3}"
+                                        "key":  "s114_225",
+                                        "url":  "https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2\u0026invt=2\u0026fields=f2,f12,f13,f14,f18,f28\u0026secids=114.{settings.code_1},225.{settings.code_1},114.{settings.code_2},225.{settings.code_2},114.{settings.code_3},225.{settings.code_3}"
                                     }
                                 ],
                     "minRefreshSeconds":  60
@@ -61,9 +62,9 @@
                      },
                      {
                          "key":  "code_1",
-                         "label":  "合约一代码（如 rb2701；郑商所用三位月份 SH701）",
+                         "label":  "合约一（可写「螺纹钢 2701」「rb2701」「115.SH703」）",
                          "type":  "text",
-                         "default":  "rb2701"
+                         "default":  "螺纹钢 2701"
                      },
                      {
                          "key":  "name_2",
@@ -73,9 +74,9 @@
                      },
                      {
                          "key":  "code_2",
-                         "label":  "合约二代码（如 SH701）",
+                         "label":  "合约二（可写「烧碱 2701」「SH701」；大商/广期请写代码）",
                          "type":  "text",
-                         "default":  "SH701"
+                         "default":  "烧碱 2701"
                      },
                      {
                          "key":  "name_3",
@@ -85,7 +86,7 @@
                      },
                      {
                          "key":  "code_3",
-                         "label":  "合约三代码（如 lc2701）",
+                         "label":  "合约三（大商 m2701 / 广期 lc2701 这类代码；上期郑商也可写「螺纹钢 2701」）",
                          "type":  "text",
                          "default":  "lc2701"
                      },
