@@ -88,7 +88,7 @@ function computeState(input) {
     const settings = input.settings ?? {};
     const storage = input.storage ?? {};
     const now = input.now;
-    const offset = (input.tz?.offset_minutes ?? 0) * 60;
+    const offset = input.tz?.offset_minutes ?? 0;
     const today = localDate(now, offset);
     const monthPrefix = today.key.slice(0, 7);
 
@@ -102,7 +102,7 @@ function computeState(input) {
     let typed = storage.typed ?? "";
     let typedDay = storage.typedDay ?? "";
 
-    // 跨天：今日从 0 开始，记住当前设置值，避免昨天的数字被当成今天的开支
+    // 跨天：只初始化还没记录的日期，已有账目（含时钟回拨）一律保留
     if (!typedDay) {
         typedDay = today.key;
         typed = settingValue;
@@ -110,11 +110,14 @@ function computeState(input) {
     } else if (typedDay !== today.key) {
         typedDay = today.key;
         typed = settingValue;
-        days[today.key] = 0;
+        if (days[today.key] === undefined) days[today.key] = 0;
     } else if (settingValue !== typed) {
-        // 用户在设置页改了数字：覆盖今天的总额
+        // 用户在设置页改了数字：覆盖今天的总额，并清掉被覆盖前的加账历史
         days[today.key] = toCents(settingValue);
         typed = settingValue;
+        for (let index = history.length - 1; index >= 0; index -= 1) {
+            if (history[index].day === today.key) history.splice(index, 1);
+        }
     }
 
     const [control, argument] = (input.action?.id ?? "").split("-");
@@ -127,8 +130,14 @@ function computeState(input) {
             notice = { id: "ledger-add-" + now, title: "工资记账", body: "已记一笔 " + money(amount) };
         }
     } else if (control === "undo") {
-        const last = history.pop();
-        if (last) {
+        // 只撤销今天最近的一笔加账，不会动到别的日期
+        let position = -1;
+        for (let index = history.length - 1; index >= 0; index -= 1) {
+            if (history[index].day === today.key) { position = index; break; }
+        }
+        if (position >= 0) {
+            const last = history[position];
+            history.splice(position, 1);
             days[last.day] = Math.max(0, Number(days[last.day] ?? 0) - last.cents);
             notice = { id: "ledger-undo-" + now, title: "工资记账", body: "已撤销 " + money(last.cents) };
         }
@@ -248,7 +257,7 @@ function toPinned(state) {
 
 function refresh(input) {
     const state = computeState(input);
-    const offset = (input.tz?.offset_minutes ?? 0) * 60;
+    const offset = input.tz?.offset_minutes ?? 0;
     return {
         status: { state: "succeeded", label: "工资记账", observed_at: Math.floor(input.now / 1000) },
         canvas: toCanvas(state, offset, input.now),
