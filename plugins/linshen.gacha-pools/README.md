@@ -24,7 +24,7 @@
 https://xiao-qilin.github.io/gacha-pools-data/pools.json
 ```
 
-备用：`cdn.jsdelivr.net`、`gcore.jsdelivr.net`（内容相同，延迟更新）。
+备用：`cdn.jsdelivr.net`（同一份文件；CDN 有缓存，插件按 `generated` 取新的那份，内容不能用时会自动换备用）。
 
 数据每 8 小时由 GitHub Actions 抓一次，来源：
 
@@ -37,7 +37,7 @@ https://xiao-qilin.github.io/gacha-pools-data/pools.json
 
 ## 权限
 
-只申请一个 `source.read: "https"`，读上面那个 JSON，三个域名都在 `network.hosts` 里声明了。不读本机、不读文件、不发凭据、不联网到别处。
+只申请一个 `source.read: "https"`，读上面那个 JSON，三个域名（Pages 主源 + 两个 jsDelivr 边缘）都在 `network.hosts` 里声明了，实际只配置了两个 `network.sources`。不读本机、不读文件、不发凭据、不联网到别处。
 
 ## 怎么用
 
