@@ -21,9 +21,6 @@ var CURRENCIES = {
 // 小数位按计价惯例，没列出的默认 2 位
 var DECIMALS = { JPY: 0, KRW: 0, VND: 0, TWD: 0, KWD: 3, BHD: 3, OMR: 3, JOD: 3, XAU: 4 };
 
-// 下拉列表里给用户挑的常用货币
-var PICKER = ["CNY", "USD", "EUR", "JPY", "GBP", "HKD", "KRW", "AUD", "CAD", "SGD"];
-
 // 全球汇率：按世界银行名义 GDP 顺位排的前 50 个经济体货币。
 // 欧元区各国共用 EUR，合并为一档，再按顺位往下补足 50 种。
 var RANKING = [
@@ -76,6 +73,10 @@ var DEFAULT_AMOUNT = 100;
 var AMOUNT_X = 40;
 var AMOUNT_W = 96;
 var AMOUNT_SIZE = 26;
+// 货币符号可用宽度：从左边缘到输入框之前
+var SYMBOL_W = AMOUNT_X - 8;
+// 金额最低字号。百万级金额缩写后形如 123.46万，18 号放不进 96px，降到 13 才完整
+var AMOUNT_MIN = 13;
 
 // ---------------------------------------------------------------- 基础
 
@@ -164,7 +165,14 @@ function money(code, value) {
     return sign + body;
 }
 
-// 大数缩写：一万起用「万」，一亿起用「亿」，缩写后固定两位小数。
+// 万/亿缩写正文：一万起用「万」；一千万以上、或万位进位成 1000.00万 的，改用「亿」
+function wanText(value) {
+    if (Math.abs(value) >= 10000000) return (value / 100000000).toFixed(2) + "亿";
+    var wan = (value / 10000).toFixed(2);
+    return Number(wan) >= 1000 ? (value / 100000000).toFixed(2) + "亿" : wan + "万";
+}
+
+// 大数缩写：一万起用「万」，一千万起用「亿」，缩写后固定两位小数。
 // 岛上一行放不下长数字，缩写后能稳定单行显示。
 function moneyShort(code, value) {
     var sign = symbolOf(code);
@@ -174,11 +182,8 @@ function moneyShort(code, value) {
     var body;
     if (abs >= 100000000) {
         body = (value / 100000000).toFixed(2) + "亿";
-    } else if (abs >= 10000000) {
-        // 一千万以上用「万」会写成 1000.00万，太长，也走「亿」
-        body = (value / 100000000).toFixed(2) + "亿";
     } else if (abs >= 10000) {
-        body = (value / 10000).toFixed(2) + "万";
+        body = wanText(value);
     } else {
         // 小额结果按货币惯例保留完整小数位（日元取整、其余两位）
         body = fmt(value, decimalsFor(code));
@@ -730,9 +735,23 @@ function amountShort(value) {
     if (!isFinite(value) || value <= 0) return "0";
     var abs = Math.abs(value);
     if (abs >= 100000000) return (value / 100000000).toFixed(2) + "亿";
-    if (abs >= 10000000) return (value / 100000000).toFixed(2) + "亿";
-    if (abs >= 10000) return (value / 10000).toFixed(2) + "万";
+    if (abs >= 10000) return wanText(value);
     return amountText(value);
+}
+
+// 左栏的大字号货币符号。符号右边只有 SYMBOL_W 可用（输入框从 AMOUNT_X 起，
+// 符号必须留在框外），JP¥ / HK$ / MOP$ 这类多字符符号放不下时先降字号，
+// 还放不下就去掉末尾的 $ / ¥ 只留字母；仍然放不下就不画，
+// 下方的货币代码行已经写着同一个代码，不会丢信息。
+function symbolLabel(code) {
+    var sign = symbolOf(code).trim() || code;
+    var size = fitTextSize(sign, SYMBOL_W, AMOUNT_SIZE, 12);
+    if (textWidth(sign, size) > SYMBOL_W && sign.length > 2 && !/[A-Z]$/.test(sign)) {
+        sign = sign.slice(0, -1);
+        size = fitTextSize(sign, SYMBOL_W, AMOUNT_SIZE, 12);
+    }
+    if (textWidth(sign, size) > SYMBOL_W) return { text: "", size: AMOUNT_SIZE };
+    return { text: sign, size: size };
 }
 
 // 输入框里的初值：点进来留空，用户直接敲数字，不用先删
@@ -775,15 +794,15 @@ function mainCanvas(view) {
 
     // 左栏金额。符号右对齐贴到数字左边，数字固定从 AMOUNT_X 起。
     // 输入框 rect 也从 AMOUNT_X 起，所以编辑时符号留在框外，照常可见。
-    var symbolText = symbolOf(view.from).trim() || view.from;
-    nodes.push({
-        text: symbolText,
+    var symbol = symbolLabel(view.from);
+    if (symbol.text) nodes.push({
+        text: symbol.text,
         at: [AMOUNT_X - 6, 58],
-        size: AMOUNT_SIZE,
+        size: symbol.size,
         weight: 600,
         align: "right",
         fill: "$text",
-        max_width: AMOUNT_X - 8,
+        max_width: SYMBOL_W,
         id: "amount-symbol",
         hit: { action: "edit-amount" },
         hover: { opacity: 1, hint: "点击输入金额" }
@@ -792,7 +811,7 @@ function mainCanvas(view) {
         // 与目标货币同样的策略：先做万/亿缩写，再按可用宽度收字号，
         // 五位数以上的金额也不会被截断。
         var amountStr = amountShort(view.amount);
-        var amountFontSize = fitTextSize(amountStr, AMOUNT_W, AMOUNT_SIZE, 18);
+        var amountFontSize = fitTextSize(amountStr, AMOUNT_W, AMOUNT_SIZE, AMOUNT_MIN);
         nodes.push({
             text: amountStr,
             at: [AMOUNT_X, 58],
@@ -995,20 +1014,21 @@ function rankingCanvas(view, table) {
         size: 13,
         weight: 600,
         fill: "$text",
-        max_width: 90,
+        max_width: 130,
         id: "rank-title"
     });
     nodes.push({
-        text: amountText(view.amount) + " " + view.from,
+        // 与左栏同一套万/亿缩写，一亿不会写成 100,000,000 撞到宽度上限
+        text: amountShort(view.amount) + " " + view.from,
         at: [W, 22],
         size: 11,
         align: "right",
         fill: "$muted",
-        max_width: 120,
+        max_width: 130,
         id: "rank-base"
     });
 
-    // 滚动区：30 行内容，一屏显示 6 行
+    // 滚动区：50 行内容，一屏显示 6 行
     var rows = [];
     for (var i = 0; i < RANKING.length; i++) {
         var name = RANKING[i][0];
@@ -1036,18 +1056,18 @@ function rankingCanvas(view, table) {
             fill: "$muted",
             max_width: 20
         });
-        // 国家名
+        // 国家名（五六个字的国家名如「乌兹别克斯坦」需要 96px）
         rows.push({
             text: name,
             at: [26, y + 19],
             size: 12,
             fill: isTarget ? "$text" : "$muted",
-            max_width: 74
+            max_width: 100
         });
         // 货币代码
         rows.push({
             text: code,
-            at: [104, y + 19],
+            at: [134, y + 19],
             size: 11,
             weight: 600,
             fill: "$muted",
@@ -1187,6 +1207,20 @@ function pickerCanvas(view) {
 
 // ---------------------------------------------------------------- 画布：岛上收起态
 
+// 岛上只有 62px 放汇率，去掉对一眼看懂没有帮助的尾零：
+// 23.9900 → 23.99，3,868.00 → 3,868；一万以上沿用「万」缩写。
+function pinnedRateText(code, value) {
+    var abs = Math.abs(value);
+    if (abs >= 10000) return (value / 10000).toFixed(2) + "万";
+    if (abs >= 1000) return group(value.toFixed(0));
+    // 取整货币（日元等）在主界面显示四位小数，岛上只留两位
+    var t = decimalsFor(code) === 0 ? fmt(value, 2) : rateText(code, value);
+    if (/\.\d\d$/.test(t) && Number(t.replace(/,/g, "")) === Math.round(Number(t.replace(/,/g, "")))) {
+        t = t.replace(/\.\d\d$/, "");
+    }
+    return t;
+}
+
 // 只放一组「货币对 + 汇率」，宽高都很省
 function pinnedCanvas(view) {
     var W = 124;
@@ -1205,12 +1239,7 @@ function pinnedCanvas(view) {
         id: "pcode"
     });
     nodes.push({
-        // 汇率本身超过一万的（越南盾等小额币）也缩写成万，否则会撑爆宽度
-        text: view.hasData
-            ? (Math.abs(view.rate) >= 10000
-                ? (view.rate / 10000).toFixed(2) + "万"
-                : rateText(view.to, view.rate))
-            : "--",
+        text: view.hasData ? pinnedRateText(view.to, view.rate) : "--",
         at: [W - 4, 15],
         size: 13,
         weight: 600,
