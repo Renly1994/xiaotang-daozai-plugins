@@ -1,8 +1,10 @@
 // 简易待办 · 岛仔插件入口
 // 宿主每次调用都从头运行，待办与编号保存在返回的 storage 里。
+// 条数不设上限；画布每页最多渲染 PAGE_SIZE 条，更早的条目用分页查看。
 
-var STORAGE_VERSION = 2;
-var MAX_ITEMS = 20;
+var STORAGE_VERSION = 3;
+var PAGE_SIZE = 20;
+var STORAGE_BYTE_BUDGET = 180000;
 var ROW_MIN_H = 34;
 var LINE_H = 20;
 var LIST_TOP = 76;
@@ -15,11 +17,12 @@ var TEXT_BUDGET = 1500;
 var MAX_LINES = 10;
 var ACCENT = "#2E8F86";
 var DEFAULT_TITLE = "待办";
-// 岛上常驻位支持的宿主内置图标。
 var PINNED_ICONS = ["clock", "chart", "coin", "calendar", "cup", "cloud"];
-// 宿主会把 status.fields[].label 当作输入框的悬停提示，接口不允许留空；
-// 用零宽空格让它不显示任何文字。
-var INVISIBLE_LABEL = "\u200b";
+// 宿主会把 status.fields[].label 当作输入框的悬停提示，接口不允许留空，
+// 这里直接写成回车添加的提示，鼠标停在输入框上时显示。
+var INPUT_HINT = "输入后按回车添加";
+// 关掉岛上名称时，常驻胶囊的文本字段必填，用零宽空格占位。
+var HIDDEN_TEXT = "\u200b";
 
 function asText(value) {
     if (typeof value === "string") return value;
@@ -41,7 +44,7 @@ function clip(value, max) {
     return chars.slice(0, max).join("");
 }
 
-// 读取上次保存的数据；列表按存储顺序展示，旧版数据迁移成「未完成在前、新的在上」。
+// 读取上次保存的数据；旧版数据迁移成「未完成在前、新的在上」，条数不裁剪。
 function loadState(storage) {
     var items = [];
     var maxId = 0;
@@ -55,7 +58,8 @@ function loadState(storage) {
         items.push({ id: id, text: clip(name, 200), done: raw.done === true });
         if (id > maxId) maxId = id;
     }
-    if (!(storage && storage.v === STORAGE_VERSION)) {
+    var version = storage && storage.v;
+    if (version !== 2 && version !== STORAGE_VERSION) {
         var pending = [];
         var done = [];
         for (var j = 0; j < items.length; j++) {
@@ -66,19 +70,11 @@ function loadState(storage) {
         done.sort(function (a, b) { return b.id - a.id; });
         items = pending.concat(done);
     }
-    while (items.length > MAX_ITEMS) {
-        var oldestDone = null;
-        var oldest = null;
-        for (var k = 0; k < items.length; k++) {
-            if (oldest === null || items[k].id < oldest.id) oldest = items[k];
-            if (items[k].done && (oldestDone === null || items[k].id < oldestDone.id)) oldestDone = items[k];
-        }
-        var drop = oldestDone || oldest;
-        items = items.filter(function (item) { return item !== drop; });
-    }
     var nextId = Number(storage && storage.nextId);
     if (!Number.isInteger(nextId) || nextId <= maxId) nextId = maxId + 1;
-    return { items: items, nextId: nextId };
+    var page = Number(storage && storage.page);
+    if (!Number.isInteger(page) || page < 0) page = 0;
+    return { items: items, nextId: nextId, page: page };
 }
 
 function countsOf(items) {
@@ -100,6 +96,23 @@ function orderedItems(items) {
         else pending.push(items[i]);
     }
     return pending.concat(done);
+}
+
+function pageCountOf(items) {
+    return Math.max(1, Math.ceil(orderedItems(items).length / PAGE_SIZE));
+}
+
+function clampPage(state) {
+    var pages = pageCountOf(state.items);
+    if (state.page > pages - 1) state.page = pages - 1;
+    if (state.page < 0) state.page = 0;
+    return pages;
+}
+
+function pageItemsOf(state) {
+    var ordered = orderedItems(state.items);
+    var start = state.page * PAGE_SIZE;
+    return ordered.slice(start, start + PAGE_SIZE);
 }
 
 // 按 14px 字号估算字宽，略偏大以留出安全余量。
@@ -204,7 +217,7 @@ function buildRows(items, pendingCount) {
                 });
             }
         }
-        // 未完成的条目右侧并排两枚小箭头（上移 / 下移），无背景、无悬停装饰。
+        // 未完成的条目右侧并排两枚小箭头（上移 / 下移），只在本页内调整顺序。
         if (!item.done) {
             if (pendingCount > 1) {
                 var canUp = pendingIndex > 0;
@@ -235,9 +248,54 @@ function buildRows(items, pendingCount) {
     return { nodes: nodes, height: top - LIST_TOP };
 }
 
+// 估算 UTF-8 字节数，用来贴近宿主的 256 KiB 私有存储上限。
+function utf8Length(text) {
+    var total = 0;
+    for (var i = 0; i < text.length; i++) {
+        var code = text.charCodeAt(i);
+        if (code < 0x80) total += 1;
+        else if (code < 0x800) total += 2;
+        else if (code >= 0xd800 && code <= 0xdbff) { total += 4; i++; }
+        else total += 3;
+    }
+    return total;
+}
+
+function storageBytes(items) {
+    var total = 64;
+    for (var i = 0; i < items.length; i++) total += utf8Length(items[i].text) + 32;
+    return total;
+}
+
+// 存储接近宿主 256 KiB 上限时，优先清理最早的已完成项，避免整份数据失效。
+function pruneStorage(state) {
+    var total = storageBytes(state.items);
+    if (total <= STORAGE_BYTE_BUDGET) return "";
+    var droppedDone = 0;
+    var droppedAny = 0;
+    while (total > STORAGE_BYTE_BUDGET && state.items.length > 1) {
+        var victim = null;
+        for (var i = 0; i < state.items.length; i++) {
+            if (state.items[i].done && (!victim || state.items[i].id < victim.id)) victim = state.items[i];
+        }
+        if (victim) droppedDone++;
+        else {
+            for (var j = 0; j < state.items.length; j++) {
+                if (!victim || state.items[j].id < victim.id) victim = state.items[j];
+            }
+            droppedAny++;
+        }
+        total -= utf8Length(victim.text) + 32;
+        state.items = state.items.filter(function (item) { return item !== victim; });
+    }
+    if (droppedAny) return "存储已满 · 已清理最早的待办";
+    if (droppedDone) return "存储已满 · 已清理最早的已完成项";
+    return "";
+}
+
 function buildStatus(state, settings, options) {
     var counts = countsOf(state.items);
-    var field = { key: "text", label: INVISIBLE_LABEL, max: 200 };
+    var field = { key: "text", label: INPUT_HINT, max: 200 };
     if (options && options.draft) field.value = clip(options.draft, 200);
     return {
         state: counts.pending ? "running" : (state.items.length ? "succeeded" : "idle"),
@@ -248,12 +306,15 @@ function buildStatus(state, settings, options) {
 }
 
 function buildCanvas(state, options) {
+    var pages = clampPage(state);
     var counts = countsOf(state.items);
-    var items = orderedItems(state.items);
+    var pageItems = pageItemsOf(state);
+    var pagePending = 0;
+    for (var i = 0; i < pageItems.length; i++) if (!pageItems[i].done) pagePending++;
     var nodes = [];
 
     // 列表：高度超过可视区时由宿主画布滚动区接管滚轮，不再切页。
-    var list = buildRows(items, counts.pending);
+    var list = buildRows(pageItems, pagePending);
     var viewport = Math.min(list.height, VIEW_H);
     var canvasHeight = LIST_TOP + viewport + 4;
     if (list.height > 0) {
@@ -265,28 +326,74 @@ function buildCanvas(state, options) {
         });
     }
 
-    // 顶部摘要与「清空已完成」。
-    var summary;
+    // 顶部摘要、清空入口与翻页。
     var hint = options && options.hint;
+    var summary;
     if (hint) summary = hint;
-    else if (!items.length) summary = "还没有待办";
-    else if (!counts.pending) summary = "全部完成 · 共 " + items.length + " 项";
+    else if (!state.items.length) summary = "还没有待办";
+    else if (!counts.pending) summary = "全部完成 · 共 " + state.items.length + " 项";
     else summary = counts.pending + " 项未完成" + (counts.done ? " · " + counts.done + " 项已完成" : "");
-    if (items.length >= MAX_ITEMS) summary += " · 已满";
+
+    var pageLabel = (state.page + 1) + "/" + pages;
+    var labelWidth = pageLabel.length * 6.4;
+    var showPager = pages > 1;
+    var pagerStart = 0;
+    if (showPager) {
+        var labelX = 371 - labelWidth;
+        pagerStart = labelX - 16;
+        var canPrev = state.page > 0;
+        var canNext = state.page < pages - 1;
+        if (canPrev) {
+            nodes.push({
+                path: "M" + (pagerStart + 11) + " 4 L" + (pagerStart + 5) + " 10 L" + (pagerStart + 11) + " 16",
+                stroke: "$muted",
+                width: 1.4,
+                cap: "round"
+            });
+            nodes.push({ rect: [pagerStart, 0, 16, 22], hit: { action: "page-prev" }, hover: { fill: "#8080801F" } });
+        } else {
+            nodes.push({
+                path: "M" + (pagerStart + 11) + " 4 L" + (pagerStart + 5) + " 10 L" + (pagerStart + 11) + " 16",
+                stroke: "$track",
+                width: 1.4,
+                cap: "round"
+            });
+        }
+        nodes.push({ text: pageLabel, at: [labelX, 15], size: 10.5, fill: "$muted" });
+        if (canNext) {
+            nodes.push({
+                path: "M377 4 L383 10 L377 16",
+                stroke: "$muted",
+                width: 1.4,
+                cap: "round"
+            });
+            nodes.push({ rect: [371, 0, 16, 22], hit: { action: "page-next" }, hover: { fill: "#8080801F" } });
+        } else {
+            nodes.push({
+                path: "M377 4 L383 10 L377 16",
+                stroke: "$track",
+                width: 1.4,
+                cap: "round"
+            });
+        }
+    }
+    var clearEnd = showPager ? pagerStart - 10 : 383;
+    var clearX = clearEnd - 58;
+    if (counts.done) {
+        nodes.push({ rect: [clearX - 4, -2, 64, 24], r: 6, hit: { action: "clear_done" }, hover: { fill: "#8080801F" } });
+        nodes.push({ text: "清空已完成", at: [clearX, 15], size: 11.5, fill: "$muted" });
+    }
+    var summaryRight = counts.done ? clearX : (showPager ? pagerStart : 383);
+    var summaryMax = Math.max(110, summaryRight - 14 - 8);
     nodes.push({
         text: summary,
         at: [14, 15],
         size: 12,
         fill: hint ? "#C9903F" : "$muted",
-        max_width: 262,
+        max_width: summaryMax,
         lines: 1
     });
     nodes.push({ circle: [4, 10, 2.2], fill: "#2E8F86" });
-
-    if (counts.done) {
-        nodes.push({ rect: [287, -2, 100, 24], r: 6, hit: { action: "clear_done" }, hover: { fill: "#8080801F" } });
-        nodes.push({ text: "清空已完成", at: [329, 15], size: 11.5, fill: "$muted" });
-    }
 
     // 输入框和「添加」按钮；输入区由宿主的画布输入框覆盖绘制。
     nodes.push({ rect: [0, 26, 387, 40], r: 12, fill: "#00000066", stroke: "#FFFFFF1F", width: 1 });
@@ -307,7 +414,7 @@ function buildPinned(input, settings, items) {
     var title = clip(clean(config.title) || DEFAULT_TITLE, 12);
     var pinned = {};
     // 文本必填；关掉名称时用零宽空格占位，宿主仍能通过校验。
-    pinned.text = showText ? title : INVISIBLE_LABEL;
+    pinned.text = showText ? title : HIDDEN_TEXT;
     if (showCount && items.length) pinned.value = counts.pending ? counts.pending + " 项" : "已完成";
     if (icon !== "none") pinned.icon = icon;
     // 三项都关掉时兜底显示名称，避免胶囊完全空白。
@@ -319,12 +426,13 @@ function buildPinned(input, settings, items) {
 }
 
 function render(input, state, options) {
+    clampPage(state);
     var settings = (input && input.settings) || {};
     return {
         status: buildStatus(state, settings, options),
         canvas: buildCanvas(state, options),
         pinned: buildPinned(input, settings, state.items),
-        storage: { v: STORAGE_VERSION, items: state.items, nextId: state.nextId }
+        storage: { v: STORAGE_VERSION, items: state.items, nextId: state.nextId, page: state.page }
     };
 }
 
@@ -333,14 +441,11 @@ function refresh(input) {
     return render(input, loadState(input.storage), null);
 }
 
-// 把某条未完成事项与相邻的未完成事项交换位置。
+// 在当前页的未完成事项里，和相邻的一条交换位置。
 function movePending(state, id, delta) {
-    var pending = [];
-    for (var i = 0; i < state.items.length; i++) {
-        if (!state.items[i].done) pending.push(state.items[i]);
-    }
+    var pending = pageItemsOf(state).filter(function (item) { return !item.done; });
     var index = -1;
-    for (var j = 0; j < pending.length; j++) if (pending[j].id === id) index = j;
+    for (var i = 0; i < pending.length; i++) if (pending[i].id === id) index = i;
     var target = index + delta;
     if (index < 0 || target < 0 || target >= pending.length) return;
     var left = state.items.indexOf(pending[index]);
@@ -360,25 +465,25 @@ function action(input) {
     var hint = "";
     var keepDraft = false;
 
-    function addItem() {
-        state.items.unshift({ id: state.nextId++, text: clip(draft, 200), done: false });
-    }
-
     if (id === "add") {
         if (!draft) {
             keepDraft = true;
-        } else if (state.items.length < MAX_ITEMS) {
-            addItem();
         } else {
-            // 满额时不自动删除任何待办：保留输入，提示用户先腾出位置。
-            var fullCounts = countsOf(state.items);
-            hint = fullCounts.done
-                ? "已满 " + MAX_ITEMS + " 条 · 先清空已完成"
-                : "已满 " + MAX_ITEMS + " 条 · 勾选一条再清空";
-            keepDraft = true;
+            // 条数不设上限：新待办插到最前面并回到第一页；只有接近存储上限时才清理最早条目。
+            state.items.unshift({ id: state.nextId++, text: clip(draft, 200), done: false });
+            state.page = 0;
+            hint = pruneStorage(state);
         }
     } else if (id === "clear_done") {
         state.items = state.items.filter(function (item) { return !item.done; });
+        keepDraft = true;
+    } else if (id === "page-prev") {
+        clampPage(state);
+        if (state.page > 0) state.page--;
+        keepDraft = true;
+    } else if (id === "page-next") {
+        var pages = clampPage(state);
+        if (state.page < pages - 1) state.page++;
         keepDraft = true;
     } else if (id.indexOf("up-") === 0) {
         movePending(state, Number(id.slice(3)), -1);

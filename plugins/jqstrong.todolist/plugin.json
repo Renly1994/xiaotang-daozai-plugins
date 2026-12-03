@@ -2,7 +2,7 @@
   "id": "jqstrong.todolist",
   "name": "简易待办",
   "author": "jqstrong",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",
@@ -90,6 +90,7 @@
           270,
           22
         ],
+        "placeholder": "写点待办，回车添加",
         "action": "add"
       }
     ],
