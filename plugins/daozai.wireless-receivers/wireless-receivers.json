@@ -1,7 +1,7 @@
 {
   "id": "daozai.wireless-receivers",
   "api_version": 2,
-  "version": "1.5.5",
+  "version": "1.5.6",
   "receivers": [
     { "vid": "248D", "pid": "5B5F", "name": "XC TECH 2.4G 无线接收器" },
     { "vid": "0C45", "pid": "FEFE", "name": "Sonix 2.4G 键盘接收器" },
@@ -201,6 +201,7 @@
     { "vid": "391D", "pid": "1A23", "name": "VGN 蜻蜓 F1 V5 Turbo+ 2.4G 接收器" },
     { "vid": "391D", "pid": "1A31", "name": "VGN 蜻蜓 F2 Turbo+ 2.4G 接收器" },
     { "vid": "04A5", "pid": "800A", "name": "卓威 ZOWIE DW 系列 2.4G 接收器" },
-    { "vid": "25A7", "pid": "2420", "name": "25A7:2420 2.4G 键盘接收器" }
+    { "vid": "25A7", "pid": "2420", "name": "25A7:2420 2.4G 键盘接收器" },
+    { "vid": "25A7", "pid": "FA70", "name": "25A7:FA70 2.4G 键盘接收器" }
   ]
 }
