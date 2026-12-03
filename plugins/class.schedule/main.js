@@ -202,23 +202,51 @@ function courseRow(course, top, minutes, hitAction, dayTag) {
 
 function buildCanvas(state) {
     const { todays, minutes, week, weekdayName, nextInfo, view, semesterTitle,
-        semesterOver, beforeTerm, todayIso } = state;
+        semesterOver, beforeTerm, todayIso, todayPage, dayPage } = state;
 
     if (view === "tomorrow" && nextInfo) {
-        const rows = nextInfo.list.slice(0, 5);
-        const height = Math.min(360, 30 + rows.length * 60 + 6);
+        const pageSize = 4;
+        const total = nextInfo.list.length;
+        const pages = Math.max(1, Math.ceil(total / pageSize));
+        const page = Math.min(Math.max(0, Number(dayPage) || 0), pages - 1);
+        const rows = nextInfo.list.slice(page * pageSize, page * pageSize + pageSize);
+        const bodyHeight = 30 + rows.length * 60 + 4;
         const nodes = [];
-        const shell = { rect: [0, 0, 387, height], r: 14, fill: "$bg" };
+
+        const shell = { rect: [0, 0, 387, bodyHeight], r: 14, fill: "$bg" };
         shell.hit = { action: "back-today" };
         nodes.push(shell);
+
         nodes.push(label(dayHeadline(nextInfo, todayIso), 0, 16, 13,
             { weight: 700, fill: "$text", max_width: 250 }));
+
         let y = 30;
         rows.forEach(course => {
-            nodes.push.apply(nodes, courseRow(course, y, minutes, "back-today", "明天"));
+            nodes.push.apply(nodes, courseRow(course, y, -1, "back-today", ""));
             y += 60;
         });
-        return { height, nodes };
+
+        if (pages > 1) {
+            nodes.push({ rect: [0, bodyHeight + 4, 387, 26], r: 8, fill: "$card" });
+            nodes.push(label("第 " + (page + 1) + "/" + pages + " 页 · 共 " + total + " 节",
+                12, bodyHeight + 21, 9, { fill: "$muted" }));
+            if (page > 0) {
+                const prev = { rect: [228, bodyHeight + 4, 70, 26], r: 8, fill: "$track" };
+                prev.hit = { action: "day-prev" };
+                nodes.push(prev);
+                nodes.push(label("上一页", 263, bodyHeight + 21, 9,
+                    { align: "center", fill: "$accent" }));
+            }
+            if (page < pages - 1) {
+                const next = { rect: [305, bodyHeight + 4, 82, 26], r: 8, fill: "$track" };
+                next.hit = { action: "day-next" };
+                nodes.push(next);
+                nodes.push(label("下一页", 346, bodyHeight + 21, 9,
+                    { align: "center", fill: "$accent" }));
+            }
+            return { height: bodyHeight + 34, nodes };
+        }
+        return { height: bodyHeight, nodes };
     }
 
     const nodes = [];
@@ -228,10 +256,31 @@ function buildCanvas(state) {
 
     let y = 30;
     if (todays.length) {
-        todays.slice(0, 4).forEach(course => {
+        const pageSize = 4;
+        const pages = Math.max(1, Math.ceil(todays.length / pageSize));
+        const page = Math.min(Math.max(0, Number(todayPage) || 0), pages - 1);
+        todays.slice(page * pageSize, page * pageSize + pageSize).forEach(course => {
             nodes.push.apply(nodes, courseRow(course, y, minutes, null));
             y += 60;
         });
+        if (pages > 1) {
+            nodes.push({ rect: [0, y, 387, 26], r: 8, fill: "$card" });
+            nodes.push(label("第 " + (page + 1) + "/" + pages + " 页 · 共 " + todays.length + " 节",
+                12, y + 17, 9, { fill: "$muted" }));
+            if (page > 0) {
+                const prev = { rect: [228, y, 70, 26], r: 8, fill: "$track" };
+                prev.hit = { action: "today-prev" };
+                nodes.push(prev);
+                nodes.push(label("上一页", 263, y + 17, 9, { align: "center", fill: "$accent" }));
+            }
+            if (page < pages - 1) {
+                const next = { rect: [305, y, 82, 26], r: 8, fill: "$track" };
+                next.hit = { action: "today-next" };
+                nodes.push(next);
+                nodes.push(label("下一页", 346, y + 17, 9, { align: "center", fill: "$accent" }));
+            }
+            y += 32;
+        }
     } else {
         nodes.push({ rect: [0, y, 387, 44], r: 12, fill: "$card" });
         nodes.push(label(beforeTerm ? "学期未开始" : (semesterOver ? "学期已结束" : "今天没课"),
@@ -273,7 +322,7 @@ function refresh(input) {
     const termEndIso = String(settings.term_end || "").trim()
         || (termStartIso ? isoAddDays(termStartIso, totalWeeks * 7 - 1) : "");
     const beforeTerm = termStartIso !== "" && todayIso < termStartIso;
-    const semesterOver = week > totalWeeks || (termEndIso !== "" && todayIso > termEndIso);
+    const semesterOver = termEndIso !== "" ? todayIso > termEndIso : week > totalWeeks;
     const weekdayName = WEEK_NAMES[now.weekday - 1];
     const courses = readCourses(settings, overrides);
 
@@ -379,7 +428,8 @@ function refresh(input) {
             summary
         },
         canvas: buildCanvas({ todays, minutes, week, weekdayName, nextInfo, view,
-            semesterTitle: settings.semester_title || "", semesterOver, beforeTerm, todayIso }),
+            semesterTitle: settings.semester_title || "", semesterOver, beforeTerm, todayIso,
+            todayPage: storage.todayPage, dayPage: storage.dayPage }),
         pinned,
         storage: Object.assign({}, storage, {
             lastDay: todayIso,
@@ -405,8 +455,19 @@ function action(input) {
     const id = (input.action && input.action.id) || "";
     if (id === "back-today") {
         storage.showTomorrow = false;
+        storage.todayPage = 0;
+        storage.dayPage = 0;
     } else if (id === "toggle-tomorrow") {
         storage.showTomorrow = !storage.showTomorrow;
+        storage.dayPage = 0;
+    } else if (id === "today-next") {
+        storage.todayPage = (Number(storage.todayPage) || 0) + 1;
+    } else if (id === "today-prev") {
+        storage.todayPage = Math.max(0, (Number(storage.todayPage) || 0) - 1);
+    } else if (id === "day-next") {
+        storage.dayPage = (Number(storage.dayPage) || 0) + 1;
+    } else if (id === "day-prev") {
+        storage.dayPage = Math.max(0, (Number(storage.dayPage) || 0) - 1);
     }
     return refresh(Object.assign({}, input, { storage }));
 }
