@@ -3,7 +3,7 @@
   "name": "工资记账",
   "titleAccent": "记账",
   "author": "sujian159",
-  "version": "1.2.1",
+  "version": "1.2.3",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",
@@ -34,7 +34,7 @@
     },
     {
       "key": "commission",
-      "label": "当月提成（元）",
+      "label": "当月绩效/提成（元）",
       "type": "number",
       "default": "0",
       "min": 0.0,
@@ -101,12 +101,12 @@
       {
         "key": "commission",
         "rect": [
-          169,
+          174,
           84,
-          84,
+          82,
           22
         ],
-        "placeholder": "当月提成",
+        "placeholder": "绩效/提成",
         "action": "save-commission"
       },
       {
@@ -122,11 +122,11 @@
       }
     ],
     "style": {
-      "density": "comfortable",
       "icon": "chart",
+      "emphasis": "normal",
       "accent": "#58D791",
-      "surface": "card",
-      "emphasis": "normal"
+      "density": "comfortable",
+      "surface": "card"
     }
   },
   "navigationIcon": {

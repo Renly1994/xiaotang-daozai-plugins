@@ -187,7 +187,7 @@ function computeState(input) {
             const next = clampCents(form.commission, BASE_MAX);
             if (next !== commission) {
                 commission = next;
-                notice = { id: "ledger-commission-" + now, title: "工资记账", body: "当月提成改为 " + money(next) };
+                notice = { id: "ledger-commission-" + now, title: "工资记账", body: "当月绩效/提成改为 " + money(next) };
             }
         } else if (argument === "today") {
             const current = Number(days[today.key] ?? 0);
@@ -246,12 +246,12 @@ function toCanvas(state, offset, now) {
     nodes.push(text("合计工资", 0, 40, 9.5, { fill: "$dim" }));
     nodes.push(text(money(state.total), 0, 70, 27, { weight: 800, max_width: 240, fill: "$text" }));
 
-    // 输入框直接盖在金额本来的位置：基本工资、提成、今日开支
+    // 输入框直接盖在金额本来的位置：基本工资、绩效/提成、今日开支
     nodes.push(text("基本", 0, 100, 9.5, { fill: "$dim" }));
     nodes.push({ id: "field-bg-base", rect: [26, 84, 96, 22], r: 6, fill: "$card", stroke: "$track", width: 1 });
-    nodes.push(text("+", 131, 100, 9.5, { fill: "$dim" }));
-    nodes.push(text("提成", 143, 100, 9.5, { fill: "$dim" }));
-    nodes.push({ id: "field-bg-commission", rect: [169, 84, 84, 22], r: 6, fill: "$card", stroke: "$track", width: 1 });
+    nodes.push(text("+", 126, 100, 9.5, { fill: "$dim" }));
+    nodes.push(text("绩效/提成", 134, 100, 8.6, { fill: "$dim" }));
+    nodes.push({ id: "field-bg-commission", rect: [174, 84, 82, 22], r: 6, fill: "$card", stroke: "$track", width: 1 });
 
     const pay = state.payday;
     nodes.push({ id: "pay-chip", rect: [266, 44, 122, 54], r: 8, fill: "$card" });
@@ -331,7 +331,7 @@ function refresh(input) {
             observed_at: Math.floor(input.now / 1000),
             fields: [
                 { key: "base", label: "基本工资", value: plain(state.base), max: 12 },
-                { key: "commission", label: "当月提成", value: plain(state.commission), max: 12 },
+                { key: "commission", label: "当月绩效/提成", value: plain(state.commission), max: 12 },
                 { key: "today", label: "今日开支", value: plain(state.todayCents), max: 12 }
             ],
             actions: [
