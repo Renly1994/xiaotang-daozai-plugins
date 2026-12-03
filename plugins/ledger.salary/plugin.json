@@ -3,7 +3,7 @@
   "name": "工资记账",
   "titleAccent": "记账",
   "author": "sujian159",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",
@@ -69,12 +69,12 @@
       "default": "next",
       "choices": [
         {
-          "label": "自动（过了就跳到下个月）",
-          "value": "next"
+          "value": "next",
+          "label": "自动（过了就跳到下个月）"
         },
         {
-          "label": "只看本月（过了显示已发薪几天）",
-          "value": "month"
+          "value": "month",
+          "label": "只看本月（过了显示已发薪几天）"
         }
       ]
     }
@@ -90,10 +90,10 @@
       {
         "key": "base",
         "rect": [
-          0,
-          254,
-          121,
-          26
+          26,
+          84,
+          96,
+          22
         ],
         "placeholder": "基本工资",
         "action": "save-base"
@@ -101,10 +101,10 @@
       {
         "key": "commission",
         "rect": [
-          133,
-          254,
-          121,
-          26
+          169,
+          84,
+          84,
+          22
         ],
         "placeholder": "当月提成",
         "action": "save-commission"
@@ -112,25 +112,25 @@
       {
         "key": "today",
         "rect": [
-          266,
-          254,
-          121,
-          26
+          0,
+          132,
+          110,
+          22
         ],
         "placeholder": "今日开支",
         "action": "save-today"
       }
     ],
     "style": {
-      "emphasis": "normal",
       "density": "comfortable",
-      "surface": "card",
       "icon": "chart",
-      "accent": "#58D791"
+      "accent": "#58D791",
+      "surface": "card",
+      "emphasis": "normal"
     }
   },
   "navigationIcon": {
-    "background": "#1D6B47",
-    "path": "M6 8H18V19H6Z M6 8L8 5H16L18 8 M12 10V17 M9.5 12.5H14.5"
+    "path": "M6 8H18V19H6Z M6 8L8 5H16L18 8 M12 10V17 M9.5 12.5H14.5",
+    "background": "#1D6B47"
   }
 }

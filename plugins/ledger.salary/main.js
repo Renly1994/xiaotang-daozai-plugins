@@ -243,11 +243,15 @@ function toCanvas(state, offset, now) {
     nodes.push({ rect: [318, 2, 70, 19], r: 5, fill: "#00000000", hover: { fill: "$card" }, hit: { action: "refresh" } });
     nodes.push(text("刷新", 353, 16, 9.5, { align: "center", fill: "$muted" }));
 
-    nodes.push(text("合计工资", 0, 42, 9.5, { fill: "$dim" }));
-    nodes.push(text(money(state.total), 0, 72, 27, { weight: 800, max_width: 240, fill: "$text" }));
-    nodes.push(text("基本 " + money(state.base) + "   +   提成 " + money(state.commission), 0, 91, 9.5, {
-        fill: "$muted", max_width: 244
-    }));
+    nodes.push(text("合计工资", 0, 40, 9.5, { fill: "$dim" }));
+    nodes.push(text(money(state.total), 0, 70, 27, { weight: 800, max_width: 240, fill: "$text" }));
+
+    // 输入框直接盖在金额本来的位置：基本工资、提成、今日开支
+    nodes.push(text("基本", 0, 100, 9.5, { fill: "$dim" }));
+    nodes.push({ id: "field-bg-base", rect: [26, 84, 96, 22], r: 6, fill: "$card", stroke: "$track", width: 1 });
+    nodes.push(text("+", 131, 100, 9.5, { fill: "$dim" }));
+    nodes.push(text("提成", 143, 100, 9.5, { fill: "$dim" }));
+    nodes.push({ id: "field-bg-commission", rect: [169, 84, 84, 22], r: 6, fill: "$card", stroke: "$track", width: 1 });
 
     const pay = state.payday;
     nodes.push({ id: "pay-chip", rect: [266, 44, 122, 54], r: 8, fill: "$card" });
@@ -259,60 +263,45 @@ function toCanvas(state, offset, now) {
     ));
     nodes.push(text(pay.label, 327, 95, 8.5, { align: "center", fill: "$muted", max_width: 114 }));
 
-    nodes.push({ line: [0, 103, 388, 103], stroke: "$track", width: 1 });
+    nodes.push({ line: [0, 112, 388, 112], stroke: "$track", width: 1 });
 
-    nodes.push(text("今日开支", 0, 117, 9.5, { fill: "$dim" }));
-    nodes.push(text(money(state.todayCents), 0, 139, 15, { weight: 700, max_width: 170, fill: "$text" }));
-    nodes.push(text("本月开支", 196, 117, 9.5, { fill: "$dim" }));
-    nodes.push(text(money(state.monthCents), 196, 139, 15, { weight: 700, max_width: 186, fill: "$text" }));
+    nodes.push(text("今日开支", 0, 126, 9.5, { fill: "$dim" }));
+    nodes.push({ id: "field-bg-today", rect: [0, 132, 110, 22], r: 6, fill: "$card", stroke: "$track", width: 1 });
+    nodes.push(text("本月开支", 196, 126, 9.5, { fill: "$dim" }));
+    nodes.push(text(money(state.monthCents), 196, 152, 15, { weight: 700, max_width: 186, fill: "$text" }));
 
-    nodes.push({ line: [0, 158, 388, 158], stroke: "$track", width: 1 });
+    nodes.push({ line: [0, 160, 388, 160], stroke: "$track", width: 1 });
 
-    nodes.push(text("剩余工资", 0, 172, 9.5, { fill: "$dim" }));
-    nodes.push(text(money(state.remaining), 0, 197, 22, { weight: 800, max_width: 246, fill: tone }));
-    nodes.push(text("日均 " + money(state.average), 300, 186, 9.5, { align: "right", fill: "$dim" }));
-    nodes.push(text(Math.round(state.spentRatio * 100) + "% 已花", 300, 200, 9.5, {
+    nodes.push(text("剩余工资", 0, 174, 9.5, { fill: "$dim" }));
+    nodes.push(text(money(state.remaining), 0, 199, 22, { weight: 800, max_width: 246, fill: tone }));
+    nodes.push(text("日均 " + money(state.average), 300, 188, 9.5, { align: "right", fill: "$dim" }));
+    nodes.push(text(Math.round(state.spentRatio * 100) + "% 已花", 300, 202, 9.5, {
         align: "right", fill: state.spentRatio >= 1 ? "#FF6B6B" : "$muted"
     }));
 
-    nodes.push({ rect: [0, 210, 388, 4], r: 2, fill: "$track" });
+    nodes.push({ rect: [0, 212, 388, 4], r: 2, fill: "$track" });
     if (state.spentRatio > 0) {
         nodes.push({
-            id: "spent-bar", rect: [0, 210, Math.max(3, Math.min(388, 388 * state.spentRatio)), 4], r: 2,
+            id: "spent-bar", rect: [0, 212, Math.max(3, Math.min(388, 388 * state.spentRatio)), 4], r: 2,
             fill: spentTone(state.spentRatio), animate: FADE
         });
     }
-
-    // 岛上直接改：三个输入框的底色、边框和标题由画布画，输入区由宿主叠在 rect 上
-    nodes.push(text("点下面数字直接改，回车保存", 0, 232, 8.5, { fill: "$dim" }));
-    const slots = [
-        { left: 0, label: "基本工资" },
-        { left: 133, label: "当月提成" },
-        { left: 266, label: "今日开支" }
-    ];
-    slots.forEach((slot, index) => {
-        nodes.push(text(slot.label, slot.left + 5, 248, 8.5, { fill: "$muted" }));
-        nodes.push({
-            id: "field-bg-" + index, rect: [slot.left, 254, 121, 26], r: 6,
-            fill: "$card", stroke: "$track", width: 1
-        });
-    });
 
     const buttons = [["+10", "add-10"], ["+50", "add-50"], ["+100", "add-100"], ["撤销", "undo"]];
     const width = 94;
     buttons.forEach(([label, id], index) => {
         const left = index * 98;
         nodes.push({
-            id: "btn-" + id, rect: [left, 288, width, 26], r: 6,
+            id: "btn-" + id, rect: [left, 224, width, 24], r: 6,
             fill: "$card", hover: { fill: "$track" }, animate: { ms: 140 },
             hit: { action: id }
         });
-        nodes.push(text(label, left + width / 2, 305, 10.5, {
+        nodes.push(text(label, left + width / 2, 240, 10.5, {
             align: "center", fill: index === 3 ? "$muted" : "$text", weight: 600, max_width: width - 6
         }));
     });
 
-    return { height: 320, nodes };
+    return { height: 256, nodes };
 }
 
 function toPinned(state) {
