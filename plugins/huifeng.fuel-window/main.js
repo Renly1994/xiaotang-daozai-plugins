@@ -80,15 +80,22 @@ function shortDay(iso) {
 /** 解析今日油价查询的全国表格 */
 function parsePriceTable(html) {
     const rows = [];
-    const first = html.indexOf("<td>北京</td>");
-    const start = first >= 0 ? html.lastIndexOf("<tr", first) : -1;
+    const seen = {};
+    const anchor = /<td[^>]*>\s*北京\s*<\/td>/.exec(html);
+    const first = anchor ? anchor.index : -1;
+    // 从北京所在的那张表开头扫：省份顺序变了也不会漏掉排在它前面的行
+    const tableStart = first >= 0 ? html.lastIndexOf("<table", first) : -1;
+    const start = tableStart >= 0 ? tableStart : first >= 0 ? html.lastIndexOf("<tr", first) : -1;
     const tableEnd = first >= 0 ? html.indexOf("</table>", first) : -1;
     const chunk = start >= 0 ? html.slice(start, tableEnd > 0 ? tableEnd : start + 24000) : html;
-    const pattern = /<tr[^>]*>\s*<td>([^<]{2,6})<\/td>\s*<td>([0-9.]+)<\/td>\s*<td>([0-9.]+)<\/td>\s*<td>([0-9.]+)<\/td>\s*<td>([0-9.]+)<\/td>/g;
+    const cell = "<td[^>]*>\\s*";
+    const pattern = new RegExp("<tr[^>]*>\\s*" + cell + "([^<]{2,6}?)\\s*</td>\\s*" +
+        cell + "([0-9.]+)\\s*</td>\\s*" + cell + "([0-9.]+)\\s*</td>\\s*" +
+        cell + "([0-9.]+)\\s*</td>\\s*" + cell + "([0-9.]+)\\s*</td>", "g");
     let match;
     while ((match = pattern.exec(chunk)) !== null) {
         const name = match[1].trim();
-        if (!PROVINCES.includes(name)) continue;
+        if (!PROVINCES.includes(name) || seen[name]) continue;
         const row = {
             name: name,
             p92: Number(match[2]),
@@ -96,7 +103,10 @@ function parsePriceTable(html) {
             p98: Number(match[4]),
             d0: Number(match[5])
         };
-        if (row.p92 > 0 && row.p95 > 0 && row.p98 > 0 && row.d0 > 0) rows.push(row);
+        if (row.p92 > 0 && row.p95 > 0 && row.p98 > 0 && row.d0 > 0) {
+            seen[name] = true;
+            rows.push(row);
+        }
     }
     let stampAt = html.indexOf("oil-price-update-time");
     if (stampAt < 0) stampAt = html.indexOf("更新时间");
@@ -119,11 +129,15 @@ function parseForecast(html, windowDate) {
     const items = [];
     let cursor = -1;
     while ((cursor = html.indexOf("油价预计", cursor + 1)) >= 0) {
-        const body = /油价预计\s*(上调|下调|搁浅)\s*(\d+(?:\.\d+)?)?\s*元\/吨/.exec(html.slice(cursor, cursor + 80));
+        const body = /油价预计\s*(上调|下调|搁浅)\s*(?:(\d+(?:\.\d+)?)\s*元\/吨)?/.exec(html.slice(cursor, cursor + 80));
         if (!body) continue;
-        const titleStart = html.lastIndexOf('title="', cursor);
-        const titleEnd = html.indexOf('"', cursor);
-        const title = titleStart >= 0 && titleEnd > cursor ? html.slice(titleStart + 7, titleEnd) : "";
+        // 标题必须来自包含这段文字的那个 <a>，否则会把上一条链接的日期安到这一条上
+        const tagStart = html.lastIndexOf("<a", cursor);
+        const tagEnd = tagStart >= 0 ? html.indexOf(">", tagStart) : -1;
+        const closeAt = html.indexOf("</a>", cursor);
+        const title = tagStart >= 0 && tagEnd > tagStart && tagEnd < cursor && closeAt > cursor
+            ? (/title="([^"]*)"/.exec(html.slice(tagStart, tagEnd + 1)) || ["", ""])[1]
+            : "";
         const date = /\((\d{1,2})月(\d{1,2})日\)/.exec(title);
         if (!date) continue;
         const month = Number(date[1]);
@@ -172,6 +186,7 @@ function parseHistory(raw) {
     if (!list || !list.length) return null;
     const bucket = {};
     for (const item of list) {
+        if (!item || typeof item !== "object") continue;
         const city = String(item.CITYNAME || "").trim();
         const date = String(item.DIM_DATE || "").slice(0, 10);
         if (date.length !== 10 || !PROVINCES.includes(city)) continue;
@@ -196,20 +211,16 @@ function parseHistory(raw) {
 
 /**
  * 把某省历史整理成当前油品的价格序列，价格一律取来源原始值，不做整体平移。
- * 98# 在历史表里没有字段，只能按「与 95# 同步调整」估算：98 现价 + (95 历史 − 95 最新)；
- * 没有 98 现价就没有可靠基准，直接不画。
+ * 历史表没有 98# 字段，98# 由 compute 按 95# 的本轮生效价推算，这里不处理。
  */
-function buildSeries(rows, gradeKey, currentPrice) {
-    if (!rows || rows.length < 3) return [];
+function buildSeries(rows, gradeKey) {
+    if (!rows || rows.length < 3 || gradeKey === "98") return [];
     const field = gradeKey === "0" ? "d0" : gradeKey === "92" ? "p92" : "p95";
     const series = rows
         .filter(row => row[field] > 0)
-        .map(row => ({ date: row.date, price: row[field] }));
-    if (series.length < 3) return [];
-    if (gradeKey !== "98") return series;
-    if (!currentPrice) return [];
-    const base95 = series[series.length - 1].price;
-    return series.map(point => ({ date: point.date, price: currentPrice + (point.price - base95) }));
+        // 零售价只到分，来源偶尔给出多位小数，统一到 2 位后再参与比较
+        .map(row => ({ date: row.date, price: Math.round(row[field] * 100) / 100 }));
+    return series.length >= 3 ? series : [];
 }
 
 /**
@@ -223,7 +234,7 @@ function buildSeries(rows, gradeKey, currentPrice) {
  *   价格没变又逢窗口日，新价还没出来，不出涨跌，采集日早于今天的报价也不补点；
  * - 今天正是窗口日但报价未更新：新价未生效，不出本轮涨跌；
  * - 其余情况取历史末条相对前一轮的幅度（那是最近一轮的真实调价）；
- * - 末条超过 20 天（来源停更）一律不出涨跌。
+ * - 末条超过 20 天（来源停更）不出涨跌，只在有更新的报价时补一个当前点。
  */
 function resolveRound(series, today, price, options) {
     const opts = options || {};
@@ -243,21 +254,26 @@ function resolveRound(series, today, price, options) {
         if (!fresh) {
             return { series: series, delta: prev ? last.price - prev.price : null, price: last.price };
         }
-        // 两份都属于本轮却对不上：判断不了哪份是现行价，只保留各自原值，不出本轮涨跌
-        return { series: series, delta: null, price: live };
+        // 两份都属于本轮却对不上：判断不了哪份是现行价，原值不动、不出本轮涨跌，
+        // 主价格跟曲线末端统一取历史生效价，避免「价格 8.02、曲线末端 8.60」自相矛盾
+        return { series: series, delta: null, price: last.price };
     }
 
     const age = Math.round((Date.parse(today) - Date.parse(last.date)) / DAY);
-    if (age > 20) return { series: series, delta: null, price: live };
 
-    // 报价与历史末条不同：这是一次历史还没收录的新价，接到末端
+    // 报价与历史末条不同：历史还没收录这次变动，把报价接到末端。
+    // 采集日比末条新就按采集日描点，避免把昨天采集的价标成今天。
     if (live !== null && Math.abs(live - last.price) >= 0.005) {
+        const at = opts.priceDate && opts.priceDate > last.date && opts.priceDate <= today ? opts.priceDate : today;
         return {
-            series: series.concat([{ date: today, price: live, live: true }]),
-            delta: live - last.price,
+            series: series.concat([{ date: at, price: live, live: true }]),
+            // 来源停更超过 20 天时只补当前价，不把这段变化算成「上一轮」
+            delta: age > 20 ? null : live - last.price,
             price: live
         };
     }
+
+    if (age > 20) return { series: series, delta: null, price: live };
 
     // 价格没变又是窗口日：新价还没出来，不出涨跌；只有今天采集的报价才补一个平点
     if (opts.pending) {
@@ -332,7 +348,8 @@ function forecastLiter(amount, diesel) {
 
 function riskOf(forecast) {
     if (!forecast) return { label: "", tone: "muted" };
-    if (forecast.direction === "搁浅" || !forecast.amount) return { label: "不足 50 元/吨，或搁浅", tone: "muted" };
+    if (forecast.direction === "搁浅") return { label: "搁浅", tone: "muted" };
+    if (!forecast.amount) return { label: "幅度待公布", tone: "muted" };
     const gap = Math.round(forecast.amount) - 50;
     if (gap >= 0) {
         return { label: "超调价线 " + gap + " 元/吨", tone: forecast.direction === "上调" ? "up" : "down" };
@@ -359,10 +376,15 @@ function memo(kind, text, build) {
 }
 
 function compute(input) {
-    const settings = input.settings || {};
-    const storage = input.storage || {};
-    const sources = input.sources || {};
-    const now = Number.isFinite(Number(input.now)) ? Number(input.now) : Date.now();
+    const source = input || {};
+    const settings = source.settings || {};
+    const storage = source.storage || {};
+    const sources = source.sources || {};
+    // 宿主传入的时间戳做了上下限保护：极端值会让 Date 溢出，直接抛错整页白掉
+    const rawNow = Number(source.now);
+    const now = Number.isFinite(rawNow)
+        ? Math.min(Math.max(rawNow, Date.UTC(2000, 0, 1)), Date.UTC(2100, 0, 1))
+        : Date.now();
     // 调价窗口和当晚提醒都按北京时间判断，不跟随宿主系统时区
     const offset = 480;
     const today = new Date(now + offset * 60000).toISOString().slice(0, 10);
@@ -381,14 +403,14 @@ function compute(input) {
 
     const rows = parsed ? parsed.rows : [];
 
-    // 设置改了就以设置为准，点选列表才是临时覆盖；地区没有报价时保持原地区，不擅自切到别人
+    // 设置改了就以设置为准，点选列表才是临时覆盖；地区没有报价时如实显示「暂无」，不擅自换成别的省
     const baseRegion = normalizeProvince(settings.province) || "北京";
     const baseGrade = GRADES[settings.grade] ? settings.grade : "92";
     const sameBase = storage.baseRegion === baseRegion && storage.baseGrade === baseGrade;
     const picked = sameBase ? storage.pickRegion : "";
     const pickedGrade = sameBase ? storage.pickGrade : "";
 
-    const region = rows.some(row => row.name === picked) ? picked : baseRegion;
+    const region = PROVINCES.includes(picked) ? picked : baseRegion;
 
     const gradeKey = GRADES[pickedGrade] ? pickedGrade : baseGrade;
     const grade = GRADES[gradeKey];
@@ -400,22 +422,34 @@ function compute(input) {
     const days = window ? Math.round((Date.parse(window.date) - Date.parse(today)) / DAY) : null;
 
     const rowsOfRegion = history && history[region] ? history[region] : null;
-    let full = rowsOfRegion ? buildSeries(rowsOfRegion, gradeKey, livePrice) : [];
+    // 生效日晚于今天的行属于来源异常或提前发布，不能当成已经发生的调价画进曲线
+    const notFuture = series => series.filter(point => point.date <= today);
+    let full = [];
     let delta = null;
     let price = livePrice;
+    const roundOptions = { pending: days === 0, priceDate: priceDate };
 
     if (gradeKey === "98") {
-        // 98# 曲线本身就是按「与 95# 同步调整」推算的，末端恒等于当前价，
-        // 所以涨跌只能借 95# 的轮次差，界面同步标「估算」
-        if (rowsOfRegion && currentRow && currentRow.p95 > 0) {
-            delta = resolveRound(buildSeries(rowsOfRegion, "95", currentRow.p95), today, currentRow.p95, {
-                pending: days === 0,
-                priceDate: priceDate
-            }).delta;
+        // 历史表没有 98# 字段，只能按「与 95# 同幅调整」估算：
+        // 某个历史点的 98 价 = 98 现价 + (该轮 95 价 − 当前 95 报价)。
+        // 当前 95 报价若已被历史源判定为上一轮，整条曲线要跟着平移，
+        // 否则会出现「价格 10.04、较上轮涨 0.40」这种自相矛盾的组合。
+        const base95 = rowsOfRegion ? notFuture(buildSeries(rowsOfRegion, "95")) : [];
+        if (base95.length >= 3 && currentRow && currentRow.p95 > 0 && currentRow.p98 > 0) {
+            const round95 = resolveRound(base95, today, currentRow.p95, roundOptions);
+            delta = round95.delta;
+            const shift = currentRow.p98 - currentRow.p95;
+            full = round95.series.map(point => ({
+                date: point.date,
+                price: Math.round((point.price + shift) * 100) / 100,
+                live: point.live
+            }));
+            price = Math.round(((round95.price > 0 ? round95.price : currentRow.p95) + shift) * 100) / 100;
         }
     } else {
         // 涨跌只跟按生效日期确认过的上一轮比；历史已给本轮生效价时，主价格也跟着历史走
-        const round = resolveRound(full, today, livePrice, { pending: days === 0, priceDate: priceDate });
+        full = rowsOfRegion ? notFuture(buildSeries(rowsOfRegion, gradeKey)) : [];
+        const round = resolveRound(full, today, livePrice, roundOptions);
         full = round.series;
         delta = round.delta;
         if (round.price > 0) price = round.price;
@@ -427,11 +461,15 @@ function compute(input) {
 
     const range = RANGES.some(item => item.key === storage.range) ? storage.range : "6m";
     const series = sliceSeries(full, range, today);
-    const cumulative = full.length >= 2 ? full[full.length - 1].price - full[0].price : null;
+    // 累计与当前显示的区间保持一致，否则切到「3 月」却在胶囊里报一年的累计
+    const cumulative = series.length >= 2 ? series[series.length - 1].price - series[0].price : null;
 
     const tank = Math.max(20, Math.min(200, Number(settings.tank) || 50));
     const liter = forecast && forecast.amount ? forecastLiter(forecast.amount, grade.diesel) : null;
     const tankCost = liter ? (liter.low + liter.high) / 2 * tank : null;
+    // 页数在这里收敛，避免排行榜减少省份后 storage 里还留着一个越界的页码
+    const pages = stats ? Math.max(1, Math.ceil(stats.sorted.length / PAGE_SIZE)) : 1;
+    const page = Math.min(Math.max(0, Number(storage.page) || 0), pages - 1);
 
     return {
         today: today,
@@ -456,14 +494,14 @@ function compute(input) {
         liter: liter,
         tankCost: tankCost,
         risk: riskOf(forecast),
-        page: Math.max(0, Number(storage.page) || 0),
+        page: page,
         view: storage.view === "all" ? "all" : "home",
         storage: {
             baseRegion: baseRegion,
             baseGrade: baseGrade,
             pickRegion: region,
             pickGrade: gradeKey,
-            page: Math.max(0, Number(storage.page) || 0),
+            page: page,
             view: storage.view === "all" ? "all" : "home",
             range: range,
             rank: stats ? stats.rank : 0
@@ -793,13 +831,19 @@ function homeCanvas(state) {
     } else if (f) {
         const color = f.direction === "上调" ? COLORS.up : f.direction === "下调" ? COLORS.down : "$muted";
         nodes.push(text("预计" + f.direction, PAD, forecastY, 13, { weight: 800, fill: color }));
-        nodes.push(text("幅度待公布", PAD + 74, forecastY, 9.5, { fill: "$dim" }));
+        if (f.direction !== "搁浅") {
+            nodes.push(text("幅度待公布", PAD + 74, forecastY, 9.5, { fill: "$dim" }));
+        }
     } else {
         nodes.push(text("机构测算待更新", PAD, forecastY, 10.5, { fill: "$muted" }));
     }
 
     nodes.push(text(state.updatedAt ? "更新 " + state.updatedAt.slice(5, 16) : "等待更新", PAD, footerY, 8.5, { fill: "$dim" }));
-    nodes.push(text(rangeSpan(state), EDGE, footerY, 8.5, { align: "right", fill: "$dim" }));
+    // 没有历史时右侧留空，避免下发一个空文案节点
+    const span = rangeSpan(state);
+    if (span) {
+        nodes.push(text(span, EDGE, footerY, 8.5, { align: "right", fill: "$dim" }));
+    }
 
     return { height: footerY + 12, nodes: nodes };
 }
@@ -848,7 +892,8 @@ function allCanvas(state) {
     const avgValue = state.stats.avg;
 
     const items = [];
-    sorted.slice(start, start + PAGE_SIZE).forEach((row, index) => {
+    const pageRows = sorted.slice(start, start + PAGE_SIZE);
+    pageRows.forEach((row, index) => {
         const rank = start + index + 1;
         const y = index * rowHeight;
         const active = row.name === state.region;
@@ -888,7 +933,7 @@ function allCanvas(state) {
             fill: gap < 0.005 ? "$dim" : diff > 0 ? COLORS.up : COLORS.down
         }));
 
-        if (index < PAGE_SIZE - 1) {
+        if (index < pageRows.length - 1) {
             items.push({ line: [27, y + rowHeight - 0.5, WIDTH, y + rowHeight - 0.5], stroke: "$track", width: 1 });
         }
     });
@@ -969,6 +1014,9 @@ function refresh(input) {
               (state.liter ? "；下轮预计" + f.direction + " " + state.liter.low.toFixed(2) + "–" + state.liter.high.toFixed(2) + " 元/升" : "")
             : state.region + " 暂无 " + state.grade.label + " 报价";
 
+    const stamp = state.updatedAt ? Date.parse(state.updatedAt.replace(" ", "T") + "+08:00") : NaN;
+    const stampSeconds = Number.isFinite(stamp) ? Math.floor(stamp / 1000) : null;
+
     const status = ready ? {
         state: "succeeded",
         label: "油价",
@@ -981,8 +1029,8 @@ function refresh(input) {
         })),
         note: "各省价格为最高零售限价，实际以加油站挂牌为准。历史曲线取自历次调价窗口生效后的省级价格，98# 按与 95# 同步调整估算。" +
               "机构测算基于 10 个工作日原油均价变化，幅度低于 50 元/吨将搁浅；国际油价高于 130 或低于 40 美元时触发天花板/地板价，最终以发改委公告为准。",
-        observed_at: state.updatedAt ? Math.floor(Date.parse(state.updatedAt.replace(" ", "T") + "+08:00") / 1000) : undefined,
-        expires_at: state.updatedAt ? Math.floor(Date.parse(state.updatedAt.replace(" ", "T") + "+08:00") / 1000) + 2 * 86400 : undefined
+        observed_at: stampSeconds === null ? undefined : stampSeconds,
+        expires_at: stampSeconds === null ? undefined : stampSeconds + 2 * 86400
     } : {
         state: "offline",
         label: "油价",
@@ -1020,8 +1068,9 @@ function windowNotice(state) {
 }
 
 function action(input) {
-    const id = input.action && input.action.id ? input.action.id : "";
-    const storage = Object.assign({}, input.storage || {});
+    const source = input || {};
+    const id = source.action && source.action.id ? source.action.id : "";
+    const storage = Object.assign({}, source.storage || {});
     if (id.indexOf("grade-") === 0) {
         const key = id.slice(6);
         if (GRADES[key]) storage.pickGrade = key;
@@ -1045,5 +1094,5 @@ function action(input) {
         if (PROVINCES[index]) storage.pickRegion = PROVINCES[index];
         storage.view = "home";
     }
-    return refresh(Object.assign({}, input, { storage: storage }));
+    return refresh(Object.assign({}, source, { storage: storage }));
 }
