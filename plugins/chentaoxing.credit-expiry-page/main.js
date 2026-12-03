@@ -125,10 +125,12 @@ function parseDashboard(payload, today, now) {
     if (totalRemaining === null && report.total_remaining !== undefined) {
         throw new Error("总余额不是有效数字");
     }
-    var snapshotToday = validDate(report.today) ? report.today : (validDate(today) ? today : "");
-    if (!snapshotToday) throw new Error("看板缺少日期");
+    // 快照日期只有 report.today 明确给出才算可核实；缺失时不把汇总里的「今日」当宿主今天。
+    var reportToday = validDate(report.today) ? report.today : "";
+    if (!reportToday && !validDate(today)) throw new Error("看板缺少日期");
     // 到期窗口按宿主今天日期计算，而不是看板生成日：跨零点后读数仍然对。
-    var anchor = validDate(today) ? today : snapshotToday;
+    var anchor = validDate(today) ? today : reportToday;
+    var summaryUsable = reportToday !== "" && reportToday === anchor;
     var endDate = addDays(anchor, 6);
     var batches = [];
     var bucketMap = Object.create(null);
@@ -182,7 +184,6 @@ function parseDashboard(payload, today, now) {
         var nearestNone = nearestFieldPresent && item.nearest_expiry === null;
         var nearestPast = nearestValid && item.nearest_expiry < anchor;
         var hasDated = dated.length > 0;
-        var summaryUsable = snapshotToday === anchor;
         var summaryToday = amount(item.expiring_today);
         var summary7d = amount(item.expiring_7d);
         var todayKnown = hasDated;
@@ -201,6 +202,8 @@ function parseDashboard(payload, today, now) {
                 weekKnown = true;
             }
         }
+        // 「今天是否到期」与「今天的到期金额是否已知」分开：只有到期日没有金额也计入今日到期。
+        var expiresToday = todayPoints > 0 || (nearestValid && item.nearest_expiry === anchor);
         var nearestDayAmount = 0;
         if (nearest !== null) {
             for (var n = 0; n < dated.length; n += 1) {
@@ -214,6 +217,7 @@ function parseDashboard(payload, today, now) {
             remaining: remaining,
             expiringToday: todayPoints,
             expiringTodayKnown: todayKnown,
+            expiresToday: expiresToday,
             expiring7d: weekPoints,
             expiring7dKnown: weekKnown,
             nearestExpiry: nearest,
@@ -236,7 +240,7 @@ function parseDashboard(payload, today, now) {
         if (batches[b].expires === anchor) expiringToday += batches[b].amount;
         if (batches[b].expires >= anchor && batches[b].expires <= endDate) expiring7d += batches[b].amount;
     }
-    if (!datedCount && snapshotToday === anchor) {
+    if (!datedCount && summaryUsable) {
         expiringToday = amount(report.expiring_today) || 0;
         expiring7d = amount(report.expiring_7d) || 0;
     }
@@ -244,10 +248,11 @@ function parseDashboard(payload, today, now) {
     var generatedAt = timestamp(report.generated_at);
     var observedAt = generatedAt !== null ? generatedAt : timestamp(now);
     var staleMissing = generatedAt === null;
+    var staleNoDate = reportToday === "";
     var staleOld = !staleMissing && timestamp(now) !== null && timestamp(now) - observedAt > 24 * 3600;
-    var staleRolled = validDate(today) && snapshotToday < today;
-    var stale = staleMissing || staleOld || staleRolled;
-    var staleReason = staleMissing ? "missing" : (staleOld ? "old" : (staleRolled ? "rolled" : null));
+    var staleRolled = reportToday !== "" && reportToday < anchor;
+    var stale = staleMissing || staleNoDate || staleOld || staleRolled;
+    var staleReason = staleMissing ? "missing" : (staleNoDate ? "unknown-date" : (staleOld ? "old" : (staleRolled ? "rolled" : null)));
     var discovered = Array.isArray(payload.discovered) ? payload.discovered : [];
     var nonNumericNames = [];
     var missingNumericNames = [];
@@ -273,7 +278,7 @@ function parseDashboard(payload, today, now) {
         platforms: platforms,
         batches: batches,
         buckets: buckets,
-        snapshotToday: snapshotToday,
+        snapshotToday: reportToday,
         anchorToday: anchor,
         weekEnd: endDate,
         observedAt: observedAt,
@@ -282,7 +287,7 @@ function parseDashboard(payload, today, now) {
         discoveredWithoutBalance: discoveredNames,
         nonNumericPlatforms: nonNumericNames,
         missingNumericPlatforms: missingNumericNames,
-        today: validDate(today) ? today : snapshotToday,
+        today: anchor,
         now: now,
     };
 }
@@ -307,14 +312,17 @@ function buildOutput(model, settings, storage) {
     settings = settings || {};
     var notice = null;
     var nextStorage = storage && typeof storage === "object" ? storage : {};
-    var todayPlatformCount = model.platforms.filter(function (entry) { return entry.expiringTodayKnown && entry.expiringToday > 0; }).length;
+    var todayPlatformCount = model.platforms.filter(function (entry) { return entry.expiresToday; }).length;
+    var todayKnownAmountCount = model.platforms.filter(function (entry) { return entry.expiresToday && entry.expiringTodayKnown; }).length;
     var weekPlatformCount = model.platforms.filter(function (entry) { return entry.expiring7dKnown && entry.expiring7d > 0; }).length;
     var unavailableCount = (model.missingNumericPlatforms || []).length + (model.nonNumericPlatforms || []).length;
     var platformCount = model.platforms.length + unavailableCount;
     if (settings.reminders !== "false" && todayPlatformCount > 0 && nextStorage.notifiedDate !== model.anchorToday) {
         notice = {
             id: "credit-expiry-" + model.anchorToday,
-            title: todayPlatformCount + " 个平台今日有积分到期",
+            title: todayKnownAmountCount > 0
+                ? todayPlatformCount + " 个平台今日有积分到期"
+                : todayPlatformCount + " 个平台今日到期（金额未知）",
             body: "今日有积分到期，完整明细见「积分到期」详情页。",
         };
         nextStorage = { notifiedDate: model.anchorToday };
@@ -332,7 +340,7 @@ function buildOutput(model, settings, storage) {
         var statusItem = {
             label: entry.name,
             detail: "即将到期 " + formatExpiry(entry.expiringToday, entry.expiringTodayKnown) + " · 当前剩余 " + formatPoints(entry.remaining) + " · 近7日 " + formatExpiry(entry.expiring7d, entry.expiring7dKnown) + " · " + expiry,
-            state: entry.expiringTodayKnown && entry.expiringToday > 0 ? "error" : (entry.nearestExpiry ? "running" : "idle"),
+            state: entry.expiresToday ? "error" : (entry.nearestExpiry ? "running" : "idle"),
         };
         if (PLATFORM_URLS[entry.key]) statusItem.copy = PLATFORM_URLS[entry.key];
         return statusItem;
@@ -356,7 +364,7 @@ function buildOutput(model, settings, storage) {
             { label: "余额无法获取", value: unavailableCount + " 个" },
             { label: "今日到期平台", value: todayPlatformCount + " 个" },
             { label: "近7日到期平台", value: weekPlatformCount + " 个" },
-            { label: "快照日期", value: model.snapshotToday },
+            { label: "快照日期", value: model.snapshotToday || "未知" },
         ],
         items: platformItems,
         note: Array.from(note).slice(0, 300).join(""),
@@ -366,6 +374,8 @@ function buildOutput(model, settings, storage) {
     if (model.stale) {
         if (model.staleReason === "rolled") {
             status.alert = "看板日期还停在 " + model.snapshotToday + "，跑一次 credit-scope fetch 后读数会跟上。";
+        } else if (model.staleReason === "unknown-date") {
+            status.alert = "看板缺少 today 日期字段，无法确认数据属于哪一天；请重新导出 dashboard.json。";
         } else if (model.staleReason === "missing") {
             status.alert = "看板缺少生成时间，无法判断新鲜度；请重新导出 dashboard.json。";
         } else {

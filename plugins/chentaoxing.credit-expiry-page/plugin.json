@@ -2,7 +2,7 @@
   "id": "chentaoxing.credit-expiry-page",
   "name": "积分到期看板",
   "author": "chentaoxing",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",
