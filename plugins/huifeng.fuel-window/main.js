@@ -29,17 +29,18 @@ const COLORS = {
     warn: "#D97706"
 };
 
-// exact 表示窗口日期已有正式公告，false 为按十个工作日推算
+// 2026 年剩余窗口取自已公布的调价日历，2027 年按十个工作日推算。
+// 插件运行时无法核对发改委公告，所以文案统一写「预计」，不说「确定」。
 const WINDOWS = [
-    { date: "2026-12-10", round: 24, total: 25, exact: true },
-    { date: "2026-12-24", round: 25, total: 25, exact: true }
+    { date: "2026-12-10" },
+    { date: "2026-12-24" }
 ].concat([
     "2027-01-08", "2027-01-22", "2027-02-04", "2027-02-25", "2027-03-11",
     "2027-03-25", "2027-04-09", "2027-04-23", "2027-05-11", "2027-05-25",
     "2027-06-08", "2027-06-23", "2027-07-07", "2027-07-21", "2027-08-04",
     "2027-08-18", "2027-09-01", "2027-09-16", "2027-09-29", "2027-10-19",
     "2027-11-02", "2027-11-16", "2027-11-30", "2027-12-14", "2027-12-28"
-].map((date, index) => ({ date: date, round: index + 1, total: 25, exact: false })));
+].map(date => ({ date: date })));
 
 /* ---------- 基础工具 ---------- */
 
@@ -107,13 +108,14 @@ function parsePriceTable(html) {
 /** 从金投网首页标题解析「油价预计上调 75 元/吨」 */
 /**
  * 从金投网页面取机构测算。
- * 标题括号里的日期是这条测算对应的调价窗口，必须与本轮窗口对齐才算数：
- * 精确对上记 confirmed，早于今天的属于上一轮直接丢弃，差几天的降级为 estimated。
+ * 标题括号里的日期是文章发布日，用它判断这条测算属于哪一轮：
+ * 只认「本轮窗口当天」到「窗口前 12 天」之间的条目。
+ * 更早的属于上一轮，更晚的属于下一轮，宁可显示待更新，也不能把别轮的幅度安到本轮。
  */
-function parseForecast(html, today, windowDate) {
-    const targetMonth = windowDate ? Number(windowDate.slice(5, 7)) : 0;
-    const targetDay = windowDate ? Number(windowDate.slice(8, 10)) : 0;
-    const todayValue = Date.parse(today);
+function parseForecast(html, windowDate) {
+    if (!windowDate) return null;
+    const windowValue = Date.parse(windowDate);
+    const year = Number(windowDate.slice(0, 4));
     const items = [];
     let cursor = -1;
     while ((cursor = html.indexOf("油价预计", cursor + 1)) >= 0) {
@@ -123,46 +125,37 @@ function parseForecast(html, today, windowDate) {
         const titleEnd = html.indexOf('"', cursor);
         const title = titleStart >= 0 && titleEnd > cursor ? html.slice(titleStart + 7, titleEnd) : "";
         const date = /\((\d{1,2})月(\d{1,2})日\)/.exec(title);
-        const month = date ? Number(date[1]) : 0;
-        const day = date ? Number(date[2]) : 0;
-        // 括号里的月日补上年份，用于判断是否已过期
-        let slot = null;
-        if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
-            const year = Number(today.slice(0, 4));
-            const guess = Date.UTC(year, month - 1, day);
-            slot = guess < todayValue - 200 * DAY ? Date.UTC(year + 1, month - 1, day) : guess;
-        }
+        if (!date) continue;
+        const month = Number(date[1]);
+        const day = Number(date[2]);
+        if (!(month >= 1 && month <= 12 && day >= 1 && day <= 31)) continue;
+        // 标题不带年份：先按窗口年份补，跨年的条目（1 月窗口配 12 月文章）再折回上一年
+        let slot = Date.UTC(year, month - 1, day);
+        if (slot > windowValue + 60 * DAY) slot = Date.UTC(year - 1, month - 1, day);
         items.push({
             direction: body[1],
             amount: body[2] ? Number(body[2]) : 0,
+            slot: slot,
             month: month,
-            day: day,
-            slot: slot
+            day: day
         });
         if (items.length >= 12) break;
     }
     if (!items.length) return null;
 
-    const decorate = (item, confirmed) => ({
-        direction: item.direction,
-        amount: item.amount,
-        confirmed: confirmed,
-        date: item.month ? item.month + "月" + item.day + "日" : ""
-    });
-
-    // 1) 精确对上本轮窗口
-    const exact = items.find(item => item.month === targetMonth && item.day === targetDay);
-    if (exact) return decorate(exact, true);
-
-    // 2) 窗口日期是推算的，允许 ±20 天内、且不早于今天的条目，但标为未确认
-    let fallback = null;
+    // 同一轮里取最新的一条，避免旧文重复出现
+    let match = null;
     for (const item of items) {
-        if (!item.slot || item.slot < todayValue) continue;
-        if (item.slot - todayValue > 20 * DAY) continue;
-        if (!fallback || Math.abs(item.slot - todayValue) < Math.abs(fallback.slot - todayValue)) fallback = item;
+        const age = (windowValue - item.slot) / DAY;
+        if (age < 0 || age > 12) continue;
+        if (!match || item.slot > match.slot) match = item;
     }
-    if (fallback) return decorate(fallback, false);
-    return null;
+    if (!match) return null;
+    return {
+        direction: match.direction,
+        amount: match.amount,
+        date: match.month + "月" + match.day + "日"
+    };
 }
 
 /** 解析东方财富的分省调价历史，返回 { 省份: [{date,p92,p95,d0}] } 日期升序 */
@@ -220,15 +213,48 @@ function buildSeries(rows, gradeKey, currentPrice) {
 }
 
 /**
- * 判断来源历史的最后一条能否当作「上一轮」：
- * 日期不能在未来，且与今天相差不超过 20 天（十个工作日再留出假期余量）；
- * 超出说明接口没跟上，宁可不出涨跌，也不能拿旧价比。
+ * 按生效日期确定轮次，价格只用来判断「报价表是否已经比历史新」：
+ * - 历史末条就是今天：来源已收录本轮，同一天只留一个点（价格以当前报价为准），涨跌比前一轮
+ * - 今天就是窗口日、历史还没录入：新价未生效，涨跌 = 当前报价 − 上一轮（相同即没调价，不出涨跌）
+ * - 报价比历史新：来源没跟上，涨跌 = 当前报价 − 末条，并把当前价接到末端
+ * - 其余情况历史末条就是当前生效的那一轮，涨跌取它相对前一轮的幅度
+ * 末条超过 20 天（来源停更）一律不出涨跌。
  */
-function comparableLast(series, today) {
-    if (!series.length) return null;
-    const last = series[series.length - 1];
+function resolveRound(series, today, price, pending) {
+    const live = price > 0 ? price : null;
+    const last = series.length ? series[series.length - 1] : null;
+    if (!last || last.date > today) return { series: series, delta: null };
+
+    const prev = series.length >= 2 ? series[series.length - 2] : null;
+
+    if (last.date === today) {
+        const merged = live !== null && Math.abs(live - last.price) >= 0.005
+            ? series.slice(0, -1).concat([{ date: today, price: live, live: true }])
+            : series;
+        return {
+            series: merged,
+            delta: prev ? merged[merged.length - 1].price - prev.price : null
+        };
+    }
+
     const age = Math.round((Date.parse(today) - Date.parse(last.date)) / DAY);
-    return age >= 0 && age <= 20 ? last : null;
+    if (age > 20) return { series: series, delta: null };
+
+    if (pending) {
+        return {
+            series: live === null ? series : series.concat([{ date: today, price: live, live: true }]),
+            delta: live === null ? null : live - last.price
+        };
+    }
+
+    if (live !== null && Math.abs(live - last.price) >= 0.005) {
+        return {
+            series: series.concat([{ date: today, price: live, live: true }]),
+            delta: live - last.price
+        };
+    }
+
+    return { series: series, delta: prev ? last.price - prev.price : null };
 }
 
 function sliceSeries(series, range, today) {
@@ -323,9 +349,8 @@ function compute(input) {
     const parsed = pricesText ? memo("prices", pricesText, () => parsePriceTable(pricesText)) : null;
 
     const forecastText = sources.forecast && sources.forecast.status === "ready" ? String(sources.forecast.text || "") : "";
-    const forecast = forecastText
-        ? memo("forecast", today + "#" + (window ? window.date : "") + "#" + forecastText,
-            () => parseForecast(forecastText, today, window ? window.date : ""))
+    const forecast = forecastText && window
+        ? memo("forecast", window.date + "#" + forecastText, () => parseForecast(forecastText, window.date))
         : null;
 
     const historyText = sources.history && sources.history.status === "ready" ? String(sources.history.text || "") : "";
@@ -350,19 +375,21 @@ function compute(input) {
     const days = window ? Math.round((Date.parse(window.date) - Date.parse(today)) / DAY) : null;
 
     const price = current ? current[grade.field] : null;
-    const raw = history && history[region] ? buildSeries(history[region], gradeKey, price) : [];
-
-    // 涨跌只跟「来源里能对得上的上一轮」比：历史已含本轮就比前一条，未含就比最后一条并补一个今天的点
-    const lastComparable = comparableLast(raw, today);
-    let full = raw;
+    const rowsOfRegion = history && history[region] ? history[region] : null;
+    let full = rowsOfRegion ? buildSeries(rowsOfRegion, gradeKey, price) : [];
     let delta = null;
-    if (lastComparable && price !== null && price > 0) {
-        if (Math.abs(price - lastComparable.price) >= 0.005) {
-            full = raw.concat([{ date: today, price: price, live: true }]);
-            delta = price - lastComparable.price;
-        } else if (raw.length >= 2) {
-            delta = lastComparable.price - raw[raw.length - 2].price;
+
+    if (gradeKey === "98") {
+        // 98# 曲线本身就是按「与 95# 同步调整」推算的，末端恒等于当前价，
+        // 所以涨跌只能借 95# 的轮次差，界面同步标「估算」
+        if (rowsOfRegion && current && current.p95 > 0) {
+            delta = resolveRound(buildSeries(rowsOfRegion, "95", current.p95), today, current.p95, days === 0).delta;
         }
+    } else {
+        // 涨跌只跟按生效日期确认过的上一轮比
+        const round = resolveRound(full, today, price, days === 0);
+        full = round.series;
+        delta = round.delta;
     }
 
     const range = RANGES.some(item => item.key === storage.range) ? storage.range : "6m";
@@ -639,10 +666,14 @@ function homeCanvas(state) {
     if (state.delta !== null && Math.abs(state.delta) >= 0.005) {
         const rising = state.delta > 0;
         const color = rising ? COLORS.up : COLORS.down;
-        block(nodes, EDGE - 82, 42, 82, 24, { fill: color + "26", r: 12 });
-        nodes.push(text((rising ? "↑ " : "↓ ") + Math.abs(state.delta).toFixed(2), EDGE - 41, 58, 11, {
-            align: "center", weight: 700, fill: color, max_width: 72,
-            hover: { hint: "较上一轮调价" + (rising ? "上调 " : "下调 ") + Math.abs(state.delta).toFixed(2) + " 元/升" }
+        // 98# 的涨跌由 95# 同步调整推算，数值旁必须写明估算
+        const estimated = state.gradeKey === "98";
+        const label = (rising ? "↑ " : "↓ ") + Math.abs(state.delta).toFixed(2) + (estimated ? " 估算" : "");
+        const boxWidth = estimated ? 94 : 82;
+        block(nodes, EDGE - boxWidth, 42, boxWidth, 24, { fill: color + "26", r: 12 });
+        nodes.push(text(label, EDGE - boxWidth / 2, 58, estimated ? 10 : 11, {
+            align: "center", weight: 700, fill: color, max_width: boxWidth - 8,
+            hover: { hint: "较上一轮调价" + (rising ? "上调 " : "下调 ") + Math.abs(state.delta).toFixed(2) + " 元/升" + (estimated ? "（按 95# 同步调整估算）" : "") }
         }));
     } else if (state.cumulative !== null && Math.abs(state.cumulative) >= 0.005) {
         const rising = state.cumulative > 0;
@@ -661,10 +692,9 @@ function homeCanvas(state) {
 
     nodes.push({ line: [PAD, 96, EDGE, 96], stroke: "$track", width: 1 });
 
-    // 下一轮调价；窗口日期属于推算的，一律加「预计」
+    // 下一轮调价：拿不到本轮公告，日期一律按「预计」表述
     if (state.window) {
         const tonight = state.days === 0;
-        const exact = state.window.exact !== false;
         let cursor = PAD;
         if (!tonight) {
             nodes.push(text("还有", cursor, 122, 10, { fill: "$muted" }));
@@ -673,13 +703,13 @@ function homeCanvas(state) {
         if (tonight) {
             nodes.push(text("今晚", cursor, 122, 15, { weight: 800, fill: "$accent" }));
             cursor += textWidth("今晚", 15) + 5;
-            nodes.push(text(exact ? "24 时生效" : "预计 24 时生效", cursor, 122, 9.5, { fill: "$dim" }));
+            nodes.push(text("预计 24 时生效", cursor, 122, 9.5, { fill: "$dim" }));
         } else {
             nodes.push(text(String(state.days), cursor, 122, 17, { weight: 800, fill: "$accent" }));
             cursor += textWidth(String(state.days), 17) + 3;
             nodes.push(text("天", cursor, 122, 10, { fill: "$muted" }));
             cursor += textWidth("天", 10) + 8;
-            nodes.push(text((exact ? "·  " : "·  预计 ") + monthDay(state.window.date) + " 24 时", cursor, 122, 9.5, { fill: "$dim" }));
+            nodes.push(text("·  预计 " + monthDay(state.window.date) + " 24 时", cursor, 122, 9.5, { fill: "$dim" }));
         }
     } else {
         nodes.push(text("调价窗口待更新", PAD, 122, 11, { fill: "$muted" }));
@@ -881,7 +911,8 @@ function allCanvas(state) {
 
 function toPinned(state) {
     if (!state.current) return null;
-    const delta = state.delta === null || Math.abs(state.delta) < 0.005
+    // 98# 的涨跌是推算值，常驻位只放价格，避免把估算值当实数
+    const delta = state.gradeKey === "98" || state.delta === null || Math.abs(state.delta) < 0.005
         ? ""
         : (state.delta > 0 ? " ↑" : " ↓") + Math.abs(state.delta).toFixed(2);
     return {
@@ -896,11 +927,12 @@ function refresh(input) {
     const ready = state.rows.length > 0;
     const f = state.forecast;
     const price = state.current ? state.current[state.grade.field] : 0;
+    const estimate = state.gradeKey === "98" ? "（估算）" : "";
     const summary = !ready
         ? "请授权油价数据源"
         : price > 0
             ? state.region + " " + state.grade.label + " " + money(price) + " 元/升" +
-              (state.delta !== null && Math.abs(state.delta) >= 0.005 ? "，较上轮" + (state.delta > 0 ? "涨 " : "降 ") + Math.abs(state.delta).toFixed(2) : "") +
+              (state.delta !== null && Math.abs(state.delta) >= 0.005 ? "，较上轮" + (state.delta > 0 ? "涨 " : "降 ") + Math.abs(state.delta).toFixed(2) + estimate : "") +
               (state.liter ? "；下轮预计" + f.direction + " " + state.liter.low.toFixed(2) + "–" + state.liter.high.toFixed(2) + " 元/升" : "")
             : state.region + " 暂无 " + state.grade.label + " 报价";
 
@@ -941,16 +973,16 @@ function windowNotice(state) {
     // state.offset 固定为 480，无论宿主用什么系统时区，20:00 都按北京时间算
     const minutes = (((state.now + state.offset * 60000) % DAY) + DAY) % DAY / 60000;
     if (minutes < 20 * 60) return undefined;
-    const exact = state.window.exact !== false;
     const f = state.forecast;
-    const confirmed = f && f.confirmed;
+    // 没有拿到本轮测算，就没有任何可以引用给用户看的幅度，只提示窗口
     return {
         id: "window-" + state.window.date,
-        title: exact ? "今晚 24 时油价调整" : "预计今晚 24 时有调价窗口",
+        title: f ? "今晚 24 时油价调整（预计）" : "预计今晚 24 时有调价窗口",
         body: f && state.liter
-            ? (confirmed ? "预计" : "机构测算，尚未确认本轮：预计") + f.direction + " " +
-              state.liter.low.toFixed(2) + "–" + state.liter.high.toFixed(2) + " 元/升，顺路加油"
-            : exact ? "本轮调价窗口今晚开启" : "窗口日期为推算，以发改委公告为准"
+            ? "机构测算，预计" + f.direction + " " +
+              state.liter.low.toFixed(2) + "–" + state.liter.high.toFixed(2) + " 元/升" +
+              (state.gradeKey === "98" ? "（按 95# 估算）" : "") + "，顺路加油"
+            : "窗口日期为预计，幅度以发改委公告为准"
     };
 }
 
