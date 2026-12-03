@@ -140,6 +140,12 @@ function isoWeekday(iso) {
     return day === 0 ? 7 : day;
 }
 
+function isoAddDays(iso, days) {
+    const base = Date.parse(iso);
+    if (!Number.isFinite(base)) return "";
+    return new Date(base + days * 86400000).toISOString().slice(0, 10);
+}
+
 function dateText(iso) {
     const base = Date.parse(iso);
     if (!Number.isFinite(base)) return "";
@@ -264,7 +270,8 @@ function refresh(input) {
     const week = manualWeek > 0 ? manualWeek : weekNumber(settings.term_start || "", todayIso);
     const totalWeeks = Math.max(1, Math.min(60, Number(settings.total_weeks) || 18));
     const termStartIso = String(settings.term_start || "").trim();
-    const termEndIso = String(settings.term_end || "").trim();
+    const termEndIso = String(settings.term_end || "").trim()
+        || (termStartIso ? isoAddDays(termStartIso, totalWeeks * 7 - 1) : "");
     const beforeTerm = termStartIso !== "" && todayIso < termStartIso;
     const semesterOver = week > totalWeeks || (termEndIso !== "" && todayIso > termEndIso);
     const weekdayName = WEEK_NAMES[now.weekday - 1];
