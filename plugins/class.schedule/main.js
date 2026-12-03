@@ -111,31 +111,58 @@ function coursesOn(courses, weekday, week, totalWeeks) {
         .sort((left, right) => left.start - right.start);
 }
 
-function findNextStudyDay(courses, weekday, week, totalWeeks) {
+function findNextStudyDay(courses, fromIso, fromWeekday, week, totalWeeks, termEndIso, includeToday) {
+    const base = Date.parse(fromIso);
+    if (!Number.isFinite(base)) return null;
     const limit = totalWeeks > 0 ? totalWeeks : 18;
-    const span = Math.max(7, (limit - week + 1) * 7);
-    for (let offset = 1; offset <= Math.min(span, 70); offset++) {
-        const index = weekday - 1 + offset;
+    const maxDays = Math.min(400, (limit - week + 1) * 7 + 7);
+    const startOffset = includeToday ? 0 : 1;
+    for (let offset = startOffset; offset <= maxDays; offset++) {
+        const target = new Date(base + offset * 86400000);
+        const iso = target.toISOString().slice(0, 10);
+        if (termEndIso !== "" && iso > termEndIso) return null;
+        const index = fromWeekday - 1 + offset;
         const targetWeekday = (index % 7) + 1;
         const targetWeek = week + Math.floor(index / 7);
-        if (targetWeek > limit) break;
+        if (targetWeek > limit) return null;
         const list = coursesOn(courses, targetWeekday, targetWeek, limit);
         if (list.length) {
-            return { offset, weekday: targetWeekday, week: targetWeek, list };
+            return { offset, weekday: targetWeekday, week: targetWeek, list, date: iso };
         }
     }
     return null;
 }
 
-function dayShort(info) {
-    const day = "周" + DAY_CHARS[info.weekday - 1];
-    if (info.offset === 1) return "明天";
-    return info.offset >= 7 ? "下周" + day.slice(1) : day;
+function isoWeekday(iso) {
+    const base = Date.parse(iso);
+    if (!Number.isFinite(base)) return 0;
+    const day = new Date(base).getUTCDay();
+    return day === 0 ? 7 : day;
 }
 
-function dayHeadline(info) {
+function dateText(iso) {
+    const base = Date.parse(iso);
+    if (!Number.isFinite(base)) return "";
+    const date = new Date(base);
+    return (date.getUTCMonth() + 1) + "月" + date.getUTCDate() + "日";
+}
+
+function dayShort(info, todayIso) {
+    if (!info || !info.date) return "";
     const day = "周" + DAY_CHARS[info.weekday - 1];
-    return info.offset === 1 ? "明天 · " + day : dayShort(info);
+    const diff = Math.round((Date.parse(info.date) - Date.parse(todayIso)) / 86400000);
+    if (diff === 0) return "今天 " + day;
+    if (diff === 1) return "明天 " + day;
+    return dateText(info.date) + " " + day;
+}
+
+function dayHeadline(info, todayIso) {
+    if (!info || !info.date) return "下节课";
+    const day = "周" + DAY_CHARS[info.weekday - 1];
+    const diff = Math.round((Date.parse(info.date) - Date.parse(todayIso)) / 86400000);
+    if (diff === 0) return "今天 · " + day;
+    if (diff === 1) return "明天 · " + day;
+    return dateText(info.date) + " " + day;
 }
 
 function label(value, x, y, size, options) {
@@ -168,7 +195,8 @@ function courseRow(course, top, minutes, hitAction, dayTag) {
 }
 
 function buildCanvas(state) {
-    const { todays, minutes, week, weekdayName, nextInfo, view, semesterTitle, semesterOver } = state;
+    const { todays, minutes, week, weekdayName, nextInfo, view, semesterTitle,
+        semesterOver, beforeTerm, todayIso } = state;
 
     if (view === "tomorrow" && nextInfo) {
         const rows = nextInfo.list.slice(0, 5);
@@ -177,8 +205,8 @@ function buildCanvas(state) {
         const shell = { rect: [0, 0, 387, height], r: 14, fill: "$bg" };
         shell.hit = { action: "back-today" };
         nodes.push(shell);
-        nodes.push(label(dayHeadline(nextInfo), 0, 16, 14,
-            { weight: 700, fill: "$text" }));
+        nodes.push(label(dayHeadline(nextInfo, todayIso), 0, 16, 13,
+            { weight: 700, fill: "$text", max_width: 250 }));
         let y = 30;
         rows.forEach(course => {
             nodes.push.apply(nodes, courseRow(course, y, minutes, "back-today", "明天"));
@@ -200,8 +228,8 @@ function buildCanvas(state) {
         });
     } else {
         nodes.push({ rect: [0, y, 387, 44], r: 12, fill: "$card" });
-        nodes.push(label(semesterOver ? "学期已结束" : "今天没课", 194, y + 28, 12,
-            { align: "center", fill: "$muted" }));
+        nodes.push(label(beforeTerm ? "学期未开始" : (semesterOver ? "学期已结束" : "今天没课"),
+            194, y + 28, 12, { align: "center", fill: "$muted" }));
         y += 50;
     }
 
@@ -211,7 +239,7 @@ function buildCanvas(state) {
         nodes.push(block);
         nodes.push({ icon: "moon", rect: [15, y + 17, 14, 14],
             stroke: "$accent", width: 1.2, cap: "round" });
-        const prefix = dayShort(nextInfo);
+        const prefix = dayShort(nextInfo, todayIso);
         const first = nextInfo.list[0];
         nodes.push(label(prefix + " " + clockText(first.start), 40, y + 22, 12,
             { weight: 700, fill: "$text" }));
@@ -235,8 +263,10 @@ function refresh(input) {
     const manualWeek = Number(settings.current_week || 0);
     const week = manualWeek > 0 ? manualWeek : weekNumber(settings.term_start || "", todayIso);
     const totalWeeks = Math.max(1, Math.min(60, Number(settings.total_weeks) || 18));
-    const termEnd = String(settings.term_end || "").trim();
-    const semesterOver = week > totalWeeks || (termEnd !== "" && todayIso > termEnd);
+    const termStartIso = String(settings.term_start || "").trim();
+    const termEndIso = String(settings.term_end || "").trim();
+    const beforeTerm = termStartIso !== "" && todayIso < termStartIso;
+    const semesterOver = week > totalWeeks || (termEndIso !== "" && todayIso > termEndIso);
     const weekdayName = WEEK_NAMES[now.weekday - 1];
     const courses = readCourses(settings, overrides);
 
@@ -263,13 +293,19 @@ function refresh(input) {
         };
     }
 
-    const todays = semesterOver ? [] : coursesOn(courses, now.weekday, week, totalWeeks);
+    const todays = (semesterOver || beforeTerm) ? [] : coursesOn(courses, now.weekday, week, totalWeeks);
     const ongoing = todays.find(course => course.start <= minutes && minutes < course.end);
     const upcoming = todays.find(course => course.start > minutes);
     const lead = Math.max(0, Number(settings.lead_min || 0));
-    const nextInfo = ongoing || upcoming || semesterOver
-        ? null
-        : findNextStudyDay(courses, now.weekday, week, totalWeeks);
+    let nextInfo = null;
+    if (!ongoing && !upcoming && !semesterOver) {
+        if (beforeTerm) {
+            const startWeekday = isoWeekday(termStartIso) || 1;
+            nextInfo = findNextStudyDay(courses, termStartIso, startWeekday, 1, totalWeeks, termEndIso, true);
+        } else {
+            nextInfo = findNextStudyDay(courses, todayIso, now.weekday, week, totalWeeks, termEndIso, false);
+        }
+    }
 
     const view = storage.showTomorrow && nextInfo ? "tomorrow" : "today";
 
@@ -282,9 +318,11 @@ function refresh(input) {
             ? upcoming.name + " " + remain + " 分钟后上课"
             : "下一节 " + upcoming.name + " " + clockText(upcoming.start);
     } else if (nextInfo) {
-        const prefix = dayShort(nextInfo);
-        const head = todays.length ? "今天已结束" : "今天没课";
-        summary = head + " · " + prefix + " " + clockText(nextInfo.list[0].start) + " " + nextInfo.list[0].name;
+        const head = beforeTerm ? "学期未开始" : (todays.length ? "今天已结束" : "今天没课");
+        summary = head + " · " + dayShort(nextInfo, todayIso) + " "
+            + clockText(nextInfo.list[0].start) + " " + nextInfo.list[0].name;
+    } else if (beforeTerm) {
+        summary = "学期未开始";
     } else if (semesterOver) {
         summary = "学期已结束";
     } else if (todays.length) {
@@ -319,7 +357,9 @@ function refresh(input) {
         };
     } else {
         pinned = {
-            text: nextInfo ? (nextInfo.offset === 1 ? "明天首节" : "下节课") : "下节课",
+            text: nextInfo
+                ? (beforeTerm ? "开学首节" : (nextInfo.offset === 1 ? "明天首节" : "下节课"))
+                : "下节课",
             value: clockText(pinTarget.start),
             icon: "calendar"
         };
@@ -332,7 +372,7 @@ function refresh(input) {
             summary
         },
         canvas: buildCanvas({ todays, minutes, week, weekdayName, nextInfo, view,
-            semesterTitle: settings.semester_title || "", semesterOver }),
+            semesterTitle: settings.semester_title || "", semesterOver, beforeTerm, todayIso }),
         pinned,
         storage: Object.assign({}, storage, {
             lastDay: todayIso,

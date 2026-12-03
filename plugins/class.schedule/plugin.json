@@ -22,15 +22,15 @@
   "settings": [
     {
       "key": "semester_title",
-      "label": "学期名称",
+      "label": "课表标题",
       "type": "text",
-      "default": "研究生一年级上学期"
+      "default": "我的课表"
     },
     {
       "key": "term_start",
       "label": "学期首周周一",
       "type": "date",
-      "default": "2026-09-14"
+      "default": "2026-09-07"
     },
     {
       "key": "current_week",
