@@ -1,0 +1,913 @@
+/**
+ * 今日油价 · 岛仔插件
+ * 全国 31 省 92/95/98/0# 最高零售限价、历次调价窗口的真实价格曲线、
+ * 全国比价排行、下一轮调价窗口与机构测算区间。
+ * 数据源：今日油价查询（当前价）、金投网（机构测算）、东方财富（分省调价历史）。
+ */
+
+const DAY = 86400000;
+const PAGE_SIZE = 8;
+const PROVINCES = [
+    "北京", "上海", "天津", "重庆", "广东", "浙江", "江苏", "山东", "四川", "河南",
+    "湖北", "湖南", "福建", "安徽", "河北", "陕西", "辽宁", "黑龙江", "山西", "江西",
+    "云南", "贵州", "广西", "海南", "内蒙古", "吉林", "甘肃", "新疆", "宁夏", "青海", "西藏"
+];
+const GRADES = {
+    "92": { label: "92#", field: "p92", diesel: false },
+    "95": { label: "95#", field: "p95", diesel: false },
+    "98": { label: "98#", field: "p98", diesel: false },
+    "0": { label: "0#", field: "d0", diesel: true }
+};
+const RANGES = [
+    { key: "3m", label: "3月", months: 3 },
+    { key: "6m", label: "6月", months: 6 },
+    { key: "all", label: "今年", months: 0 }
+];
+const COLORS = {
+    up: "#E5484D",
+    down: "#1F9D63",
+    warn: "#D97706"
+};
+
+const WINDOWS = [
+    { date: "2026-12-10", round: 24, total: 25 },
+    { date: "2026-12-24", round: 25, total: 25 }
+].concat([
+    "2027-01-08", "2027-01-22", "2027-02-04", "2027-02-25", "2027-03-11",
+    "2027-03-25", "2027-04-09", "2027-04-23", "2027-05-11", "2027-05-25",
+    "2027-06-08", "2027-06-23", "2027-07-07", "2027-07-21", "2027-08-04",
+    "2027-08-18", "2027-09-01", "2027-09-16", "2027-09-29", "2027-10-19",
+    "2027-11-02", "2027-11-16", "2027-11-30", "2027-12-14", "2027-12-28"
+].map((date, index) => ({ date: date, round: index + 1, total: 25 })));
+
+/* ---------- 基础工具 ---------- */
+
+function text(value, x, y, size, options) {
+    return Object.assign({ text: String(value), at: [x, y], size: size }, options || {});
+}
+
+function money(value) {
+    return Number(value).toFixed(2);
+}
+
+function textWidth(value, size) {
+    let width = 0;
+    for (const char of String(value)) {
+        width += /[0-9A-Za-z.%+\-–]/.test(char) ? 0.58 : 1;
+    }
+    return width * size;
+}
+
+function fitSize(value, width, preferred, minimum) {
+    const raw = textWidth(value, preferred);
+    if (raw <= width) return preferred;
+    return Math.max(minimum || 8, Math.floor((width / raw) * preferred));
+}
+
+function monthDay(iso) {
+    return iso ? iso.slice(5, 7) + "/" + iso.slice(8, 10) : "";
+}
+
+/** 轴上的短日期，去掉前导零，省出横向空间给更多刻度 */
+function shortDay(iso) {
+    return iso ? Number(iso.slice(5, 7)) + "/" + Number(iso.slice(8, 10)) : "";
+}
+
+/* ---------- 数据解析 ---------- */
+
+/** 解析今日油价查询的全国表格 */
+function parsePriceTable(html) {
+    const rows = [];
+    const first = html.indexOf("<td>北京</td>");
+    const start = first >= 0 ? html.lastIndexOf("<tr", first) : -1;
+    const tableEnd = first >= 0 ? html.indexOf("</table>", first) : -1;
+    const chunk = start >= 0 ? html.slice(start, tableEnd > 0 ? tableEnd : start + 24000) : html;
+    const pattern = /<tr[^>]*>\s*<td>([^<]{2,6})<\/td>\s*<td>([0-9.]+)<\/td>\s*<td>([0-9.]+)<\/td>\s*<td>([0-9.]+)<\/td>\s*<td>([0-9.]+)<\/td>/g;
+    let match;
+    while ((match = pattern.exec(chunk)) !== null) {
+        const name = match[1].trim();
+        if (!PROVINCES.includes(name)) continue;
+        const row = {
+            name: name,
+            p92: Number(match[2]),
+            p95: Number(match[3]),
+            p98: Number(match[4]),
+            d0: Number(match[5])
+        };
+        if (row.p92 > 0 && row.p95 > 0 && row.p98 > 0 && row.d0 > 0) rows.push(row);
+    }
+    let stampAt = html.indexOf("oil-price-update-time");
+    if (stampAt < 0) stampAt = html.indexOf("更新时间");
+    const stamp = stampAt >= 0 ? html.slice(stampAt, stampAt + 160) : "";
+    const updated = /(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})/.exec(stamp);
+    return { rows: rows, updatedAt: updated ? updated[1] : "" };
+}
+
+/** 从金投网首页标题解析「油价预计上调 75 元/吨」 */
+function parseForecast(html, today) {
+    const todayMonth = Number(today.slice(5, 7));
+    const todayDay = Number(today.slice(8, 10));
+    const items = [];
+    let cursor = -1;
+    while ((cursor = html.indexOf("油价预计", cursor + 1)) >= 0) {
+        const body = /油价预计\s*(上调|下调|搁浅)\s*(\d+(?:\.\d+)?)?\s*元\/吨/.exec(html.slice(cursor, cursor + 80));
+        if (!body) continue;
+        const titleStart = html.lastIndexOf('title="', cursor);
+        const titleEnd = html.indexOf('"', cursor);
+        const title = titleStart >= 0 && titleEnd > cursor ? html.slice(titleStart + 7, titleEnd) : "";
+        const date = /\((\d{1,2})月(\d{1,2})日\)/.exec(title);
+        const month = date ? Number(date[1]) : 0;
+        const day = date ? Number(date[2]) : 0;
+        items.push({
+            direction: body[1],
+            amount: body[2] ? Number(body[2]) : 0,
+            month: month,
+            day: day,
+            fresh: month === todayMonth && day === todayDay,
+            date: month ? month + "月" + day + "日" : ""
+        });
+        if (items.length >= 8) break;
+    }
+    if (!items.length) {
+        const plain = /油价预计\s*(上调|下调|搁浅)\s*(\d+(?:\.\d+)?)?\s*元\/吨/.exec(html);
+        if (!plain) return null;
+        return { direction: plain[1], amount: plain[2] ? Number(plain[2]) : 0, date: "", fresh: false };
+    }
+    return items.find(item => item.fresh) || items[0];
+}
+
+/** 解析东方财富的分省调价历史，返回 { 省份: [{date,p92,p95,d0}] } 日期升序 */
+function parseHistory(raw) {
+    if (!raw) return null;
+    let payload;
+    try {
+        payload = JSON.parse(String(raw));
+    } catch (error) {
+        return null;
+    }
+    const body = payload && payload.result;
+    const list = body && Array.isArray(body.data) ? body.data : null;
+    if (!list || !list.length) return null;
+    const bucket = {};
+    for (const item of list) {
+        const city = String(item.CITYNAME || "").trim();
+        const date = String(item.DIM_DATE || "").slice(0, 10);
+        if (date.length !== 10 || !PROVINCES.includes(city)) continue;
+        const row = {
+            date: date,
+            p92: Number(item.V92) || 0,
+            p95: Number(item.V95) || 0,
+            d0: Number(item.V0) || 0
+        };
+        if (row.p92 <= 0 && row.p95 <= 0) continue;
+        (bucket[city] || (bucket[city] = [])).push(row);
+    }
+    const result = {};
+    for (const city of Object.keys(bucket)) {
+        const seen = {};
+        const rows = bucket[city].filter(row => (seen[row.date] ? false : (seen[row.date] = true)));
+        rows.sort((left, right) => left.date < right.date ? -1 : 1);
+        if (rows.length >= 3) result[city] = rows;
+    }
+    return Object.keys(result).length ? result : null;
+}
+
+/**
+ * 把某省历史整理成当前油品的价格序列。
+ * 98# 在历史表里没有，用「与 95# 同步调整」换算：98 现价 + (95 历史 − 95 现价)。
+ */
+function buildSeries(rows, gradeKey, currentPrice) {
+    if (!rows || rows.length < 3) return [];
+    const field = gradeKey === "0" ? "d0" : gradeKey === "92" ? "p92" : "p95";
+    const series = rows
+        .filter(row => row[field] > 0)
+        .map(row => ({ date: row.date, price: row[field] }));
+    if (series.length < 3) return [];
+    if (gradeKey === "98" && currentPrice) {
+        const base95 = series[series.length - 1].price;
+        for (const point of series) point.price = currentPrice + (point.price - base95);
+    } else if (currentPrice) {
+        const drift = currentPrice - series[series.length - 1].price;
+        if (Math.abs(drift) > 0.02) {
+            for (const point of series) point.price += drift;
+        }
+    }
+    return series;
+}
+
+function sliceSeries(series, range, today) {
+    if (!series.length) return [];
+    const config = RANGES.find(item => item.key === range);
+    if (!config || !config.months) return series;
+    const limit = Date.parse(today) - config.months * 30 * DAY;
+    const picked = series.filter(point => Date.parse(point.date) >= limit);
+    return picked.length >= 3 ? picked : series.slice(-3);
+}
+
+function normalizeProvince(value) {
+    const name = String(value || "").trim().replace(/省|市|自治区|维吾尔|壮族|回族|特别行政区/g, "");
+    if (PROVINCES.includes(name)) return name;
+    const found = PROVINCES.find(province => name.indexOf(province) === 0 || province.indexOf(name) === 0);
+    return found || "";
+}
+
+function nextWindow(today) {
+    for (const window of WINDOWS) {
+        if (window.date >= today) return window;
+    }
+    return null;
+}
+
+function nationalStats(rows, field, region) {
+    const values = rows.map(row => ({ name: row.name, value: row[field] })).filter(item => item.value > 0);
+    if (!values.length) return null;
+    const sorted = rows
+        .filter(row => row[field] > 0)
+        .sort((left, right) => right[field] - left[field])
+        .map(row => Object.assign({}, row, { value: row[field] }));
+    const total = values.reduce((sum, item) => sum + item.value, 0);
+    const index = sorted.findIndex(item => item.name === region);
+    return {
+        avg: total / values.length,
+        max: sorted[0],
+        min: sorted[sorted.length - 1],
+        rank: index + 1,
+        total: values.length,
+        sorted: sorted
+    };
+}
+
+function forecastLiter(amount, diesel) {
+    if (!amount) return null;
+    return {
+        low: amount / (diesel ? 1250 : 1400),
+        high: amount / (diesel ? 1050 : 1100)
+    };
+}
+
+function riskOf(forecast) {
+    if (!forecast) return { label: "", tone: "muted" };
+    if (forecast.direction === "搁浅" || !forecast.amount) return { label: "不足 50 元/吨，或搁浅", tone: "muted" };
+    const gap = Math.round(forecast.amount) - 50;
+    if (gap >= 0) {
+        return { label: "超调价线 " + gap + " 元/吨", tone: forecast.direction === "上调" ? "up" : "down" };
+    }
+    return { label: "距调价线 " + Math.abs(gap) + " 元/吨", tone: "warn" };
+}
+
+/* ---------- 状态计算 ---------- */
+
+// 数据源在同一进程里通常不变，解析结果按内容签名缓存，切页/切油品时不再重复解析
+const PARSED = {};
+
+function memo(kind, text, build) {
+    const signature = text.length + "|" + text.slice(0, 32) + "|" + text.slice(-32);
+    const slot = PARSED[kind];
+    if (slot && slot.signature === signature) return slot.value;
+    const value = build();
+    PARSED[kind] = { signature: signature, value: value };
+    return value;
+}
+
+function compute(input) {
+    const settings = input.settings || {};
+    const storage = input.storage || {};
+    const sources = input.sources || {};
+    const now = Number.isFinite(Number(input.now)) ? Number(input.now) : Date.now();
+    const offset = input.tz && Number.isFinite(input.tz.offset_minutes) ? input.tz.offset_minutes : 480;
+    const today = new Date(now + offset * 60000).toISOString().slice(0, 10);
+
+    const pricesText = sources.prices && sources.prices.status === "ready" ? String(sources.prices.text || "") : "";
+    const parsed = pricesText ? memo("prices", pricesText, () => parsePriceTable(pricesText)) : null;
+
+    const forecastText = sources.forecast && sources.forecast.status === "ready" ? String(sources.forecast.text || "") : "";
+    const forecast = forecastText
+        ? memo("forecast", today + "#" + forecastText, () => parseForecast(forecastText, today))
+        : null;
+
+    const historyText = sources.history && sources.history.status === "ready" ? String(sources.history.text || "") : "";
+    const history = historyText ? memo("history", historyText, () => parseHistory(historyText)) : null;
+
+    const rows = parsed ? parsed.rows : [];
+
+    // 设置改了就以设置为准，点选列表才是临时覆盖。
+    const baseRegion = normalizeProvince(settings.province) || "北京";
+    const baseGrade = GRADES[settings.grade] ? settings.grade : "92";
+    const sameBase = storage.baseRegion === baseRegion && storage.baseGrade === baseGrade;
+    const picked = sameBase ? storage.pickRegion : "";
+    const pickedGrade = sameBase ? storage.pickGrade : "";
+
+    let region = rows.some(row => row.name === picked) ? picked : baseRegion;
+    if (!rows.some(row => row.name === region)) region = rows.length ? rows[0].name : baseRegion;
+
+    const gradeKey = GRADES[pickedGrade] ? pickedGrade : baseGrade;
+    const grade = GRADES[gradeKey];
+
+    const current = rows.find(row => row.name === region) || null;
+    const stats = rows.length ? nationalStats(rows, grade.field, region) : null;
+    const window = nextWindow(today);
+    const days = window ? Math.round((Date.parse(window.date) - Date.parse(today)) / DAY) : null;
+
+    const price = current ? current[grade.field] : null;
+    const full = history && history[region] ? buildSeries(history[region], gradeKey, price) : [];
+    const range = RANGES.some(item => item.key === storage.range) ? storage.range : "6m";
+    const series = sliceSeries(full, range, today);
+
+    const prev = series.length >= 2 ? series[series.length - 2].price : null;
+    const delta = prev !== null && price !== null ? price - prev : null;
+    const cumulative = full.length >= 2 ? full[full.length - 1].price - full[0].price : null;
+
+    const tank = Math.max(20, Math.min(200, Number(settings.tank) || 50));
+    const liter = forecast && forecast.amount ? forecastLiter(forecast.amount, grade.diesel) : null;
+    const tankCost = liter ? (liter.low + liter.high) / 2 * tank : null;
+
+    return {
+        today: today,
+        now: now,
+        offset: offset,
+        region: region,
+        gradeKey: gradeKey,
+        grade: grade,
+        tank: tank,
+        rows: rows,
+        updatedAt: parsed ? parsed.updatedAt : "",
+        current: current,
+        stats: stats,
+        forecast: forecast,
+        window: window,
+        days: days,
+        delta: delta,
+        series: series,
+        full: full,
+        range: range,
+        cumulative: cumulative,
+        liter: liter,
+        tankCost: tankCost,
+        risk: riskOf(forecast),
+        page: Math.max(0, Number(storage.page) || 0),
+        view: storage.view === "all" ? "all" : "home",
+        storage: {
+            baseRegion: baseRegion,
+            baseGrade: baseGrade,
+            pickRegion: region,
+            pickGrade: gradeKey,
+            page: Math.max(0, Number(storage.page) || 0),
+            view: storage.view === "all" ? "all" : "home",
+            range: range,
+            rank: stats ? stats.rank : 0
+        }
+    };
+}
+
+/* ---------- 画布：宽 390，左右内边距 14，内容区 14–376 ---------- */
+
+const PAD = 14;
+const EDGE = 376;
+const WIDTH = EDGE - PAD;
+const ACCENT_HEX = "#E4572E";
+
+function block(nodes, x, y, width, height, options) {
+    const opts = options || {};
+    nodes.push({
+        rect: [x, y, width, height],
+        r: opts.r === undefined ? 8 : opts.r,
+        fill: opts.fill || "$card",
+        hover: opts.action ? { fill: "$track" } : undefined,
+        animate: opts.action ? { ms: 160 } : undefined,
+        hit: opts.action ? { action: opts.action } : undefined
+    });
+}
+
+function segmented(nodes, items, active, x, y, width, height, prefix) {
+    const step = width / items.length;
+    nodes.push({ rect: [x, y, width, height], r: 8, fill: "$card" });
+    items.forEach((item, index) => {
+        const left = x + step * index;
+        const on = item.key === active;
+        nodes.push({
+            id: prefix + "-" + item.key,
+            rect: [left + 2, y + 2, step - 4, height - 4],
+            r: 6,
+            fill: on ? "$accent" : "#00000000",
+            hover: on ? undefined : { fill: "$track" },
+            animate: { ms: 160 },
+            hit: { action: prefix + "-" + item.key }
+        });
+        nodes.push(text(item.label, left + step / 2, y + 16, 10.5, {
+            align: "center",
+            weight: on ? 700 : 400,
+            fill: on ? "#FFFFFF" : "$muted"
+        }));
+    });
+}
+
+/** 时间范围切换：轻胶囊分段，选中项用 accent 淡底，避免下划线压在字上 */
+function rangeTabs(nodes, active, x, y, width, height) {
+    const step = width / RANGES.length;
+    nodes.push({ rect: [x, y, width, height], r: height / 2, fill: "$card" });
+    RANGES.forEach((item, index) => {
+        const on = item.key === active;
+        const left = x + step * index;
+        nodes.push({
+            id: "range-" + item.key,
+            rect: [left + 1.5, y + 1.5, step - 3, height - 3],
+            r: (height - 3) / 2,
+            fill: on ? ACCENT_HEX + "2E" : "#00000000",
+            hover: on ? undefined : { fill: "$track" },
+            animate: { ms: 180 },
+            hit: { action: "range-" + item.key }
+        });
+        nodes.push(text(item.label, left + step / 2, y + height / 2 + 3.4, 9.5, {
+            align: "center",
+            weight: on ? 700 : 400,
+            fill: on ? "$accent" : "$muted"
+        }));
+    });
+}
+
+/** 纵轴取整：把上下界落到 0.02/0.05/0.1… 这类整齐刻度上，避免出现 6.87 这种怪数字 */
+function niceBounds(min, max) {
+    const span = Math.max(max - min, 0.03);
+    const steps = [0.02, 0.05, 0.1, 0.2, 0.25, 0.5, 1];
+    let step = steps[steps.length - 1];
+    for (const candidate of steps) {
+        if (span / candidate <= 2.6) { step = candidate; break; }
+    }
+    let low = Math.floor(min / step) * step;
+    let high = Math.ceil(max / step) * step;
+    if (high - max < span * 0.02) high += step;
+    if (min - low < span * 0.02) low -= step;
+    return { low: Number(low.toFixed(2)), high: Number(high.toFixed(2)), step: step };
+}
+
+/** 横轴刻度：均匀取样，首尾必标，且保证最小间距，避免日期糊在一起 */
+function tickIndexes(count, span) {
+    const last = count - 1;
+    const gap = span / Math.max(1, last);
+    let stride = Math.max(1, Math.ceil(32 / gap));
+    while (stride > 1 && gap * stride < 30) stride -= 1;
+    const list = [];
+    for (let index = 0; index < count; index += stride) list.push(index);
+    if (list[list.length - 1] !== last) {
+        if ((last - list[list.length - 1]) * gap < 24) list.pop();
+        list.push(last);
+    }
+    return list;
+}
+
+/** 历次调价窗口的价格曲线：纵轴刻度 + 面积 + 折线 + 窗口节点 + 末端光点 + 逐点 hover */
+function historyChart(nodes, series, top, height, key) {
+    const left = PAD;
+    const right = EDGE - 30;
+    const width = right - left;
+    const bottom = top + height;
+    const prices = series.map(point => point.price);
+    const bounds = niceBounds(Math.min.apply(null, prices), Math.max.apply(null, prices));
+    const low = bounds.low;
+    const high = bounds.high;
+
+    const y = price => top + (high - price) / (high - low) * height;
+    // 按调价窗口等距排列，缺档或长期停调也不会出现断崖式空隙
+    const step = width / Math.max(1, series.length - 1);
+    const coords = series.map((point, index) => [left + step * index, y(point.price)]);
+
+    // 纵轴：按整刻度画线，中间刻度用虚线，右侧标出价格量级
+    const axisTicks = [];
+    for (let value = low; value <= high + 0.001; value += bounds.step) axisTicks.push(Number(value.toFixed(2)));
+    for (let index = 0; index < axisTicks.length; index++) {
+        const axisY = y(axisTicks[index]);
+        const edgeTick = index === 0 || index === axisTicks.length - 1;
+        nodes.push({
+            line: [left, axisY, right, axisY],
+            stroke: "$track",
+            width: 1,
+            dash: edgeTick ? undefined : [3, 4]
+        });
+        nodes.push(text(axisTicks[index].toFixed(2), EDGE, axisY + 3, 8, {
+            align: "right", fill: "$dim"
+        }));
+    }
+
+    nodes.push({
+        id: "chart-" + key,
+        points: coords,
+        area: bottom,
+        width: 2,
+        cap: "round",
+        stroke: "$accent",
+        animate: { ms: 240 },
+        fill: {
+            linear: [[left, top], [left, bottom]],
+            stops: [[0, ACCENT_HEX + "52"], [1, ACCENT_HEX + "00"]]
+        },
+        tips: series.map((point, index) => ({
+            x: coords[index][0],
+            label: monthDay(point.date),
+            value: money(point.price)
+        }))
+    });
+
+    for (let index = 0; index < coords.length - 1; index++) {
+        nodes.push({ circle: [coords[index][0], coords[index][1], 1.7], fill: "$accent" });
+    }
+
+    const head = coords[coords.length - 1];
+    nodes.push({ circle: [head[0], head[1], 7], fill: ACCENT_HEX + "2E" });
+    nodes.push({ circle: [head[0], head[1], 2.8], fill: "$accent", glow: true });
+
+    // 横轴：按窗口取样标注，首尾对齐，遇到挤压就让位给更晚的刻度
+    const last = series.length - 1;
+    const ticks = [];
+    for (const index of tickIndexes(series.length, width)) {
+        const label = shortDay(series[index].date);
+        const boxWidth = textWidth(label, 8);
+        const anchor = index === 0 ? "left" : index === last ? "right" : "center";
+        const x = index === 0 ? left : index === last ? right : coords[index][0];
+        const x0 = anchor === "left" ? x : anchor === "right" ? x - boxWidth : x - boxWidth / 2;
+        const tick = { index: index, label: label, anchor: anchor, x: x, x0: x0, x1: x0 + boxWidth };
+        const prev = ticks[ticks.length - 1];
+        if (prev && tick.x0 < prev.x1 + 7) {
+            if (index === last) ticks.pop();
+            else continue;
+        }
+        ticks.push(tick);
+    }
+    for (const tick of ticks) {
+        nodes.push(text(tick.label, tick.x, bottom + 13, 8, {
+            align: tick.anchor, fill: tick.index === last ? "$muted" : "$dim"
+        }));
+    }
+}
+
+function homeCanvas(state) {
+    const nodes = [];
+    const g = state.grade;
+    const row = state.current;
+    const series = state.series;
+    const hasChart = series.length >= 3;
+
+    segmented(nodes, [
+        { key: "92", label: "92#" },
+        { key: "95", label: "95#" },
+        { key: "98", label: "98#" },
+        { key: "0", label: "0#" }
+    ], state.gradeKey, PAD, 0, 152, 24, "grade");
+
+    if (row) {
+        nodes.push(text(state.region + " ›", EDGE, 17, 10, {
+            align: "right", fill: "$muted", max_width: 120,
+            hover: { hint: "查看全国 " + g.label + " 排名" },
+            hit: { action: "view-all" }
+        }));
+    }
+
+    if (!row) {
+        nodes.push(
+            text("暂未取到油价数据", 195, 128, 15, { align: "center", weight: 700, fill: "$text" }),
+            text("在插件详情里允许读取油价数据源，稍后自动重试", 195, 152, 10.5, { align: "center", fill: "$muted" })
+        );
+        return { height: 200, nodes: nodes };
+    }
+
+    // 主价格：数字 + 紧贴单位，右侧同基线的涨跌胶囊
+    const priceText = money(row[g.field]);
+    const priceSize = fitSize(priceText, 132, 40, 26);
+    nodes.push(text(priceText, PAD, 68, priceSize, {
+        id: "price-" + state.gradeKey + "-" + priceText,
+        animate: { ms: 220 },
+        weight: 800, fill: "$text", max_width: 140
+    }));
+    nodes.push(text("元/升", PAD + textWidth(priceText, priceSize) + 7, 68, 9.5, { fill: "$dim" }));
+
+    if (state.delta !== null && Math.abs(state.delta) >= 0.005) {
+        const rising = state.delta > 0;
+        const color = rising ? COLORS.up : COLORS.down;
+        block(nodes, EDGE - 82, 42, 82, 24, { fill: color + "26", r: 12 });
+        nodes.push(text((rising ? "↑ " : "↓ ") + Math.abs(state.delta).toFixed(2), EDGE - 41, 58, 11, {
+            align: "center", weight: 700, fill: color, max_width: 72,
+            hover: { hint: "较上一轮调价" + (rising ? "上调 " : "下调 ") + Math.abs(state.delta).toFixed(2) + " 元/升" }
+        }));
+    } else if (state.cumulative !== null && Math.abs(state.cumulative) >= 0.005) {
+        const rising = state.cumulative > 0;
+        const color = rising ? COLORS.up : COLORS.down;
+        block(nodes, EDGE - 82, 42, 82, 24, { fill: color + "1F", r: 12 });
+        nodes.push(text("累计 " + (rising ? "↑ " : "↓ ") + Math.abs(state.cumulative).toFixed(2), EDGE - 41, 58, 9.5, {
+            align: "center", weight: 700, fill: color, max_width: 74
+        }));
+    }
+
+    if (state.stats && state.stats.rank) {
+        nodes.push(text("全国第 " + state.stats.rank + " / " + state.stats.total, EDGE, 84, 9.5, {
+            align: "right", fill: "$dim"
+        }));
+    }
+
+    nodes.push({ line: [PAD, 96, EDGE, 96], stroke: "$track", width: 1 });
+
+    // 下一轮调价
+    if (state.window) {
+        const tonight = state.days === 0;
+        let cursor = PAD;
+        if (!tonight) {
+            nodes.push(text("还有", cursor, 122, 10, { fill: "$muted" }));
+            cursor += textWidth("还有", 10) + 4;
+        }
+        if (tonight) {
+            nodes.push(text("今晚", cursor, 122, 15, { weight: 800, fill: "$accent" }));
+            cursor += textWidth("今晚", 15) + 5;
+            nodes.push(text("24 时生效", cursor, 122, 9.5, { fill: "$dim" }));
+        } else {
+            nodes.push(text(String(state.days), cursor, 122, 17, { weight: 800, fill: "$accent" }));
+            cursor += textWidth(String(state.days), 17) + 3;
+            nodes.push(text("天", cursor, 122, 10, { fill: "$muted" }));
+            cursor += textWidth("天", 10) + 8;
+            nodes.push(text("·  " + monthDay(state.window.date) + " 24 时", cursor, 122, 9.5, { fill: "$dim" }));
+        }
+    } else {
+        nodes.push(text("调价窗口待更新", PAD, 122, 11, { fill: "$muted" }));
+    }
+
+    rangeTabs(nodes, state.range, EDGE - 108, 104, 108, 22);
+
+    // 价格曲线
+    if (hasChart) {
+        historyChart(nodes, series, 138, 104, state.range);
+        nodes.push({ line: [PAD, 266, EDGE, 266], stroke: "$track", width: 1 });
+    } else {
+        nodes.push(
+            text("历次调价记录暂不可用", 195, 186, 11, { align: "center", fill: "$muted" }),
+            text("当前价格与调价窗口不受影响", 195, 204, 9, { align: "center", fill: "$dim" })
+        );
+        nodes.push({ line: [PAD, 226, EDGE, 226], stroke: "$track", width: 1 });
+    }
+
+    // 机构测算
+    const forecastY = hasChart ? 286 : 246;
+    const footerY = hasChart ? 310 : 270;
+    const f = state.forecast;
+    if (f && state.liter) {
+        const color = f.direction === "上调" ? COLORS.up : f.direction === "下调" ? COLORS.down : "$muted";
+        const lowText = state.liter.low.toFixed(2);
+        const highText = state.liter.high.toFixed(2);
+        const rangeText = lowText === highText ? lowText : lowText + "–" + highText;
+        let cursor = PAD;
+        nodes.push(text("预计" + f.direction, cursor, forecastY, 10, { fill: color }));
+        cursor += textWidth("预计" + f.direction, 10) + 6;
+        nodes.push(text(rangeText, cursor, forecastY, 15, { weight: 800, fill: color, max_width: 120 }));
+        cursor += textWidth(rangeText, 15) + 5;
+        nodes.push(text("元/升", cursor, forecastY, 9.5, { fill: "$muted" }));
+
+        const cost = state.tankCost
+            ? (Math.abs(state.tankCost) >= 10 ? String(Math.round(state.tankCost)) : String(Math.round(Math.abs(state.tankCost) * 10) / 10))
+            : "";
+        const side = state.risk.tone === "warn"
+            ? state.risk.label
+            : cost ? "加满 " + state.tank + "L " + (f.direction === "下调" ? "省" : "多花") + " ¥" + cost : "";
+        if (side) {
+            nodes.push(text(side, EDGE, forecastY, 9, {
+                align: "right", fill: state.risk.tone === "warn" ? COLORS.warn : "$dim", max_width: 160
+            }));
+        }
+    } else if (f) {
+        const color = f.direction === "上调" ? COLORS.up : f.direction === "下调" ? COLORS.down : "$muted";
+        nodes.push(text("预计" + f.direction, PAD, forecastY, 13, { weight: 800, fill: color }));
+        nodes.push(text("幅度待公布", PAD + 74, forecastY, 9.5, { fill: "$dim" }));
+    } else {
+        nodes.push(text("机构测算待更新", PAD, forecastY, 10.5, { fill: "$muted" }));
+    }
+
+    nodes.push(text(state.updatedAt ? "更新 " + state.updatedAt.slice(5, 16) : "等待更新", PAD, footerY, 8.5, { fill: "$dim" }));
+    nodes.push(text(rangeSpan(state), EDGE, footerY, 8.5, { align: "right", fill: "$dim" }));
+
+    return { height: footerY + 12, nodes: nodes };
+}
+
+function rangeSpan(state) {
+    if (!state.series.length) return "";
+    const prices = state.series.map(point => point.price);
+    return state.series.length + " 轮 · " + money(Math.min.apply(null, prices)) + "–" + money(Math.max.apply(null, prices)) + " 元/升";
+}
+
+function allCanvas(state) {
+    const nodes = [];
+    const g = state.grade;
+    const sorted = state.stats ? state.stats.sorted : [];
+    const pages = Math.max(1, Math.ceil(sorted.length / PAGE_SIZE));
+    const page = Math.min(state.page, pages - 1);
+    const start = page * PAGE_SIZE;
+    const rowHeight = 30;
+    const top = 46;
+
+    segmented(nodes, [
+        { key: "92", label: "92#" },
+        { key: "95", label: "95#" },
+        { key: "98", label: "98#" },
+        { key: "0", label: "0#" }
+    ], state.gradeKey, PAD, 0, 152, 24, "grade");
+    nodes.push(text("‹ 返回", EDGE, 17, 10, {
+        align: "right", fill: "$muted", max_width: 46,
+        hover: { hint: "返回油价首页" },
+        hit: { action: "view-home" }
+    }));
+    nodes.push({ line: [PAD, 28, EDGE, 28], stroke: "$track", width: 1 });
+
+    if (!sorted.length) {
+        nodes.push(text("暂未取到全国油价", 195, 140, 13, { align: "center", fill: "$muted" }));
+        return { height: 200, nodes: nodes };
+    }
+
+    nodes.push(text("元/升", 318, 40, 8, { align: "right", fill: "$dim" }));
+    nodes.push(text("较均价", EDGE, 40, 8, { align: "right", fill: "$dim" }));
+
+    const minValue = state.stats.min.value;
+    const maxValue = state.stats.max.value;
+    const avgValue = state.stats.avg;
+
+    const items = [];
+    sorted.slice(start, start + PAGE_SIZE).forEach((row, index) => {
+        const rank = start + index + 1;
+        const y = index * rowHeight;
+        const active = row.name === state.region;
+        const diff = row.value - avgValue;
+
+        if (active) {
+            items.push({ rect: [0, y + 2, WIDTH, rowHeight - 4], r: 8, fill: ACCENT_HEX + "1F" });
+            items.push({ rect: [0, y + 9, 2.5, rowHeight - 18], r: 1.2, fill: "$accent" });
+        }
+        items.push({
+            rect: [0, y, WIDTH, rowHeight],
+            fill: "#00000000",
+            hover: active ? undefined : { fill: "$card" },
+            animate: { ms: 160 },
+            hit: { action: "pick-" + PROVINCES.indexOf(row.name) }
+        });
+
+        items.push(text(String(rank), 20, y + 19.5, 8.5, {
+            align: "right", weight: rank <= 3 ? 700 : 400,
+            fill: rank <= 3 ? "$accent" : "$dim"
+        }));
+        items.push(text(row.name, 27, y + 19.8, 11.5, {
+            weight: active ? 700 : 500,
+            fill: "$text",
+            max_width: 74,
+            hover: { hint: row.name + " " + g.label + " " + money(row.value) + " 元/升 · 第 " + rank + " 名" }
+        }));
+
+        items.push(text(money(row.value), 318, y + 19.8, 13, {
+            align: "right",
+            weight: active ? 700 : 600,
+            fill: row.value === maxValue ? COLORS.up : row.value === minValue ? COLORS.down : active ? "$accent" : "$text"
+        }));
+        const gap = Math.abs(diff);
+        items.push(text(gap < 0.005 ? "0.00" : (diff > 0 ? "+" : "-") + gap.toFixed(2), WIDTH - 2, y + 19.2, 9.5, {
+            align: "right",
+            fill: gap < 0.005 ? "$dim" : diff > 0 ? COLORS.up : COLORS.down
+        }));
+
+        if (index < PAGE_SIZE - 1) {
+            items.push({ line: [27, y + rowHeight - 0.5, WIDTH, y + rowHeight - 0.5], stroke: "$track", width: 1 });
+        }
+    });
+
+    nodes.push({
+        id: "rows-" + page,
+        translate: [PAD, top],
+        clip: [0, 0, WIDTH, PAGE_SIZE * rowHeight],
+        animate: { ms: 190 },
+        group: items
+    });
+
+    const pagerY = top + PAGE_SIZE * rowHeight + 8;
+    const pillW = 116;
+    const pillX = 195 - pillW / 2;
+    block(nodes, pillX, pagerY, pillW, 26, { fill: "$card", r: 13 });
+
+    if (page > 0) {
+        nodes.push({
+            rect: [pillX, pagerY, 36, 26], r: 13, fill: "#00000000",
+            hover: { fill: "$track" }, animate: { ms: 160 },
+            hit: { action: "page-" + (page - 1) }
+        });
+    }
+    nodes.push(text("‹", pillX + 18, pagerY + 18, 13, {
+        align: "center", weight: 700, fill: page > 0 ? "$text" : "$dim"
+    }));
+    nodes.push(text(page + 1 + " / " + pages, 195, pagerY + 17, 9.5, { align: "center", fill: "$muted" }));
+    if (page < pages - 1) {
+        nodes.push({
+            rect: [pillX + pillW - 36, pagerY, 36, 26], r: 13, fill: "#00000000",
+            hover: { fill: "$track" }, animate: { ms: 160 },
+            hit: { action: "page-" + (page + 1) }
+        });
+    }
+    nodes.push(text("›", pillX + pillW - 18, pagerY + 18, 13, {
+        align: "center", weight: 700, fill: page < pages - 1 ? "$text" : "$dim"
+    }));
+
+    const footY = pagerY + 38;
+    nodes.push(text("均价 " + money(state.stats.avg), PAD, footY, 8.5, { fill: "$dim" }));
+    nodes.push(text("最高 " + state.stats.max.name + " " + money(state.stats.max.value), 195, footY, 8.5, {
+        align: "center", fill: COLORS.up
+    }));
+    nodes.push(text("最低 " + state.stats.min.name + " " + money(state.stats.min.value), EDGE, footY, 8.5, {
+        align: "right", fill: COLORS.down
+    }));
+
+    return { height: footY + 12, nodes: nodes };
+}
+
+/* ---------- 对外接口 ---------- */
+
+function toPinned(state) {
+    if (!state.current) return null;
+    const delta = state.delta === null || Math.abs(state.delta) < 0.005
+        ? ""
+        : (state.delta > 0 ? " ↑" : " ↓") + Math.abs(state.delta).toFixed(2);
+    return {
+        text: (state.region + state.grade.label).slice(0, 12),
+        value: money(state.current[state.grade.field]) + delta
+    };
+}
+
+function refresh(input) {
+    const state = compute(input);
+    const ready = !!state.current;
+    const f = state.forecast;
+    const summary = ready
+        ? state.region + " " + state.grade.label + " " + money(state.current[state.grade.field]) + " 元/升" +
+          (state.delta !== null && Math.abs(state.delta) >= 0.005 ? "，较上轮" + (state.delta > 0 ? "涨 " : "降 ") + Math.abs(state.delta).toFixed(2) : "") +
+          (state.liter ? "；下轮预计" + f.direction + " " + state.liter.low.toFixed(2) + "–" + state.liter.high.toFixed(2) + " 元/升" : "")
+        : "请授权油价数据源";
+
+    const status = ready ? {
+        state: "succeeded",
+        label: "油价",
+        summary: summary,
+        metrics: ["92", "95", "98", "0"].map(key => ({
+            label: GRADES[key].label + (GRADES[key].diesel ? " 柴油" : " 汽油"),
+            value: money(state.current[GRADES[key].field]) + " 元/升"
+        })),
+        note: "各省价格为最高零售限价，实际以加油站挂牌为准。历史曲线取自历次调价窗口生效后的省级价格。" +
+              "机构测算基于 10 个工作日原油均价变化，幅度低于 50 元/吨将搁浅；国际油价高于 130 或低于 40 美元时触发天花板/地板价，最终以发改委公告为准。",
+        observed_at: state.updatedAt ? Math.floor(Date.parse(state.updatedAt.replace(" ", "T") + "+08:00") / 1000) : undefined,
+        expires_at: state.updatedAt ? Math.floor(Date.parse(state.updatedAt.replace(" ", "T") + "+08:00") / 1000) + 2 * 86400 : undefined
+    } : {
+        state: "offline",
+        label: "油价",
+        summary: "请授权油价数据源",
+        note: "在「设置 → 插件 → 已安装 → 授权数据源」允许读取全国油价表、机构测算与调价历史。"
+    };
+
+    const canvas = state.view === "all" && state.stats ? allCanvas(state) : homeCanvas(state);
+    const notice = ready && state.window && state.days === 0 ? windowNotice(state) : undefined;
+
+    return {
+        status: status,
+        canvas: canvas,
+        pinned: toPinned(state),
+        notice: notice,
+        storage: state.storage
+    };
+}
+
+function windowNotice(state) {
+    const minutes = (((state.now + state.offset * 60000) % DAY) + DAY) % DAY / 60000;
+    if (minutes < 20 * 60) return undefined;
+    const f = state.forecast;
+    return {
+        id: "window-" + state.window.date,
+        title: "今晚 24 时油价调整",
+        body: f && state.liter
+            ? "预计" + f.direction + " " + state.liter.low.toFixed(2) + "–" + state.liter.high.toFixed(2) + " 元/升，顺路加油"
+            : "本轮调价窗口今晚开启"
+    };
+}
+
+function action(input) {
+    const id = input.action && input.action.id ? input.action.id : "";
+    const storage = Object.assign({}, input.storage || {});
+    if (id.indexOf("grade-") === 0) {
+        const key = id.slice(6);
+        if (GRADES[key]) storage.pickGrade = key;
+    } else if (id === "view-all") {
+        storage.view = "all";
+        storage.page = 0;
+    } else if (id === "locate") {
+        const rank = Number(storage.rank) || 1;
+        storage.page = Math.floor((rank - 1) / PAGE_SIZE);
+        storage.view = "all";
+    } else if (id === "view-home") {
+        storage.view = "home";
+    } else if (id.indexOf("range-") === 0) {
+        const key = id.slice(6);
+        if (RANGES.some(item => item.key === key)) storage.range = key;
+    } else if (id.indexOf("page-") === 0) {
+        storage.view = "all";
+        storage.page = Math.max(0, Number(id.slice(5)) || 0);
+    } else if (id.indexOf("pick-") === 0) {
+        const index = Number(id.slice(5));
+        if (PROVINCES[index]) storage.pickRegion = PROVINCES[index];
+        storage.view = "home";
+    }
+    return refresh(Object.assign({}, input, { storage: storage }));
+}
