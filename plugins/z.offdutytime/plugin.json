@@ -16,7 +16,8 @@
     "card",
     "settings",
     "timer",
-    "notice"
+    "notice",
+    "storage"
   ],
   "dataVersion": 1,
   "permissions": {},
