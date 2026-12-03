@@ -3,7 +3,7 @@
   "name": "今日油价",
   "titleAccent": "油价",
   "author": "huifeng",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",
@@ -56,7 +56,7 @@
   "settings": [
     {
       "key": "province",
-      "label": "默认地区（如 北京、广东）",
+      "label": "默认地区（精确到省级，如 浙江）",
       "type": "text",
       "default": "北京"
     },
