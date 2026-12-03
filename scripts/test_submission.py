@@ -73,6 +73,89 @@ def test_status_plugin_accepts_current_capabilities_and_nested_assets(plugin, mo
     assert set(files) == {"plugin.json", "main.js", "cover.png", "日历.json", "icons/reference.svg", "picture.png"}
 
 
+def mail_manifest(**fields):
+    return {
+        "name": "邮箱（增强）", "version": "1.0.7", "runtime": "assets",
+        "owner": "mail", "entry": "mail-view.json", "dataVersion": 1,
+        "capabilities": ["mail.view", "settings"],
+        "settings": [
+            {"key": "start_date", "label": "起始日期", "type": "date", "default": "0001-01-01"},
+            {"key": "nicknames", "label": "邮箱别名", "type": "list", "default": "[]",
+             "maxItems": 20, "item": [
+                {"key": "address", "label": "邮箱地址", "type": "text", "default": "请输入邮箱"},
+                {"key": "alias", "label": "别名", "type": "text", "default": "请输入别名"},
+             ]},
+        ],
+        **fields,
+    }
+
+
+MAIL_VIEW = {"version": 1, "showUnread": True,
+             "startDateSetting": "start_date", "aliasesSetting": "nicknames"}
+
+
+@pytest.mark.parametrize("fields,layout", [
+    (mail_manifest(), MAIL_VIEW),
+    (mail_manifest(capabilities=["mail.view"], settings=[]), {"version": 1, "showUnread": False}),
+])
+def test_mail_view_admits_code_free_package(plugin, monkeypatch, tmp_path, fields, layout):
+    monkeypatch.setattr(submission, "ROOT", tmp_path)
+    source = json.dumps(layout).encode()
+    manifest, files = plugin(fields=fields, extras={"mail-view.json": source}, check_pr=True)
+    assert manifest["owner"] == "mail"
+    assert set(files) == {"plugin.json", "cover.png", "mail-view.json"}
+    assert files["mail-view.json"] == source
+
+
+def test_mail_view_accepts_unreferenced_settings_and_multiline_text(plugin):
+    fields = mail_manifest()
+    fields["settings"].append({"key": "extra", "label": "附加选项", "type": "switch", "default": "false"})
+    fields["settings"][1]["item"][1].update(multiline=True, default="工作\n邮箱")
+    plugin(fields=fields, extras={"mail-view.json": json.dumps(MAIL_VIEW).encode()})
+
+
+@pytest.mark.parametrize("source,error", [
+    (b'{"version":2,"version":1,"showUnread":true}', "mail-view.json.*JSON"),
+    (b'{"version":1,"showUnread":true}'.ljust(4 * KIB + 1), "超出大小限制"),
+])
+def test_mail_view_rejects_duplicate_fields_and_oversized_source(plugin, source, error):
+    with pytest.raises(ValueError, match=error):
+        plugin(fields=mail_manifest(capabilities=["mail.view"], settings=[]),
+               extras={"mail-view.json": source})
+
+
+@pytest.mark.parametrize("fields,layout,extras,error", [
+    ({"owner": "pages"}, MAIL_VIEW, {}, "清单 entry"),
+    ({"permissions": {"source.read": "https"}}, MAIL_VIEW, {}, "清单 permissions"),
+    ({"capabilities": ["mail.view", "settings", "action"]}, MAIL_VIEW, {}, "能力"),
+    ({"capabilities": ["mail.view"]}, MAIL_VIEW, {}, "settings"),
+    ({"refreshSeconds": 120}, MAIL_VIEW, {}, "refreshSeconds"),
+    ({"material": {}}, MAIL_VIEW, {}, "清单字段"),
+    ({}, {**MAIL_VIEW, "version": True}, {}, "版本"),
+    ({}, {**MAIL_VIEW, "showUnread": "true"}, {}, "showUnread"),
+    ({}, {**MAIL_VIEW, "command": "readAll"}, {}, "入口"),
+    ({}, {**MAIL_VIEW, "startDateSetting": "missing"}, {}, "startDateSetting"),
+    ({}, {**MAIL_VIEW, "aliasesSetting": "start_date"}, {}, "aliasesSetting"),
+    ({}, MAIL_VIEW, {"main.js": b"function refresh() {}"}, "未支持的文件"),
+])
+def test_mail_view_rejects_permissions_mismatches_and_extra_files(plugin, fields, layout, extras, error):
+    with pytest.raises(ValueError, match=error):
+        plugin(fields=mail_manifest(**fields), extras={"mail-view.json": json.dumps(layout).encode(), **extras})
+
+
+@pytest.mark.parametrize("index,field,value,error", [
+    (0, "default", "2026-11-28", "0001-01-01"),
+    (1, "default", '[{"address":"alice@example.test","alias":"Alice"}]', "默认空列表"),
+    (1, "maxItems", 21, "maxItems"),
+    (1, "item", [{"key": "address", "label": "账号", "type": "text", "default": "请输入邮箱"}], "address.*alias"),
+])
+def test_mail_view_rejects_invalid_setting_definitions(plugin, index, field, value, error):
+    fields = mail_manifest()
+    fields["settings"][index][field] = value
+    with pytest.raises(ValueError, match=error):
+        plugin(fields=fields, extras={"mail-view.json": json.dumps(MAIL_VIEW).encode()})
+
+
 def material_manifest(**fields):
     return {
         "name": "材质", "runtime": "material", "owner": "appearance", "entry": "sample.wgsl",
@@ -93,6 +176,54 @@ def test_accepts_material_source_submission(plugin, monkeypatch, tmp_path):
     assert manifest["runtime"] == "material"
     assert set(files) == {"plugin.json", "cover.png", "sample.wgsl"}
     assert files["sample.wgsl"] == WGSL
+
+
+@pytest.mark.parametrize("api_version,protocols", [
+    (1, {}),
+    (2, {}),
+    (2, {"battery_protocol": "compx"}),
+    (2, {"battery_protocol": "logitech-hidpp-2"}),
+    (2, {"battery_protocol": "endgame-xm2we"}),
+    (2, {"battery_protocol": "hyperx-cloud-ii-core"}),
+    (2, {"battery_protocol": "hyperx-cloud-iii-s"}),
+    (2, {"battery_protocol": "hyperx-cloud-alpha-2"}),
+    (2, {"battery_protocol": "steelseries-nova-7"}),
+    (2, {"battery_protocol": "steelseries-nova-elite"}),
+    (2, {"battery_protocol": "mouse-feature-83"}),
+    (2, {"battery_protocol": "vaxee-4k"}),
+    (2, {"battery_protocol": "mchose-m7-ultra"}),
+    (2, {"battery_protocol": "mchose-a5-pro-max"}),
+])
+def test_accepts_wireless_receiver_protocol_data(api_version, protocols):
+    manifest = {"id": submission.WIRELESS_ID, "api": 1, "version": "1.1.0"}
+    data = {"id": manifest["id"], "api_version": api_version, "version": manifest["version"],
+            "receivers": [{"vid": "3554", "pid": "F58A", "name": "接收器", **protocols}]}
+    submission.check_wireless(json.dumps(data).encode(), manifest)
+
+
+@pytest.mark.parametrize("api_version,protocols,error", [
+    (1, {"battery_protocol": "compx"}, "接收器条目"),
+    (2, {"battery_protocol": "unknown"}, "电量协议"),
+    (2, {"battery_protocol": None}, "电量协议"),
+    (2, {"other": "compx"}, "接收器条目"),
+    (3, {}, "接口版本"),
+])
+def test_rejects_wireless_receiver_protocol_data(api_version, protocols, error):
+    manifest = {"id": submission.WIRELESS_ID, "api": 1, "version": "1.1.0"}
+    data = {"id": manifest["id"], "api_version": api_version, "version": manifest["version"],
+            "receivers": [{"vid": "3554", "pid": "F58A", "name": "接收器", **protocols}]}
+    with pytest.raises(ValueError, match=error):
+        submission.check_wireless(json.dumps(data).encode(), manifest)
+
+
+def test_rejects_duplicate_wireless_receivers_with_different_protocols():
+    manifest = {"id": submission.WIRELESS_ID, "api": 1, "version": "1.1.0"}
+    data = {"id": manifest["id"], "api_version": 2, "version": manifest["version"],
+            "receivers": [{"vid": "3554", "pid": "F58A", "name": "接收器"},
+                          {"vid": "3554", "pid": "f58a", "name": "重复接收器",
+                           "battery_protocol": "compx"}]}
+    with pytest.raises(ValueError, match="重复的 VID/PID"):
+        submission.check_wireless(json.dumps(data).encode(), manifest)
 
 
 @pytest.mark.parametrize("fields,source,extras,error", [
@@ -180,6 +311,15 @@ def test_preview_publish_packs_reviewed_material_as_community_plugin(monkeypatch
 ])
 def test_owner_output_is_accepted(owner, capabilities):
     submission.check_script(status_manifest(owner=owner, capabilities=capabilities))
+
+
+def test_input_state_accepts_resident_and_status_plugins():
+    submission.check_script(status_manifest(capabilities=["status.page", "input.state"]))
+    submission.check_script(status_manifest(owner="pages", capabilities=["island.pinned", "settings", "input.state"]))
+    with pytest.raises(ValueError, match="常驻"):
+        submission.check_script(status_manifest(owner="pages", capabilities=["island.pinned", "status.page"]))
+    with pytest.raises(ValueError, match="input.state"):
+        submission.check_script(status_manifest(owner="tasks", capabilities=["card", "input.state"]))
 
 
 @pytest.mark.parametrize("owner,capability,source", [
@@ -438,6 +578,12 @@ def test_accepts_package_data_at_limits(plugin):
     names = [f"data{i}.json" for i in range(4)]
     _, files = plugin(fields={"data": names}, extras={name: b"0" + b" " * (64 * KIB - 1) for name in names})
     assert sum(len(files[name]) for name in names) == 256 * KIB
+
+
+def test_script_accepts_custom_data_named_mail_view(plugin):
+    source = b'{"version":2,"version":1}'.ljust(4 * KIB + 1)
+    _, files = plugin(fields={"data": ["mail-view.json"]}, extras={"mail-view.json": source})
+    assert files["mail-view.json"] == source
 
 
 @pytest.mark.parametrize("kind, count, byte_limit, expected", [

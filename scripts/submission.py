@@ -13,6 +13,13 @@ VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
 USB_ID = re.compile(r"[0-9a-fA-F]{4}")
 WIRELESS_ID = "daozai.wireless-receivers"
 WIRELESS_ENTRY = "wireless-receivers.json"
+WIRELESS_BATTERY_PROTOCOLS = (
+    "compx", "logitech-hidpp-2", "endgame-xm2we", "hyperx-cloud-ii-core",
+    "hyperx-cloud-iii-s", "hyperx-cloud-alpha-2", "steelseries-nova-7",
+    "steelseries-nova-elite", "mouse-feature-83", "vaxee-4k",
+    "mchose-m7-ultra", "mchose-a5-pro-max",
+)
+MAIL_VIEW_ENTRY = "mail-view.json"
 MATERIAL_ENTRY = re.compile(r"[a-zA-Z0-9_-]+\.wgsl")
 MATERIAL_LIMIT = 64 * 1024
 PACKAGE_FILES = {
@@ -33,10 +40,10 @@ NAVIGATION_NUMBER = re.compile(
     r"[ \t\r\n]*([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[Ee][+-]?[0-9]+)?)[ \t\r\n]*,?"
 )
 OPTIONAL_FILES = {"README.md", "LICENSE", "LICENSE.txt"}
-SCRIPT_OWNERS = {"tasks": {"card"}, "status": {"status.page"}, "quota": {"quota.source"}}
+SCRIPT_OWNERS = {"tasks": {"card"}, "status": {"status.page"}, "quota": {"quota.source"}, "pages": {"island.pinned"}}
 SCRIPT_CAPABILITIES = {
     "status.page", "status.canvas", "island.pinned", "action", "event", "notice",
-    "timer", "storage", "settings", "card", "calendar.marker", "quota.source",
+    "timer", "storage", "settings", "card", "calendar.marker", "quota.source", "input.state",
 }
 DOMAIN = re.compile(r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
 CONTROL_ID = re.compile(r"[a-z][a-z0-9_-]{0,39}")
@@ -84,13 +91,17 @@ def check_wireless(payload, manifest):
     data = json.loads(payload.decode("utf-8"))
     if (not isinstance(data, dict) or data.keys() != {"id", "api_version", "version", "receivers"}
             or data["id"] != manifest["id"] or type(data["api_version"]) is not int
-            or data["api_version"] != manifest["api"] or data["version"] != manifest["version"]
+            or data["api_version"] not in (1, 2) or data["version"] != manifest["version"]
             or not isinstance(data["receivers"], list)):
         raise ValueError("接收器识别表的 ID、接口版本、包版本或格式不符")
+    required = {"vid", "pid", "name"}
+    allowed = required | {"battery_protocol"} if data["api_version"] == 2 else required
     seen = set()
     for row in data["receivers"]:
-        if not isinstance(row, dict) or row.keys() != {"vid", "pid", "name"}:
-            raise ValueError("接收器条目必须包含 VID、PID 和名称")
+        if not isinstance(row, dict) or not required <= row.keys() <= allowed:
+            raise ValueError("接收器条目字段与接口版本不符")
+        if "battery_protocol" in row and row["battery_protocol"] not in WIRELESS_BATTERY_PROTOCOLS:
+            raise ValueError("接收器电量协议无效")
         vid, pid, name = row["vid"], row["pid"], row["name"]
         if not all(isinstance(value, str) and USB_ID.fullmatch(value) for value in (vid, pid)) or vid == "0000":
             raise ValueError("接收器 VID/PID 无效")
@@ -101,6 +112,72 @@ def check_wireless(payload, manifest):
         if pair in seen:
             raise ValueError("接收器识别表有重复的 VID/PID")
         seen.add(pair)
+
+
+def check_mail_view(raw, manifest):
+    def valid_text(value):
+        return isinstance(value, str) and bool(value.strip()) and len(value) <= 80
+
+    if manifest.keys() - {
+        "id", "name", "author", "version", "api", "runtime", "entry", "cover", "owner",
+        "capabilities", "dataVersion", "permissions", "settings", "refreshSeconds",
+    }:
+        raise ValueError("邮箱视图包含不支持的清单字段")
+    refresh = manifest.get("refreshSeconds", 60)
+    if type(refresh) is not int or refresh != 60:
+        raise ValueError("邮箱视图 refreshSeconds 必须为默认的 60 秒")
+    capabilities = manifest.get("capabilities")
+    if capabilities not in (["mail.view"], ["mail.view", "settings"], ["settings", "mail.view"]):
+        raise ValueError("邮箱视图须声明 mail.view 能力，可选 settings 能力")
+    settings = manifest.get("settings")
+    if not isinstance(settings, list) or len(settings) > 32:
+        raise ValueError("邮箱视图 settings 必须是最多 32 项的列表")
+    if settings and "settings" not in capabilities:
+        raise ValueError("邮箱视图有设置时须声明 settings 能力")
+
+    layout = load_json(raw, MAIL_VIEW_ENTRY, reject_duplicate_keys=True)
+    if not isinstance(layout, dict) or layout.keys() - {"version", "showUnread", "startDateSetting", "aliasesSetting"}:
+        raise ValueError("邮箱视图入口包含不支持的字段")
+    if type(layout.get("version")) is not int or layout["version"] != 1:
+        raise ValueError("邮箱视图入口版本必须为 1")
+    if type(layout.get("showUnread")) is not bool:
+        raise ValueError("邮箱视图入口 showUnread 必须为布尔值")
+
+    fields = {}
+    for field in settings:
+        if (not isinstance(field, dict) or not isinstance(key := field.get("key"), str)
+                or not CONTROL_ID.fullmatch(key) or key in fields or not valid_text(field.get("label"))):
+            raise ValueError("邮箱视图设置的键和标签必须有效，且不能重复")
+        fields[key] = field
+
+    field_keys = {"key", "label", "type", "default"}
+    for name, kind in (("startDateSetting", "date"), ("aliasesSetting", "list")):
+        key = layout.get(name)
+        if key is None:
+            continue
+        field = fields.get(key) if isinstance(key, str) else None
+        if field is None or field.get("type") != kind:
+            raise ValueError(f"邮箱视图入口 {name} 须引用已声明的 {kind} 设置")
+        if kind == "date":
+            if field.keys() != field_keys or field["default"] != "0001-01-01":
+                raise ValueError("邮箱视图起始日期默认必须为 0001-01-01（不限日期）")
+        else:
+            if field.keys() != field_keys | {"maxItems", "item"} or field["default"] != "[]":
+                raise ValueError("邮箱别名须使用默认空列表")
+            if type(field["maxItems"]) is not int or not 1 <= field["maxItems"] <= 20:
+                raise ValueError("邮箱别名 maxItems 必须为 1 至 20 的整数")
+            items = field["item"]
+            if (not isinstance(items, list) or len(items) != 2 or not all(
+                isinstance(item, dict) and field_keys <= item.keys() <= field_keys | {"multiline"}
+                and item["key"] in ("address", "alias") and item["type"] == "text"
+                and type(item.get("multiline", False)) is bool
+                and valid_text(item["label"]) and valid_text(item["default"])
+                and (not item.get("multiline") or all(
+                    char == "\n" or unicodedata.category(char) != "Cc" for char in item["default"]
+                ))
+                for item in items
+            ) or {item["key"] for item in items} != {"address", "alias"}):
+                raise ValueError("邮箱别名须包含 address 和 alias 两个文本字段")
 
 
 def valid_package_path(name):
@@ -320,7 +397,7 @@ def check_status_layout(layout, capabilities):
 def check_script(manifest):
     owner = manifest.get("owner")
     if not isinstance(owner, str) or owner not in SCRIPT_OWNERS:
-        raise ValueError("集市支持待办、状态页和 AI 额度归属")
+        raise ValueError("集市支持待办、状态页、AI 额度和岛上显示归属")
     capabilities = manifest.get("capabilities")
     if not isinstance(capabilities, list) or any(
         not isinstance(name, str) or name not in SCRIPT_CAPABILITIES for name in capabilities
@@ -332,6 +409,10 @@ def check_script(manifest):
     if "quota.source" in names and owner != "quota":
         raise ValueError("quota.source 只适用于 AI 额度归属")
     independent_page = owner == "status" and "status.page" in names
+    if owner == "pages" and names - {"island.pinned", "input.state", "settings", "timer", "storage"}:
+        raise ValueError("岛上显示插件只能声明常驻内容和对应的辅助能力")
+    if "input.state" in names and not (independent_page or owner == "pages" and "island.pinned" in names):
+        raise ValueError("input.state 需要岛上显示或独立状态页")
     if "calendar.marker" in names and not independent_page:
         raise ValueError("calendar.marker 只适用于声明了 status.page 的独立状态页插件")
     if "navigationIcon" in manifest:
@@ -396,12 +477,19 @@ def check_material(manifest, source):
         raise ValueError("WGSL 入口不能为空")
 
 
-def load_json(raw, name):
+def load_json(raw, name, *, reject_duplicate_keys=False):
     def invalid_constant(value):
         raise ValueError(f"JSON 不支持 {value}")
 
+    def unique_fields(pairs):
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise ValueError("JSON 字段重复")
+        return fields
+
     try:
-        return json.loads(raw.decode("utf-8"), parse_constant=invalid_constant)
+        return json.loads(raw.decode("utf-8"), parse_constant=invalid_constant,
+                          object_pairs_hook=unique_fields if reject_duplicate_keys else None)
     except (ValueError, RecursionError) as error:
         raise ValueError(f"{name} 必须是有效的 UTF-8 JSON") from error
 
@@ -448,6 +536,9 @@ def read_plugin(repo, commit, plugin_id):
         entry = WIRELESS_ENTRY
         required.update(runtime="assets", owner="wireless", entry=entry, dataVersion=1,
                         settings=[], capabilities=["wireless.receivers"])
+    elif manifest.get("runtime") == "assets" and manifest.get("owner") == "mail":
+        entry = MAIL_VIEW_ENTRY
+        required.update(runtime="assets", owner="mail", entry=entry, dataVersion=1)
     elif manifest.get("runtime") == "assets":
         entry = "shortcuts.json"
         required.update(runtime="assets", owner="pages", entry=entry, dataVersion=1,
@@ -470,12 +561,17 @@ def read_plugin(repo, commit, plugin_id):
     for key, value in required.items():
         if type(manifest.get(key)) is not type(value) or manifest[key] != value:
             raise ValueError(f"清单 {key} 与 {entry} 对应的插件格式不符")
-    files[entry] = read(entry, MATERIAL_LIMIT if is_material else PACKAGE_FILES[entry])
+    if entry == MAIL_VIEW_ENTRY:
+        files[entry] = read(entry, 4 * 1024)
+    else:
+        files[entry] = read(entry, MATERIAL_LIMIT if is_material else PACKAGE_FILES[entry])
     allowed = set(files) | OPTIONAL_FILES
     if entry == "shortcuts.json":
         check_shortcuts(files[entry])
     elif entry == WIRELESS_ENTRY:
         check_wireless(files[entry], manifest)
+    elif entry == MAIL_VIEW_ENTRY:
+        check_mail_view(files[entry], manifest)
     elif is_material:
         check_material(manifest, files[entry])
     else:
@@ -493,7 +589,7 @@ def read_plugin(repo, commit, plugin_id):
             load_json(contents, name)
             files[name] = contents
         allowed.update(data)
-        if "status.canvas" in manifest["capabilities"]:
+        if "status.canvas" in manifest["capabilities"] or manifest["owner"] == "pages":
             images = [name for name in entries if name != "cover.png" and not is_dev_file(name)
                       and name.lower().endswith((".png", ".svg"))]
             if any(not valid_package_path(name) for name in images):

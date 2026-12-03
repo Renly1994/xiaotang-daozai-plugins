@@ -264,22 +264,32 @@ function expandTemplate(template, replacements) {
     return result;
 }
 
-function toPinned({ pinned }) {
+function toPinned({ pinned }, supportsSideCanvas) {
     if (!pinned) return;
     const today = displayToday(pinned);
     const [, , accent] = COLORS[pinned.color];
+    const value = pinned.error ? "检查日期" : today ? "今天" : pinned.days < 0 ? "已到期"
+        : `${pinned.days}${pinned.since ? "天了" : "天"}`;
     if (pinned.template && !today && !pinned.error) {
         const expanded = expandTemplate(pinned.template, {
             名称: pinned.name, 天数: String(pinned.days), 日期: pinned.dateLabel, 星期: weekday(pinned.displayDate)
         });
         const caption = [...expanded].slice(0, 24).join("");
-        return { canvas: { width: 156, fit_width: true, nodes: [
+        const output = { canvas: { width: 156, fit_width: true, nodes: [
             { icon: pinned.icon, rect: [2, 4, 14, 14], stroke: accent, width: 1.15, cap: "round" },
             text(caption, 21, 15, [...caption].length > 16 ? 9 : 11, { max_width: 135, fill: "$text", weight: 700 })
         ] } };
+        if (supportsSideCanvas) {
+            output.side_canvas = { width: 32, nodes: [
+                text(value, 16, 9, fitSize(value, 32, 10), { align: "center", max_width: 32, fill: "$text", weight: 700 }),
+                { clip: [0, 11, 32, 11], group: [
+                    text(caption, 0, 20, 9, { max_width: 32, fill: accent,
+                        loop: { kind: "flow", period_ms: 4800 } })
+                ] }
+            ] };
+        }
+        return output;
     }
-    const value = pinned.error ? "检查日期" : today ? "今天" : pinned.days < 0 ? "已到期"
-        : `${pinned.days}${pinned.since ? "天了" : "天"}`;
     const size = fitSize(value, 43, 11);
     const iconX = Math.ceil(textUnits(value) * size) + 6;
     const nameX = iconX + 16;
@@ -295,12 +305,16 @@ function toPinned({ pinned }) {
     ] } };
 }
 
+function lunarCivilDate(day) {
+    return day.since && day.lunarYearly ? day.date : day.displayDate;
+}
+
 function dateColumn(day) {
     if (day.error) return day.error;
     if (day.lunar) {
         const next = day.since && day.lunarYearly;
-        const dayText = (next ? dateText(day.date) : day.dateLabel).slice(5).replace("-", ".");
-        return `${day.lunar} · ${next ? "下次 " : ""}${dayText}`;
+        const dayText = dateText(lunarCivilDate(day)).slice(5).replace("-", ".");
+        return `${day.lunar} · ${next ? "下次" : ""}公历 ${dayText}`;
     }
     let date = day.dateLabel.slice(5).replace("-", ".");
     if (day.payNote) return `${date} · ${day.payNote}`;
@@ -331,8 +345,13 @@ function sheet(day, dayNumber, retiring = false) {
             text(number, 73, 114, size, { weight: 900, align: "center", max_width: 132, fill: "#E8473B" }),
             text(word, 73, 138, 11, { weight: 700, align: "center", fill: "#6B6355" }),
             { line: [0, 158, 146, 158], dash: [3, 3], width: 1, stroke: "#D2CBBC" },
-            text((day.dateLabel || dateText(day.displayDate)).split("-").join("."), 10, 176, 10, { fill: "#6B6355" }),
-            text("周" + weekday(day.displayDate).slice(-1), 136, 176, 10, { align: "right", fill: "#6B6355" })
+            ...(!day.lunar ? [
+                text((day.dateLabel || dateText(day.displayDate)).split("-").join("."), 10, 176, 10, { fill: "#6B6355" }),
+                text("周" + weekday(day.displayDate).slice(-1), 136, 176, 10, { align: "right", fill: "#6B6355" })
+            ] : [
+                text(day.lunar, 10, 170, 9, { fill: "#6B6355" }),
+                text((day.since && day.lunarYearly ? "下次公历 " : "公历 ") + dateText(lunarCivilDate(day)).replaceAll("-", "."), 10, 181, 9, { fill: "#6B6355" })
+            ])
         );
         if (day.length) {
             nodes.push(text("放假 " + day.length + " 天", 138, 24, 9.5, { align: "right", max_width: 54, fill: "#FFFFFFDD" }));
@@ -464,7 +483,7 @@ function refresh(input) {
     const nextReminder = candidates.size ? Math.ceil((lastReminderAt + REMINDER_INTERVAL) / 1000) : midnight;
     return {
         marker: state.marker,
-        pinned: toPinned(state),
+        pinned: toPinned(state, input.supports_pinned_side_canvas === true),
         status: { state: nearest?.current ? "succeeded" : nearest ? "running" : "idle", label: "我的日子" },
         canvas: toCanvas(state),
         storage: { filter, pinnedBase, pinnedKey: pinKey, paper: nearest, paperDay: today,
