@@ -4,7 +4,8 @@
 
 var STORAGE_VERSION = 3;
 var PAGE_SIZE = 20;
-var STORAGE_BYTE_BUDGET = 180000;
+// 宿主私有存储上限 256 KiB；留一点余量，写入前按实际 JSON 字节数判断。
+var STORAGE_BYTE_BUDGET = 240000;
 var ROW_MIN_H = 34;
 var LINE_H = 20;
 var LIST_TOP = 76;
@@ -261,36 +262,14 @@ function utf8Length(text) {
     return total;
 }
 
-function storageBytes(items) {
-    var total = 64;
-    for (var i = 0; i < items.length; i++) total += utf8Length(items[i].text) + 32;
-    return total;
-}
-
-// 存储接近宿主 256 KiB 上限时，优先清理最早的已完成项，避免整份数据失效。
-function pruneStorage(state) {
-    var total = storageBytes(state.items);
-    if (total <= STORAGE_BYTE_BUDGET) return "";
-    var droppedDone = 0;
-    var droppedAny = 0;
-    while (total > STORAGE_BYTE_BUDGET && state.items.length > 1) {
-        var victim = null;
-        for (var i = 0; i < state.items.length; i++) {
-            if (state.items[i].done && (!victim || state.items[i].id < victim.id)) victim = state.items[i];
-        }
-        if (victim) droppedDone++;
-        else {
-            for (var j = 0; j < state.items.length; j++) {
-                if (!victim || state.items[j].id < victim.id) victim = state.items[j];
-            }
-            droppedAny++;
-        }
-        total -= utf8Length(victim.text) + 32;
-        state.items = state.items.filter(function (item) { return item !== victim; });
-    }
-    if (droppedAny) return "存储已满 · 已清理最早的待办";
-    if (droppedDone) return "存储已满 · 已清理最早的已完成项";
-    return "";
+// 按实际写入格式估算整份 storage 的字节数，用于写入前的容量判断。
+function storageJsonBytes(state) {
+    return utf8Length(JSON.stringify({
+        v: STORAGE_VERSION,
+        items: state.items,
+        nextId: state.nextId,
+        page: state.page
+    }));
 }
 
 function buildStatus(state, settings, options) {
@@ -469,10 +448,20 @@ function action(input) {
         if (!draft) {
             keepDraft = true;
         } else {
-            // 条数不设上限：新待办插到最前面并回到第一页；只有接近存储上限时才清理最早条目。
-            state.items.unshift({ id: state.nextId++, text: clip(draft, 200), done: false });
-            state.page = 0;
-            hint = pruneStorage(state);
+            // 条数不设上限，但写入前先判断存储容量：超限时不写入、不删任何已有待办。
+            var candidate = { id: state.nextId, text: clip(draft, 200), done: false };
+            state.items.unshift(candidate);
+            if (storageJsonBytes(state) > STORAGE_BYTE_BUDGET) {
+                state.items.shift();
+                var fullCounts = countsOf(state.items);
+                hint = fullCounts.done
+                    ? "存储已满 · 先清空已完成"
+                    : "存储已满 · 勾选一条再清空";
+                keepDraft = true;
+            } else {
+                state.nextId++;
+                state.page = 0;
+            }
         }
     } else if (id === "clear_done") {
         state.items = state.items.filter(function (item) { return !item.done; });
