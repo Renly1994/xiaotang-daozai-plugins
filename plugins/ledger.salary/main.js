@@ -21,6 +21,21 @@ function toCents(value) {
     return Number.isFinite(numeric) ? Math.round(numeric * 100) : 0;
 }
 
+// 严格解析用户输入：空白、负数、字母、错误分组一律返回 null（不当成 0）
+function parseAmount(raw) {
+    if (raw === undefined || raw === null) return null;
+    let text = String(raw).trim().replace(/[¥￥\s]/g, "");
+    if (!text) return null;
+    if (text.indexOf(",") >= 0) {
+        if (!/^\d{1,3}(,\d{3})+(\.\d{1,2})?$/.test(text)) return null;
+        text = text.replace(/,/g, "");
+    }
+    if (!/^\d+(\.\d{1,2})?$/.test(text)) return null;
+    const value = Number(text);
+    if (!Number.isFinite(value)) return null;
+    return Math.round(value * 100);
+}
+
 function clampCents(value, maxYuan) {
     const cents = toCents(value);
     return Math.min(Math.round(maxYuan * 100), Math.max(0, cents));
@@ -98,16 +113,19 @@ function paydayInfo(now, offset, setting, mode) {
 // 工资两项：设置页是默认值，岛上的输入框会把它改到 storage 里。
 // baseSeen/commissionSeen 记住上次读到的设置值，用户改了设置页才用新值覆盖，否则沿用岛上改过的数字。
 function resolveSalary(storage, seenKey, centsKey, settingString) {
+    const parsed = parseAmount(settingString);
     const seen = storage[seenKey];
-    if (seen === undefined || seen === null) {
-        return { cents: toCents(settingString), seen: settingString };
-    }
-    if (String(seen) !== settingString) {
-        return { cents: toCents(settingString), seen: settingString };
-    }
     const stored = Number(storage[centsKey]);
+    // 设置里是空白或格式错误：保持已有金额不动，绝不当成 0
+    if (parsed === null) {
+        const cents = Number.isFinite(stored) ? Math.max(0, Math.round(stored)) : 0;
+        return { cents, seen: seen === undefined || seen === null ? "" : seen };
+    }
+    if (seen === undefined || seen === null || String(seen) !== settingString) {
+        return { cents: parsed, seen: settingString };
+    }
     if (Number.isFinite(stored)) return { cents: Math.max(0, Math.round(stored)), seen: settingString };
-    return { cents: toCents(settingString), seen: settingString };
+    return { cents: parsed, seen: settingString };
 }
 
 function computeState(input) {
@@ -130,6 +148,7 @@ function computeState(input) {
     const days = { ...(storage.days ?? {}) };
     const history = [...(storage.history ?? [])];
     const settingValue = String(settings.today_input ?? "0");
+    const settingCents = parseAmount(settingValue);
     let typed = storage.typed ?? "";
     let typedDay = storage.typedDay ?? "";
 
@@ -137,14 +156,14 @@ function computeState(input) {
     if (!typedDay) {
         typedDay = today.key;
         typed = settingValue;
-        if (days[today.key] === undefined) days[today.key] = toCents(settingValue);
+        if (days[today.key] === undefined) days[today.key] = settingCents === null ? 0 : settingCents;
     } else if (typedDay !== today.key) {
         typedDay = today.key;
         typed = settingValue;
         if (days[today.key] === undefined) days[today.key] = 0;
-    } else if (settingValue !== typed) {
+    } else if (settingValue !== typed && settingCents !== null) {
         // 用户在设置页改了数字：覆盖今天的总额，并清掉被覆盖前的加账历史
-        days[today.key] = toCents(settingValue);
+        days[today.key] = settingCents;
         typed = settingValue;
         for (let index = history.length - 1; index >= 0; index -= 1) {
             if (history[index].day === today.key) history.splice(index, 1);
@@ -177,21 +196,29 @@ function computeState(input) {
         days[today.key] = 0;
         notice = { id: "ledger-clear-" + now, title: "工资记账", body: "今日开支已清零" };
     } else if (control === "save") {
-        if (argument === "base") {
-            const next = clampCents(form.base, BASE_MAX);
+        // 三个输入框先校验再写入：空白/非法格式一律不落库，保留原金额与撤销记录
+        const labels = { base: "基本工资", commission: "绩效/提成", today: "今日开支" };
+        const parsed = labels[argument] ? parseAmount(form[argument]) : null;
+        if (labels[argument] && parsed === null) {
+            notice = {
+                id: "ledger-invalid-" + argument + "-" + now, title: "工资记账",
+                body: labels[argument] + "要填数字，例如 1000 或 1,000.00，已保留原金额"
+            };
+        } else if (argument === "base") {
+            const next = Math.min(parsed, Math.round(BASE_MAX * 100));
             if (next !== base) {
                 base = next;
                 notice = { id: "ledger-base-" + now, title: "工资记账", body: "基本工资改为 " + money(next) };
             }
         } else if (argument === "commission") {
-            const next = clampCents(form.commission, BASE_MAX);
+            const next = Math.min(parsed, Math.round(BASE_MAX * 100));
             if (next !== commission) {
                 commission = next;
                 notice = { id: "ledger-commission-" + now, title: "工资记账", body: "当月绩效/提成改为 " + money(next) };
             }
         } else if (argument === "today") {
             const current = Number(days[today.key] ?? 0);
-            const next = clampCents(form.today, TODAY_MAX);
+            const next = Math.min(parsed, Math.round(TODAY_MAX * 100));
             // 数字没变就不动，避免误点回车把当天的加账历史清掉
             if (next !== current) {
                 days[today.key] = next;
