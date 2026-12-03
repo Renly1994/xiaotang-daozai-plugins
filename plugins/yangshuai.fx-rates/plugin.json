@@ -46,7 +46,8 @@
     "minRefreshSeconds": 60
   },
   "attribution": {
-    "label": "腾讯行情 · ExchangeRate-API"
+    "label": "Rates By Exchange Rate API · 腾讯行情",
+    "url": "https://open.er-api.com"
   },
   "statusLayout": {
     "components": [

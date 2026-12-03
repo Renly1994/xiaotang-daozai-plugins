@@ -74,9 +74,12 @@ function parseTencent(source) {
         if (!key.startsWith("v_wh") || !key.endsWith("CNY")) continue;
         const code = key.slice(4, -3);
         const fields = row.slice(eq + 2, -1).split("~");
-        const rate = Number(fields[3]);
-        const change = Number(fields[12]);
-        const pct = Number(fields[13]);
+        const rawRate = typeof fields[3] === "string" ? fields[3].trim() : "";
+        const rate = rawRate !== "" ? Number(rawRate) : NaN;
+        const rawChange = typeof fields[12] === "string" ? fields[12].trim() : "";
+        const change = rawChange !== "" ? Number(rawChange) : NaN;
+        const rawPct = typeof fields[13] === "string" ? fields[13].trim() : "";
+        const pct = rawPct !== "" ? Number(rawPct) : NaN;
         const stamp = fields[5] ?? "";
         let at = 0;
         if (stamp.length === 14) {
@@ -127,6 +130,76 @@ function parseErApi(source) {
     return out;
 }
 
+function isFreshQuote(q, now) {
+    return Boolean(q && q.at > 0 && q.at <= now + 60 && (now - q.at) < MAX_AGE);
+}
+
+function selectQuote(t, e, now) {
+    const tFresh = isFreshQuote(t, now);
+    const eFresh = isFreshQuote(e, now);
+    if (tFresh) return { ...t, isStale: false };
+    if (eFresh) return { ...e, isStale: false };
+    if (t || e) {
+        const picked = (t?.at ?? 0) >= (e?.at ?? 0) ? t : e;
+        return { ...picked, isStale: true };
+    }
+    return null;
+}
+
+function evaluateAlert(primaryCode, primaryQuote, threshold, prior) {
+    if (threshold <= 0) return { alert: null };
+    if (!primaryQuote || primaryQuote.isStale) {
+        if (prior && prior.code === primaryCode && prior.threshold === threshold) {
+            return { alert: prior };
+        }
+        return { alert: null };
+    }
+
+    const side = Math.sign(primaryQuote.rate - threshold);
+    const sameBaseline = prior
+        && prior.code === primaryCode
+        && prior.threshold === threshold
+        && prior.source === primaryQuote.source;
+
+    if (!sameBaseline) {
+        return {
+            alert: {
+                code: primaryCode,
+                threshold,
+                source: primaryQuote.source,
+                at: primaryQuote.at,
+                side
+            }
+        };
+    }
+
+    if (primaryQuote.at <= prior.at) {
+        return { alert: prior };
+    }
+
+    let notice;
+    if (side !== 0 && prior.side !== 0 && prior.side * side < 0) {
+        const dirWord = side > 0 ? "升破" : "跌破";
+        const meta = getMeta(primaryCode, primaryQuote.rate);
+        notice = {
+            id: `fx-${primaryCode}-${threshold}-${primaryQuote.at}-${side > 0 ? "up" : "down"}`,
+            title: `汇率提醒 · ${meta.name}`,
+            body: `1 ${primaryCode} 已${dirWord} ${threshold.toFixed(4)} 人民币（当前 ${primaryQuote.rate.toFixed(4)}）`
+        };
+    }
+
+    return {
+        alert: {
+            code: primaryCode,
+            threshold,
+            source: primaryQuote.source,
+            at: primaryQuote.at,
+            side: side !== 0 ? side : prior.side
+        },
+        notice
+    };
+}
+
 function pickChoice(settingValue, allowed, saved, fallback) {
     const val = allowed.includes(settingValue) ? settingValue : fallback;
     if (saved && saved.setting === val && allowed.includes(saved.value)) {
@@ -148,6 +221,16 @@ function formatRate(val) {
     return val >= 100 ? val.toFixed(2) : val.toFixed(4);
 }
 
+function formatStamp(ts, offsetSec) {
+    if (!ts) return "时间未知";
+    const d = new Date((ts + offsetSec) * 1000);
+    const mm = String(d.getUTCMonth() + 1).padStart(2, "0");
+    const dd = String(d.getUTCDate()).padStart(2, "0");
+    const hh = String(d.getUTCHours()).padStart(2, "0");
+    const mi = String(d.getUTCMinutes()).padStart(2, "0");
+    return `${mm}-${dd} ${hh}:${mi}`;
+}
+
 function text(value, x, y, size, opts = {}) {
     return { text: String(value), at: [x, y], size, ...opts };
 }
@@ -155,6 +238,7 @@ function text(value, x, y, size, opts = {}) {
 function buildState(input) {
     const { settings = {}, storage = {}, sources = {}, action } = input;
     const now = Math.floor((input.now ?? Date.now()) / 1000);
+    const offset = (input.tz?.offset_minutes ?? 480) * 60;
 
     const watchCodes = parseCodeList(settings.currencies);
     const primaryCode = watchCodes[0];
@@ -192,7 +276,7 @@ function buildState(input) {
     const erapi = parseErApi(sources?.erapi);
     const merged = {};
     for (const code of watchCodes) {
-        merged[code] = tencent[code] ?? erapi[code] ?? null;
+        merged[code] = selectQuote(tencent[code], erapi[code], now);
     }
 
     const activeQuote = merged[activeCode];
@@ -200,27 +284,7 @@ function buildState(input) {
 
     const thresholdRaw = Number(settings.alert_rate);
     const threshold = Number.isFinite(thresholdRaw) && thresholdRaw > 0 ? thresholdRaw : 0;
-    let alertState = storage?.alert ?? null;
-    let notice;
-    if (threshold > 0 && primaryQuote) {
-        const side = Math.sign(primaryQuote.rate - threshold);
-        if (alertState && alertState.code === primaryCode && alertState.threshold === threshold) {
-            if (alertState.side * side < 0) {
-                const dirWord = side > 0 ? "升破" : "跌破";
-                const meta = getMeta(primaryCode, primaryQuote.rate);
-                notice = {
-                    id: `fx-${primaryCode}-${threshold}-${side > 0 ? "up" : "down"}`,
-                    title: `汇率提醒 · ${meta.name}`,
-                    body: `1 ${primaryCode} 已${dirWord} ${threshold.toFixed(4)} 人民币（当前 ${primaryQuote.rate.toFixed(4)}）`
-                };
-            }
-            alertState = { code: primaryCode, threshold, side: side || alertState.side };
-        } else {
-            alertState = { code: primaryCode, threshold, side };
-        }
-    } else {
-        alertState = null;
-    }
+    const alertRes = evaluateAlert(primaryCode, primaryQuote, threshold, storage?.alert ?? null);
 
     const rising = settings.up_color === "green" ? "#58D791" : "#FF6B6B";
     const falling = settings.up_color === "green" ? "#FF6B6B" : "#58D791";
@@ -234,6 +298,7 @@ function buildState(input) {
 
     return {
         now,
+        offset,
         page,
         totalPages,
         tabCodes,
@@ -248,14 +313,14 @@ function buildState(input) {
         storage: {
             page,
             selection: { active: activeSel, dir: dirSel },
-            alert: alertState
+            alert: alertRes.alert
         },
-        notice
+        notice: alertRes.notice
     };
 }
 
 function toCanvas(state) {
-    const { page, totalPages, tabCodes, listCodes, activeCode, activeQuote, merged, amount, direction, rising, falling } = state;
+    const { totalPages, tabCodes, listCodes, activeCode, activeQuote, merged, amount, direction, rising, falling, offset } = state;
     const nodes = [];
 
     const hasPaging = totalPages > 1;
@@ -329,24 +394,34 @@ function toCanvas(state) {
             animate: FADE,
             weight: 800,
             max_width: 176,
-            fill: "$text"
+            fill: activeQuote.isStale ? "$muted" : "$text"
         })
     );
 
-    if (activeQuote.hasDelta) {
+    if (activeQuote.isStale) {
+        nodes.push(
+            { rect: [0, 106, 52, 23], r: 6, fill: "#F59E0B30" },
+            text("已过期", 26, 121.5, 10.5, { align: "center", weight: 700, fill: "#F59E0B" }),
+            text(formatStamp(activeQuote.at, offset), 58, 121.5, 10, { fill: "$dim", max_width: 118 })
+        );
+    } else if (activeQuote.source === "tencent" && activeQuote.hasDelta) {
         const pct = activeQuote.pct;
         const deltaColor = pct > 0 ? rising : pct < 0 ? falling : "$muted";
         const sign = pct > 0 ? "+" : "";
         nodes.push(
             { rect: [0, 106, 78, 23], r: 6, fill: pct === 0 ? "$card" : deltaColor + "30" },
             text(`${sign}${pct.toFixed(2)}%`, 39, 121.5, 11, { align: "center", weight: 700, fill: deltaColor }),
-            text("日内实时", 85, 121.5, 10.5, { fill: "$muted" })
+            text("实时行情", 85, 121.5, 10.5, { fill: "$muted" })
+        );
+    } else if (activeQuote.source === "tencent") {
+        nodes.push(
+            { rect: [0, 106, 72, 23], r: 6, fill: "$card" },
+            text("实时行情", 36, 121.5, 10.5, { align: "center", fill: "$muted" })
         );
     } else {
         nodes.push(
             { rect: [0, 106, 86, 23], r: 6, fill: "$card" },
-            text("中间参考价", 43, 121.5, 10.5, { align: "center", fill: "$muted" }),
-            text("点击右侧切换", 93, 121.5, 10, { fill: "$dim" })
+            text("每日参考价", 43, 121.5, 10.5, { align: "center", fill: "$muted" })
         );
     }
 
@@ -388,8 +463,8 @@ function toCanvas(state) {
                 ? `¥${formatMoney(amount * q.rate)}`
                 : `${formatMoney(amount / q.rate)} ${code}`;
             nodes.push(
-                text(valStr, 377, y + 19, 13.5, { align: "right", weight: 800, fill: "$text" }),
-                text(conv, 377, y + 35, 10.5, { align: "right", fill: "$accent", weight: 600, max_width: 96 })
+                text(valStr, 377, y + 19, 13.5, { align: "right", weight: 800, fill: q.isStale ? "$muted" : "$text" }),
+                text(q.isStale ? "已过期" : conv, 377, y + 35, 10.5, { align: "right", fill: q.isStale ? "#F59E0B" : "$accent", weight: 600, max_width: 96 })
             );
         } else {
             nodes.push(text("暂无", 377, y + 26, 11, { align: "right", fill: "$dim" }));
@@ -401,7 +476,7 @@ function toCanvas(state) {
 
 function toPinned(state) {
     const { activeCode, activeQuote } = state;
-    if (!activeQuote) return null;
+    if (!activeQuote || activeQuote.isStale) return null;
     const meta = getMeta(activeCode, activeQuote.rate);
     const val = activeQuote.rate * meta.unit;
     const valStr = val >= 100 ? val.toFixed(2) : val.toFixed(3);
@@ -424,15 +499,27 @@ function refresh(input) {
     const state = buildState(input);
     const quote = state.activeQuote;
     const meta = getMeta(state.activeCode, quote?.rate);
-    const status = quote
-        ? {
+    let status;
+    if (!quote) {
+        status = { state: "offline", label: "汇率数据源暂不可用" };
+    } else if (quote.isStale) {
+        status = {
             state: "succeeded",
-            label: "实时汇率",
-            summary: `${meta.unit} ${state.activeCode} = ${formatRate(quote.rate * meta.unit)} CNY`,
+            label: "实时汇率（已过期）",
+            summary: `${meta.unit} ${state.activeCode} = ${formatRate(quote.rate * meta.unit)} CNY · 更新于 ${formatStamp(quote.at, state.offset)}`,
             observed_at: quote.at || state.now,
             expires_at: (quote.at || state.now) + MAX_AGE
-        }
-        : { state: "offline", label: "汇率数据源暂不可用" };
+        };
+    } else {
+        const srcTag = quote.source === "tencent" ? "实时行情" : "每日参考价";
+        status = {
+            state: "succeeded",
+            label: "实时汇率",
+            summary: `${meta.unit} ${state.activeCode} = ${formatRate(quote.rate * meta.unit)} CNY · ${srcTag}`,
+            observed_at: quote.at || state.now,
+            expires_at: (quote.at || state.now) + MAX_AGE
+        };
+    }
 
     return {
         status,
