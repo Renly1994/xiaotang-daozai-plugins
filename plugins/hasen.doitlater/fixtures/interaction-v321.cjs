@@ -7,15 +7,15 @@ const r=(s,now=T)=>cp(ctx.refresh({now,settings,storage:s}));
 function seed(){let s=a(null,'add-main',{main:'主事'}).storage;return a(s,'add-note',{capture:'小事'}).storage;}
 function nodes(o){const list=[];function walk(ns){for(const n of ns){list.push(n);if(n.group)walk(n.group);}}walk(o.canvas.nodes);return list;}
 let passed=0,failed=0;function test(name,run){try{run();passed++;console.log('PASS '+name);}catch(e){failed++;console.error('FAIL '+name+': '+e.message);}}
-for(const kind of ['focus','side','rest'])test(kind+' timer completion never creates a notice or cooldown',()=>{
+for(const kind of ['focus','side','rest'])test(kind+' timer completion creates one banner and respects cooldown',()=>{
  let s=seed();if(kind==='side')s=a(s,'pick-n2').storage;
  s=a(s,kind==='focus'?'start-focus':kind==='side'?'start-side':'start-rest').storage;
- let out=r(s,s.timer.endAtMs);assert.equal(out.storage.timer.status,'finished');assert(!out.notice);assert.equal(out.storage.lastNoticeAt,0);
+ let out=r(s,s.timer.endAtMs);assert.equal(out.storage.timer.status,'finished');assert(out.notice);assert.equal(out.storage.lastNoticeAt,s.timer.endAtMs);
  assert(!r(out.storage,s.timer.endAtMs+61000).notice);
 });
 test('manual reminder notice still works after a timer finishes',()=>{
  let s=a(seed(),'start-rest').storage,end=s.timer.endAtMs;s.notes.push({id:'n3',type:'reminder',text:'约定提醒',done:false,deletedAt:0,createdAt:T,atMs:end+1000,leadMinutes:0,earlySentAt:0,dueSentAt:0});s.nextId=4;
- let out=r(s,end);assert(!out.notice);out=r(out.storage,end+1000);assert(out.notice&&out.notice.title.includes('约定提醒'));
+ let out=r(s,end);assert(out.notice);out=r(out.storage,end+1000);assert(!out.notice);out=r(out.storage,end+60000);assert(out.notice&&out.notice.title.includes('约定提醒'));
 });
 test('switching to main pauses the side task and resumes original main exactly',()=>{
  let s=a(seed(),'start-focus').storage;s=a(s,'pause',{},T+10444).storage;s=a(s,'pick-n2',{},T+10444).storage;s=a(s,'start-side',{},T+10444).storage;

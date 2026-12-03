@@ -141,7 +141,12 @@ function reconcile(s,now){
   // behavior; SDK v1 does not expose a dismiss-on-click callback.
   return {id:'reminder-'+s.noticeSeq++,title:prefix+caption};
  }
- if(t.status==='finished'&&t.sessionId>s.notifiedId)s.notifiedId=t.sessionId;
+ if(t.status==='finished'&&t.sessionId>s.notifiedId){
+  // Only acknowledge a session when its banner is actually emitted. Respect
+  // the shared host cooldown and let due manual reminders go first.
+  s.notifiedId=t.sessionId;s.lastNoticeAt=now;
+  return {id:'session-'+t.sessionId,title:t.kind==='focus'?'本轮专注结束，休息一下':t.kind==='side'?'小事计时结束，回到正事吧':'休息结束，可以继续正事了'};
+ }
  return null;
 }
 function preserve(s,form){if(s.ui.settingsOpen){if(s.ui.settingsEdit&&Object.prototype.hasOwnProperty.call(form,'capture'))s.drafts.minutes=text(form.capture,3);return;}if(!s.drafts.inbox)s.drafts.inbox={task:'',reminder:'',idea:''};if(Object.prototype.hasOwnProperty.call(form,'main')){var key=s.ui.left==='edit'?'mainEdit':'main';s.drafts[key]=text(form.main,80);}if(Object.prototype.hasOwnProperty.call(form,'capture')){if(s.ui.right==='reminder-time'&&s.ui.timeMode==='text')s.drafts.when=text(form.capture,80);else{s.drafts.capture=text(form.capture,200,true);if(s.ui.right==='list')s.drafts.inbox[s.type]=s.drafts.capture;}}if(Object.prototype.hasOwnProperty.call(form,'edit'))s.drafts.edit=block(form.edit,200);}
