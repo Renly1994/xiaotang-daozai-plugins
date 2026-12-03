@@ -213,48 +213,70 @@ function buildSeries(rows, gradeKey, currentPrice) {
 }
 
 /**
- * 按生效日期确定轮次，价格只用来判断「报价表是否已经比历史新」：
- * - 历史末条就是今天：来源已收录本轮，同一天只留一个点（价格以当前报价为准），涨跌比前一轮
- * - 今天就是窗口日、历史还没录入：新价未生效，涨跌 = 当前报价 − 上一轮（相同即没调价，不出涨跌）
- * - 报价比历史新：来源没跟上，涨跌 = 当前报价 − 末条，并把当前价接到末端
- * - 其余情况历史末条就是当前生效的那一轮，涨跌取它相对前一轮的幅度
- * 末条超过 20 天（来源停更）一律不出涨跌。
+ * 按生效日期确定轮次。两个来源各有自己的时间：
+ * - 历史行的 DIM_DATE 是生效日（当天 00:00 起执行）；
+ * - 报价表的「更新时间」是采集时刻，采集日早于今天说明这份报价还是上一轮的。
+ * 规则：
+ * - 历史已录入今天：原值就是本轮生效价，任何情况下都不覆盖；报价表不是今天采集的，涨跌按历史算，
+ *   两份都属于今天却对不上，说明判断不了，干脆不出涨跌；
+ * - 历史还没录入今天：报价与末条不同，说明历史漏了这次变动，把报价接到末端；
+ *   价格没变又逢窗口日，新价还没出来，不出涨跌，采集日早于今天的报价也不补点；
+ * - 今天正是窗口日但报价未更新：新价未生效，不出本轮涨跌；
+ * - 其余情况取历史末条相对前一轮的幅度（那是最近一轮的真实调价）；
+ * - 末条超过 20 天（来源停更）一律不出涨跌。
  */
-function resolveRound(series, today, price, pending) {
+function resolveRound(series, today, price, options) {
+    const opts = options || {};
     const live = price > 0 ? price : null;
     const last = series.length ? series[series.length - 1] : null;
-    if (!last || last.date > today) return { series: series, delta: null };
+    // 没有采集日期时按「可用于今天」处理，保持旧数据源的兼容性
+    const fresh = opts.priceDate ? opts.priceDate === today : true;
+    if (!last || last.date > today) return { series: series, delta: null, price: live };
 
     const prev = series.length >= 2 ? series[series.length - 2] : null;
 
     if (last.date === today) {
-        const merged = live !== null && Math.abs(live - last.price) >= 0.005
-            ? series.slice(0, -1).concat([{ date: today, price: live, live: true }])
-            : series;
-        return {
-            series: merged,
-            delta: prev ? merged[merged.length - 1].price - prev.price : null
-        };
+        if (live === null || Math.abs(live - last.price) < 0.005) {
+            return { series: series, delta: prev ? last.price - prev.price : null, price: last.price };
+        }
+        // 报价表采集日早于今天：它还是上一轮的价格，按历史的生效价走
+        if (!fresh) {
+            return { series: series, delta: prev ? last.price - prev.price : null, price: last.price };
+        }
+        // 两份都属于本轮却对不上：判断不了哪份是现行价，只保留各自原值，不出本轮涨跌
+        return { series: series, delta: null, price: live };
     }
 
     const age = Math.round((Date.parse(today) - Date.parse(last.date)) / DAY);
-    if (age > 20) return { series: series, delta: null };
+    if (age > 20) return { series: series, delta: null, price: live };
 
-    if (pending) {
-        return {
-            series: live === null ? series : series.concat([{ date: today, price: live, live: true }]),
-            delta: live === null ? null : live - last.price
-        };
-    }
-
+    // 报价与历史末条不同：这是一次历史还没收录的新价，接到末端
     if (live !== null && Math.abs(live - last.price) >= 0.005) {
         return {
             series: series.concat([{ date: today, price: live, live: true }]),
-            delta: live - last.price
+            delta: live - last.price,
+            price: live
         };
     }
 
-    return { series: series, delta: prev ? last.price - prev.price : null };
+    // 价格没变又是窗口日：新价还没出来，不出涨跌；只有今天采集的报价才补一个平点
+    if (opts.pending) {
+        return {
+            series: fresh && live !== null ? series.concat([{ date: today, price: live, live: true }]) : series,
+            delta: null,
+            price: live
+        };
+    }
+
+    return { series: series, delta: prev ? last.price - prev.price : null, price: live };
+}
+
+/** 历史已给出本轮生效价时，主价格也要跟着它走，否则会出现「价格 8.20、涨跌 +0.40」的矛盾 */
+function withPrice(row, field, value) {
+    if (!row || !(value > 0) || Math.abs(row[field] - value) < 0.005) return row;
+    const copy = Object.assign({}, row);
+    copy[field] = value;
+    return copy;
 }
 
 function sliceSeries(series, range, today) {
@@ -280,13 +302,14 @@ function nextWindow(today) {
     return null;
 }
 
-function nationalStats(rows, field, region) {
-    const values = rows.map(row => ({ name: row.name, value: row[field] })).filter(item => item.value > 0);
+function nationalStats(rows, field, region, override) {
+    const valueFor = row => row.name === region && override > 0 ? override : row[field];
+    const values = rows.map(row => ({ name: row.name, value: valueFor(row) })).filter(item => item.value > 0);
     if (!values.length) return null;
     const sorted = rows
-        .filter(row => row[field] > 0)
-        .sort((left, right) => right[field] - left[field])
-        .map(row => Object.assign({}, row, { value: row[field] }));
+        .filter(row => valueFor(row) > 0)
+        .sort((left, right) => valueFor(right) - valueFor(left))
+        .map(row => Object.assign({}, row, { value: valueFor(row) }));
     const total = values.reduce((sum, item) => sum + item.value, 0);
     const index = sorted.findIndex(item => item.name === region);
     return {
@@ -370,27 +393,37 @@ function compute(input) {
     const gradeKey = GRADES[pickedGrade] ? pickedGrade : baseGrade;
     const grade = GRADES[gradeKey];
 
-    const current = rows.find(row => row.name === region) || null;
-    const stats = rows.length ? nationalStats(rows, grade.field, region) : null;
+    const currentRow = rows.find(row => row.name === region) || null;
+    const livePrice = currentRow ? currentRow[grade.field] : null;
+    // 报价表的采集日：和历史行的生效日分开判断，谁属于本轮一目了然
+    const priceDate = parsed && parsed.updatedAt ? parsed.updatedAt.slice(0, 10) : "";
     const days = window ? Math.round((Date.parse(window.date) - Date.parse(today)) / DAY) : null;
 
-    const price = current ? current[grade.field] : null;
     const rowsOfRegion = history && history[region] ? history[region] : null;
-    let full = rowsOfRegion ? buildSeries(rowsOfRegion, gradeKey, price) : [];
+    let full = rowsOfRegion ? buildSeries(rowsOfRegion, gradeKey, livePrice) : [];
     let delta = null;
+    let price = livePrice;
 
     if (gradeKey === "98") {
         // 98# 曲线本身就是按「与 95# 同步调整」推算的，末端恒等于当前价，
         // 所以涨跌只能借 95# 的轮次差，界面同步标「估算」
-        if (rowsOfRegion && current && current.p95 > 0) {
-            delta = resolveRound(buildSeries(rowsOfRegion, "95", current.p95), today, current.p95, days === 0).delta;
+        if (rowsOfRegion && currentRow && currentRow.p95 > 0) {
+            delta = resolveRound(buildSeries(rowsOfRegion, "95", currentRow.p95), today, currentRow.p95, {
+                pending: days === 0,
+                priceDate: priceDate
+            }).delta;
         }
     } else {
-        // 涨跌只跟按生效日期确认过的上一轮比
-        const round = resolveRound(full, today, price, days === 0);
+        // 涨跌只跟按生效日期确认过的上一轮比；历史已给本轮生效价时，主价格也跟着历史走
+        const round = resolveRound(full, today, livePrice, { pending: days === 0, priceDate: priceDate });
         full = round.series;
         delta = round.delta;
+        if (round.price > 0) price = round.price;
     }
+
+    const current = withPrice(currentRow, grade.field, price);
+    // 排行榜与首页用同一个价：名次按展示价重算，避免 8.60 排在 8.16 后面
+    const stats = rows.length ? nationalStats(rows, grade.field, region, price) : null;
 
     const range = RANGES.some(item => item.key === storage.range) ? storage.range : "6m";
     const series = sliceSeries(full, range, today);
