@@ -11,14 +11,21 @@ function text(v,max,multi){var s=String(v==null?'':v).replace(/\r\n?/g,'\n').rep
 function block(v,max){return Array.from(String(v==null?'':v).replace(/\r\n?/g,'\n').replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g,' ')).slice(0,max||200).join('');}
 function nowAt(i){return number(i.now,Date.now(),1000,253402200000000);}
 function secs(i,key,fallback,max){var n=Number(i.settings&&i.settings[key]);return isFinite(n)&&n>=1?Math.min(max,Math.floor(n))*60:fallback*60;}
-function durations(i){return {focus:secs(i,'focus_minutes',25,180),side:secs(i,'side_minutes',10,60),rest:secs(i,'rest_minutes',5,60)};}
+function hostDurations(i){return {focus:secs(i,'focus_minutes',25,180),side:secs(i,'side_minutes',10,60),rest:secs(i,'rest_minutes',5,60)};}
+function durations(i,s){var d=hostDurations(i),prefs=s&&s.durationPrefs;Object.keys(d).forEach(function(k){var p=prefs&&prefs[k];if(p&&p.host===d[k]/60)d[k]=p.minutes*60;});return d;}
+function durationLimit(kind){return kind==='focus'?180:60;}
+function setDuration(s,i,kind,value){if(['focus','side','rest'].indexOf(kind)<0||!/^\d+$/.test(String(value))||Number(value)<1||Number(value)>durationLimit(kind)){s.toast='请输入1至'+durationLimit(kind)+'的整数分钟';return false;}
+ s.durationPrefs=s.durationPrefs||{};s.durationPrefs[kind]={minutes:Number(value),host:hostDurations(i)[kind]/60};s.toast='已保存，从下一轮开始生效';return true;
+}
 function blankTimer(){return {kind:'focus',status:'idle',taskId:null,duration:0,remaining:0,remainingMs:0,endAtMs:0,deadline:0,sessionId:0,holdSeconds:0,holdUntil:0};}
-function initial(){return {app:APP,saveVersion:2,nextId:1,mainTasks:[],notes:[],selectedMain:null,type:'task',pickedId:null,pins:{main:null,task:null,reminder:null,idea:null},ui:{left:'focus',right:'list',leftEditId:null,rightEditId:null,mainPage:0,notePage:0,ideaPage:0,paragraph:0,append:false},drafts:{main:'',mainEdit:'',capture:'',edit:'',when:'今天20:00',lead:5},timer:blankTimer(),resumeFocus:null,nextSession:1,notifiedId:0,lastNoticeAt:0,noticeSeq:1,completedRounds:0,undo:null,toast:''};}
+function initial(){return {app:APP,saveVersion:2,nextId:1,mainTasks:[],notes:[],selectedMain:null,type:'task',pickedId:null,pins:{main:null,task:null,reminder:null,idea:null},ui:{left:'focus',right:'list',leftEditId:null,rightEditId:null,mainPage:0,notePage:0,ideaPage:0,paragraph:0,append:false},drafts:{main:'',mainEdit:'',capture:'',edit:'',when:'今天20:00',lead:5},timer:blankTimer(),resumeFocus:null,nextSession:1,notifiedId:0,lastNoticeAt:0,noticeSeq:1,completedRounds:0,undo:null,toast:'',durationPrefs:{}};}
 function find(list,id){for(var j=0;j<list.length;j++)if(list[j].id===id)return list[j];return null;}
-function active(e){return e&&!e.done&&!e.deletedAt;}
+function present(e){return e&&!e.deletedAt;}
+function active(e){return present(e)&&!e.done;}
+function pendingMain(s){return orderedMain(s).filter(active);}
 function getAny(s,id){return find(s.mainTasks,id)||find(s.notes,id);}
-function orderedMain(s){return s.mainTasks.filter(active).sort(function(a,b){return a.id===s.pins.main?-1:b.id===s.pins.main?1:b.createdAt-a.createdAt;});}
-function orderedNotes(s){return s.notes.filter(function(e){return active(e)&&e.type===s.type;}).sort(function(a,b){if(a.id===s.pins[s.type])return -1;if(b.id===s.pins[s.type])return 1;if(s.type==='reminder'&&a.atMs&&b.atMs)return a.atMs-b.atMs;return b.createdAt-a.createdAt;});}
+function orderedMain(s){return s.mainTasks.filter(present).sort(function(a,b){return a.id===s.pins.main?-1:b.id===s.pins.main?1:Number(a.done)-Number(b.done)||b.createdAt-a.createdAt;});}
+function orderedNotes(s){return s.notes.filter(function(e){return present(e)&&e.type===s.type;}).sort(function(a,b){if(a.id===s.pins[s.type])return -1;if(b.id===s.pins[s.type])return 1;if(a.done!==b.done)return Number(a.done)-Number(b.done);if(s.type==='reminder'&&a.atMs&&b.atMs)return a.atMs-b.atMs;return b.createdAt-a.createdAt;});}
 function restoreTimer(raw,now){
  var t=blankTimer();if(!raw||['focus','side','rest'].indexOf(raw.kind)<0||['idle','running','paused','finished'].indexOf(raw.status)<0)return t;
  t.kind=raw.kind;t.status=raw.status;t.taskId=typeof raw.taskId==='string'?raw.taskId:null;t.duration=number(raw.duration,0,0,10800);
@@ -40,25 +47,34 @@ function load(i,now){
  });return out;}
  s.mainTasks=entries(r.mainTasks,false);s.notes=entries(r.notes,true);s.nextId=Math.floor(number(r.nextId,1,1,999999999999));Object.keys(seen).forEach(function(id){s.nextId=Math.max(s.nextId,Number(id.slice(1))+1);});
  s.selectedMain=typeof r.selectedMain==='string'?r.selectedMain:null;s.type=TYPES.indexOf(r.type)>=0?r.type:'task';s.pickedId=typeof r.pickedId==='string'?r.pickedId:null;
- if(r.pins)Object.keys(s.pins).forEach(function(k){var e=find(k==='main'?s.mainTasks:s.notes,r.pins[k]);if(active(e)&&(k==='main'||e.type===k))s.pins[k]=e.id;});
+ if(r.pins)Object.keys(s.pins).forEach(function(k){var e=find(k==='main'?s.mainTasks:s.notes,r.pins[k]);if(present(e)&&(k==='main'||e.type===k))s.pins[k]=e.id;});
  if(r.ui){var u=r.ui;if(['focus','list','new','edit'].indexOf(u.left)>=0)s.ui.left=u.left;if(['list','reminder-time','task-edit','idea-read','idea-edit'].indexOf(u.right)>=0)s.ui.right=u.right;
   s.ui.leftEditId=typeof u.leftEditId==='string'?u.leftEditId:null;s.ui.rightEditId=typeof u.rightEditId==='string'?u.rightEditId:null;
   s.ui.leadCustom=u.leadCustom===true;s.ui.menuId=typeof u.menuId==='string'?u.menuId:null;s.ui.timeMode=u.timeMode==='text'?'text':'wheel';s.ui.listExpanded=u.listExpanded===true;s.ui.dayOffset=Math.floor(number(u.dayOffset,0,0,36500));s.ui.hourHalf=u.hourHalf===0?0:u.hourHalf===1?1:null;
-  ['mainPage','notePage','ideaPage','paragraph'].forEach(function(k){s.ui[k]=Math.floor(number(u[k],0,0,1000));});s.ui.append=u.append===true;
+  ['mainPage','notePage','ideaPage','paragraph'].forEach(function(k){s.ui[k]=Math.floor(number(u[k],0,0,1000));});s.ui.append=u.append===true;s.ui.settingsOpen=u.settingsOpen===true;s.ui.settingsEdit=['focus','side','rest'].indexOf(u.settingsEdit)>=0?u.settingsEdit:null;
  }
- if(r.drafts){['main','mainEdit','capture'].forEach(function(k){s.drafts[k]=text(r.drafts[k],k==='capture'?200:80,k==='capture');});s.drafts.edit=block(r.drafts.edit,200);s.drafts.when=text(r.drafts.when||'今天20:00',80);s.drafts.lead=number(r.drafts.lead,5,0,10080);}
+ if(r.drafts){['main','mainEdit','capture'].forEach(function(k){s.drafts[k]=text(r.drafts[k],k==='capture'?200:80,k==='capture');});s.drafts.edit=block(r.drafts.edit,200);s.drafts.when=text(r.drafts.when||'今天20:00',80);s.drafts.lead=number(r.drafts.lead,5,0,10080);s.drafts.minutes=text(r.drafts.minutes,3);}
  s.drafts.inbox={task:'',reminder:'',idea:''};TYPES.forEach(function(k){s.drafts.inbox[k]=text(r.drafts&&r.drafts.inbox&&r.drafts.inbox[k],200,true);});if(s.ui.right==='list')s.drafts.inbox[s.type]=s.drafts.capture;
+ var host=hostDurations(i);['focus','side','rest'].forEach(function(k){var p=r.durationPrefs&&r.durationPrefs[k];if(p&&p.host===host[k]/60&&Number.isInteger(p.minutes)&&p.minutes>=1&&p.minutes<=durationLimit(k))s.durationPrefs[k]={minutes:p.minutes,host:p.host};});
  s.timer=restoreTimer(r.timer,now);s.nextSession=Math.floor(number(r.nextSession,1,1,1e12));s.notifiedId=Math.floor(number(r.notifiedId,0,0,1e12));s.lastNoticeAt=number(r.lastNoticeAt,0,0,253402299999000);s.noticeSeq=Math.floor(number(r.noticeSeq,1,1,1e12));s.completedRounds=Math.floor(number(r.completedRounds,0,0,1e12));
  if(r.resumeFocus&&active(find(s.mainTasks,r.resumeFocus.taskId))){s.resumeFocus={taskId:r.resumeFocus.taskId,remainingMs:number(r.resumeFocus.remainingMs,number(r.resumeFocus.remaining,0,0,10800)*1000,0,10800000),duration:number(r.resumeFocus.duration,0,0,10800)};s.resumeFocus.remaining=s.resumeFocus.remainingMs/1000;}
  if(r.undo&&getAny(s,r.undo.id))s.undo={id:r.undo.id,group:r.undo.group,pinned:r.undo.pinned===true};
  if(r.legacyDino)s.legacyDino={highScore:number(r.legacyDino.highScore,0,0,1e12),totalRuns:number(r.legacyDino.totalRuns,0,0,1e12)};
  compactDeleted(s);
- if(!active(find(s.mainTasks,s.selectedMain)))s.selectedMain=(orderedMain(s)[0]||{}).id||null;
+ if(!active(find(s.mainTasks,s.selectedMain)))s.selectedMain=(pendingMain(s)[0]||{}).id||null;
  var picked=find(s.notes,s.pickedId);if(!active(picked)||picked.type!=='task')s.pickedId=null;
  if(s.timer.status!=='idle'&&s.timer.kind!=='rest'&&!active(find(s.timer.kind==='focus'?s.mainTasks:s.notes,s.timer.taskId)))s.timer=blankTimer();
- if(s.ui.left==='edit'&&!active(find(s.mainTasks,s.ui.leftEditId)))s.ui.left='focus';
+ if(s.ui.left==='edit'&&!present(find(s.mainTasks,s.ui.leftEditId)))s.ui.left='focus';
  if(s.ui.right!=='list'&&s.ui.right!=='reminder-time'&&!getAny(s,s.ui.rightEditId)&&!((s.ui.right==='idea-edit'||s.ui.right==='task-edit'&&s.type==='reminder')&&!s.ui.rightEditId))rightListView(s);
  return s;
+}
+function setCompleted(s,e,done,now){e.done=done;var main=!!find(s.mainTasks,e.id);
+ if(!done){if(main&&!s.selectedMain)s.selectedMain=e.id;if(e.type==='reminder'){e.earlySentAt=0;e.dueSentAt=0;}return;}
+ if(main)e.savedMs=0;
+ if(s.timer.taskId===e.id){if(s.timer.kind==='side')returnMain(s);else s.timer=blankTimer();}
+ if(s.resumeFocus&&s.resumeFocus.taskId===e.id)s.resumeFocus=null;
+ if(s.selectedMain===e.id)s.selectedMain=(pendingMain(s)[0]||{}).id||null;
+ if(s.pickedId===e.id)s.pickedId=null;
 }
 function remainingMs(t,now){return t.status==='running'?Math.max(0,t.endAtMs-now):t.remainingMs;}
 function remaining(t,now){return remainingMs(t,now)/1000;}
@@ -128,16 +144,24 @@ function reconcile(s,now){
  if(t.status==='finished'&&t.sessionId>s.notifiedId){s.notifiedId=t.sessionId;s.lastNoticeAt=now;return {id:'session-'+t.sessionId,title:t.kind==='focus'?'本轮专注结束':t.kind==='side'?'小事时间结束':'休息结束'};}
  return null;
 }
-function preserve(s,form){if(!s.drafts.inbox)s.drafts.inbox={task:'',reminder:'',idea:''};if(Object.prototype.hasOwnProperty.call(form,'main')){var key=s.ui.left==='edit'?'mainEdit':'main';s.drafts[key]=text(form.main,80);}if(Object.prototype.hasOwnProperty.call(form,'capture')){if(s.ui.right==='reminder-time'&&s.ui.timeMode==='text')s.drafts.when=text(form.capture,80);else{s.drafts.capture=text(form.capture,200,true);if(s.ui.right==='list')s.drafts.inbox[s.type]=s.drafts.capture;}}if(Object.prototype.hasOwnProperty.call(form,'edit'))s.drafts.edit=block(form.edit,200);}
+function preserve(s,form){if(s.ui.settingsOpen){if(s.ui.settingsEdit&&Object.prototype.hasOwnProperty.call(form,'capture'))s.drafts.minutes=text(form.capture,3);return;}if(!s.drafts.inbox)s.drafts.inbox={task:'',reminder:'',idea:''};if(Object.prototype.hasOwnProperty.call(form,'main')){var key=s.ui.left==='edit'?'mainEdit':'main';s.drafts[key]=text(form.main,80);}if(Object.prototype.hasOwnProperty.call(form,'capture')){if(s.ui.right==='reminder-time'&&s.ui.timeMode==='text')s.drafts.when=text(form.capture,80);else{s.drafts.capture=text(form.capture,200,true);if(s.ui.right==='list')s.drafts.inbox[s.type]=s.drafts.capture;}}if(Object.prototype.hasOwnProperty.call(form,'edit'))s.drafts.edit=block(form.edit,200);}
 function rightListView(s){s.ui.right='list';s.ui.rightEditId=null;s.ui.menuId=null;s.drafts.capture=s.drafts.inbox&&s.drafts.inbox[s.type]||'';}
 function showNote(s,e,now,tz){s.ui.rightEditId=e.id;s.drafts.lead=e.leadMinutes||0;s.ui.ideaPage=0;s.ui.paragraph=0;s.ui.append=false;
  if(e.type==='reminder'){s.drafts.capture=e.text;s.drafts.when=e.atMs?whenLabel(e.atMs,tz):'10分钟后';s.ui.right='reminder-time';s.ui.timeMode='wheel';s.ui.hourHalf=null;s.ui.dayOffset=e.atMs?Math.max(0,Math.floor((calendarIndex(localDay(e.atMs,tz))-calendarIndex(localDay(now,tz)))/7)*7):0;}
  else if(e.type==='idea')s.ui.right='idea-read';else{s.drafts.capture=e.text;s.ui.right='task-edit';}}
 function handle(s,i,now){
- var id=i.action&&i.action.id||'',form=i.action&&i.action.form||{},d=durations(i),tz=i.tz;preserve(s,form);s.toast='';
+ var id=i.action&&i.action.id||'',form=i.action&&i.action.form||{},d=durations(i,s),tz=i.tz;preserve(s,form);s.toast='';
  if(id==='submit-main')id=s.ui.left==='edit'?'save-main-edit':'add-main';
+ if(id==='submit-capture'&&s.ui.settingsOpen)id='duration-save';
  if(id==='submit-capture')id=s.ui.right==='reminder-time'?'save-reminder':s.ui.right==='task-edit'?'save-edit':'add-note';
- if(id==='new-main'){s.ui.left='new';s.ui.leftEditId=null;}
+ if(id==='settings-open'){s.ui.settingsOpen=true;s.ui.settingsEdit=null;}
+ else if(id==='settings-close'){s.ui.settingsOpen=false;s.ui.settingsEdit=null;}
+ else if(/^duration-(focus|side|rest)-(plus|minus)$/.test(id)){var bits=id.split('-'),k=bits[1],v=Math.max(1,Math.min(durationLimit(k),d[k]/60+(bits[2]==='plus'?1:-1)));setDuration(s,i,k,v);}
+ else if(id.indexOf('duration-edit-')===0){var k=id.slice(14);if(['focus','side','rest'].indexOf(k)>=0){s.ui.settingsEdit=k;s.drafts.minutes=String(d[k]/60);}}
+ else if(id==='duration-save'){var k=s.ui.settingsEdit;if(k&&setDuration(s,i,k,s.drafts.minutes))s.ui.settingsEdit=null;}
+ else if(id==='duration-cancel')s.ui.settingsEdit=null;
+ else if(id.indexOf('toggle-done-')===0){var e=getAny(s,id.slice(12));if(present(e)){setCompleted(s,e,!e.done,now);s.toast=e.done?'已完成，再点圆圈可恢复':'已恢复为未完成';}}
+ else if(id==='new-main'){s.ui.left='new';s.ui.leftEditId=null;}
  else if(id==='list-main'){s.ui.left='list';s.ui.mainPage=0;}
  else if(id==='left-back'){s.ui.left='focus';s.ui.leftEditId=null;}
  else if(id==='home'){s.ui.left='focus';rightListView(s);}
@@ -164,12 +188,12 @@ function handle(s,i,now){
  else if(id==='start-side'){var e=find(s.notes,s.pickedId);if(s.timer.status==='running')s.toast='先暂停当前计时';else if(!active(e)||e.type!=='task')s.toast='先抽取或选择一件小事';else if(s.timer.kind==='side'&&s.timer.taskId===e.id&&s.timer.status==='paused')resume(s,now);else{checkpoint(s,now);begin(s,'side',e.id,d.side,now);}}
  else if(id==='start-rest'){if(s.timer.kind==='side'&&s.timer.status==='running')s.toast='先暂停或完成这件小事';else{checkpoint(s,now);begin(s,'rest',null,d.rest,now);}}
  else if(id==='return-main')returnMain(s);
- else if(id==='finish-side'){if(s.timer.kind==='side'){var e=find(s.notes,s.timer.taskId);if(e)e.done=true;s.pickedId=null;returnMain(s);s.toast='小事完成，回到原任务';}}
- else if(id==='finish-main'){var e=find(s.mainTasks,s.timer.kind==='focus'&&s.timer.taskId?s.timer.taskId:s.selectedMain);if(e){e.done=true;e.savedMs=0;if(s.pins.main===e.id)s.pins.main=null;if(s.timer.kind==='focus')s.timer=blankTimer();if(s.resumeFocus&&s.resumeFocus.taskId===e.id)s.resumeFocus=null;s.selectedMain=(orderedMain(s)[0]||{}).id||null;s.toast='完成一件，已经很好了';}}
- else if(id.indexOf('pin-')===0){var e=getAny(s,id.slice(4));if(active(e)){var group=find(s.mainTasks,e.id)?'main':e.type;s.pins[group]=s.pins[group]===e.id?null:e.id;}}
- else if(id.indexOf('delete-')===0){var e=getAny(s,id.slice(7));if(active(e)){var group=find(s.mainTasks,e.id)?'main':e.type;s.undo={id:e.id,group:group,pinned:s.pins[group]===e.id};e.deletedAt=now;if(s.pins[group]===e.id)s.pins[group]=null;if(s.timer.taskId===e.id){if(s.timer.kind==='side')returnMain(s);else s.timer=blankTimer();}if(s.selectedMain===e.id)s.selectedMain=(orderedMain(s)[0]||{}).id||null;if(s.pickedId===e.id)s.pickedId=null;if(s.ui.rightEditId===e.id)rightListView(s);if(s.ui.leftEditId===e.id){s.ui.left='focus';s.ui.leftEditId=null;}compactDeleted(s);s.toast='已删除，可撤销';}}
- else if(id==='undo-delete'){if(s.undo){var u=s.undo,e=getAny(s,u.id);if(e){e.deletedAt=0;if(u.pinned&&!s.pins[u.group])s.pins[u.group]=e.id;if(u.group==='main'&&!s.selectedMain)s.selectedMain=e.id;}s.undo=null;s.toast=(u.group==='main'?s.mainTasks:s.notes).filter(function(item){return !item.deletedAt;}).length>500?'已恢复；超过500条，新增前请整理':'已恢复';}}
- else if(id.indexOf('open-')===0){var e=getAny(s,id.slice(5));if(active(e)){if(find(s.mainTasks,e.id)){s.ui.leftEditId=e.id;s.drafts.mainEdit=e.text;s.ui.left='edit';}else showNote(s,e,now,tz);}}
+ else if(id==='finish-side'){if(s.timer.kind==='side'){var e=find(s.notes,s.timer.taskId);if(e)setCompleted(s,e,true,now);s.toast='小事完成，回到原任务';}}
+ else if(id==='finish-main'){var e=find(s.mainTasks,s.timer.kind==='focus'&&s.timer.taskId?s.timer.taskId:s.selectedMain);if(active(e)){setCompleted(s,e,true,now);s.toast='完成一件，已经很好了';}}
+ else if(id.indexOf('pin-')===0){var e=getAny(s,id.slice(4));if(present(e)){var group=find(s.mainTasks,e.id)?'main':e.type;s.pins[group]=s.pins[group]===e.id?null:e.id;}}
+ else if(id.indexOf('delete-')===0){var e=getAny(s,id.slice(7));if(present(e)){var group=find(s.mainTasks,e.id)?'main':e.type;s.undo={id:e.id,group:group,pinned:s.pins[group]===e.id};e.deletedAt=now;if(s.pins[group]===e.id)s.pins[group]=null;if(s.timer.taskId===e.id){if(s.timer.kind==='side')returnMain(s);else s.timer=blankTimer();}if(s.selectedMain===e.id)s.selectedMain=(pendingMain(s)[0]||{}).id||null;if(s.pickedId===e.id)s.pickedId=null;if(s.ui.rightEditId===e.id)rightListView(s);if(s.ui.leftEditId===e.id){s.ui.left='focus';s.ui.leftEditId=null;}compactDeleted(s);s.toast='已删除，可撤销';}}
+ else if(id==='undo-delete'){if(s.undo){var u=s.undo,e=getAny(s,u.id);if(e){e.deletedAt=0;if(u.pinned&&!s.pins[u.group])s.pins[u.group]=e.id;if(u.group==='main'&&!s.selectedMain&&!e.done)s.selectedMain=e.id;}s.undo=null;s.toast=(u.group==='main'?s.mainTasks:s.notes).filter(function(item){return !item.deletedAt;}).length>500?'已恢复；超过500条，新增前请整理':'已恢复';}}
+ else if(id.indexOf('open-')===0){var e=getAny(s,id.slice(5));if(present(e)){if(find(s.mainTasks,e.id)){s.ui.leftEditId=e.id;s.drafts.mainEdit=e.text;s.ui.left='edit';}else showNote(s,e,now,tz);}}
  else if(id==='select-main'){var e=find(s.mainTasks,s.ui.leftEditId);if(active(e)){if(e.id===s.selectedMain)s.ui.left='focus';else if(s.timer.status==='running')s.toast='先暂停，再切换正事';else{checkpoint(s,now);s.selectedMain=e.id;s.timer=blankTimer();if(e.savedMs>0){s.timer.kind='focus';s.timer.status='paused';s.timer.taskId=e.id;s.timer.duration=e.savedDuration;syncTimer(s.timer,e.savedMs);s.timer.sessionId=s.nextSession++;}s.resumeFocus=null;s.ui.left='focus';}}}
  else if(id==='select-side'){var e=find(s.notes,s.ui.rightEditId);if(active(e)&&e.type==='task'){s.pickedId=e.id;s.type='task';rightListView(s);}}
  else if(id==='expand-idea'){s.ui.rightEditId=null;s.drafts.edit=text(s.drafts.capture,200,true);s.ui.append=false;s.ui.paragraph=0;s.ui.right='idea-edit';}
@@ -184,7 +208,7 @@ function handle(s,i,now){
    else{var e=pushEntry(s,true,body,'idea',now);if(e){s.drafts.capture='';s.drafts.inbox.idea='';s.drafts.edit='';s.ui.rightEditId=e.id;s.ui.right='idea-read';s.toast='灵感已保存';}}
   }else if(s.ui.right==='task-edit'){var e=find(s.notes,s.ui.rightEditId),v=text(s.drafts.capture,80);if(v&&(e||s.type==='reminder')){if(e&&!updateText(s,e,v))return;s.ui.right=(e?e.type:s.type)==='reminder'?'reminder-time':'task-edit';s.toast='修改已保存';}else s.toast='内容不能为空';}
  }else if(id==='save-reminder'){
-  var at=parseWhen(s.drafts.when,now,tz),title=text(s.drafts.capture,80);if(!title)s.toast='先写提醒事项';else if(at===null)s.toast='时间格式如：今天20:00 或10分钟后';else if(at<=now)s.toast='时间已过，请设定未来时间';else{var e=find(s.notes,s.ui.rightEditId),creating=!e;if(!e)e=pushEntry(s,true,title,'reminder',now);if(e){if(!creating&&!updateText(s,e,title))return;e.type='reminder';e.atMs=at;e.leadMinutes=s.drafts.lead;e.earlySentAt=0;e.dueSentAt=0;if(creating)s.drafts.inbox.reminder='';rightListView(s);s.toast='提醒已保存，横幅点关闭收起';}}
+  var at=parseWhen(s.drafts.when,now,tz),title=text(s.drafts.capture,80);if(!title)s.toast='先写提醒事项';else if(at===null)s.toast='时间格式如：今天20:00 或10分钟后';else if(at<=now)s.toast='时间已过，请设定未来时间';else{var e=find(s.notes,s.ui.rightEditId),creating=!e;if(!e)e=pushEntry(s,true,title,'reminder',now);if(e){if(!creating&&!updateText(s,e,title))return;setCompleted(s,e,false,now);e.type='reminder';e.atMs=at;e.leadMinutes=s.drafts.lead;e.earlySentAt=0;e.dueSentAt=0;if(creating)s.drafts.inbox.reminder='';rightListView(s);s.toast='提醒已保存，横幅点关闭收起';}}
  }else if(/^lead-\d+$/.test(id)){s.drafts.lead=number(Number(id.slice(5)),0,0,10080);s.ui.leadCustom=false;}else if(id==='lead-custom')s.ui.leadCustom=true;else if(id==='lead-presets')s.ui.leadCustom=false;
  else if(id==='when-10')s.drafts.when='10分钟后';
  else if(id==='when-hour')s.drafts.when='1小时后';
@@ -192,11 +216,11 @@ function handle(s,i,now){
  else if(id==='lead-plus')s.drafts.lead=Math.min(10080,s.drafts.lead+1);
  else if(id==='lead-minus')s.drafts.lead=Math.max(0,s.drafts.lead-1);
  else if(id==='lead-hour')s.drafts.lead=Math.min(10080,s.drafts.lead+60);
- else if(id==='ack-reminder'){var e=find(s.notes,s.ui.rightEditId);if(e){e.done=true;if(s.pins.reminder===e.id)s.pins.reminder=null;rightListView(s);s.toast='已标记为处理完成';}}
- else if(id==='snooze-reminder'){var e=find(s.notes,s.ui.rightEditId);if(e){e.atMs=now+600000;e.leadMinutes=0;e.earlySentAt=0;e.dueSentAt=0;rightListView(s);s.toast='已改为10分钟后提醒';}}
+ else if(id==='ack-reminder'){var e=find(s.notes,s.ui.rightEditId);if(e){setCompleted(s,e,true,now);rightListView(s);s.toast='已标记为处理完成';}}
+ else if(id==='snooze-reminder'){var e=find(s.notes,s.ui.rightEditId);if(e){setCompleted(s,e,false,now);e.atMs=now+600000;e.leadMinutes=0;e.earlySentAt=0;e.dueSentAt=0;rightListView(s);s.toast='已改为10分钟后提醒';}}
  else if(id.indexOf('type-')===0&&TYPES.indexOf(id.slice(5))>=0){var e=find(s.notes,s.ui.rightEditId),type=id.slice(5);if(e){if(type===e.type)return;if(s.timer.kind==='side'&&s.timer.taskId===e.id&&s.timer.status!=='idle')s.toast='先回到正事，再修改类型';else{if(s.ui.right==='task-edit'&&!updateText(s,e,text(s.drafts.capture,80)||e.text))return;if(e.type==='idea'&&type!=='idea'&&Array.from(e.text).length>80){s.toast='长灵感请保留全文，另建小事或提醒';return;}if(s.pins[e.type]===e.id)s.pins[e.type]=null;e.type=type;e.atMs=0;e.earlySentAt=0;e.dueSentAt=0;if(s.pickedId===e.id&&type!=='task')s.pickedId=null;s.type=type;showNote(s,e,now,tz);s.toast=type==='reminder'?'请为提醒设定时间':'类型已修改';}}}
  else if(id==='to-main'){var e=find(s.notes,s.ui.rightEditId);if(e){if(s.timer.kind==='side'&&s.timer.taskId===e.id&&s.timer.status!=='idle')s.toast='先回到正事，再转移这条记录';else{if(s.ui.right==='task-edit'&&!updateText(s,e,text(s.drafts.capture,80)||e.text))return;var moved=pushEntry(s,false,text(e.text,80),'task',now);if(moved){e.done=true;rightListView(s);if(s.pickedId===e.id)s.pickedId=null;if(!s.selectedMain)s.selectedMain=moved.id;s.toast='已转为正事';}}}}
- else if(id==='archive'){var e=getAny(s,s.ui.rightEditId||s.ui.leftEditId);if(e&&s.timer.taskId===e.id&&s.timer.status!=='idle')s.toast='请先结束当前计时';else if(e){e.done=true;rightListView(s);s.ui.left='focus';}}
+ else if(id==='archive'){var e=getAny(s,s.ui.rightEditId||s.ui.leftEditId);if(e&&s.timer.taskId===e.id&&s.timer.status!=='idle')s.toast='请先结束当前计时';else if(e){setCompleted(s,e,true,now);rightListView(s);s.ui.left='focus';}}
  else if(id==='list-notes'){rightListView(s);s.ui.notePage=0;}
  else if(id==='main-next')s.ui.mainPage++;
  else if(id==='main-prev')s.ui.mainPage=Math.max(0,s.ui.mainPage-1);
@@ -229,10 +253,14 @@ function button(label,id,x,y,w,color,h){h=h||22;var fill=color==='green'?C.noteB
 }
 function line(x1,y1,x2,y2,color,w){return {line:[x1,y1,x2,y2],stroke:color||C.dim,width:w||1.2,cap:'round'};}
 function pinIcon(x,y,on){var c=on?C.note:C.dim;return [line(x-3,y-5,x+3,y-5,c),line(x-2,y-5,x-2,y,c),line(x+2,y-5,x+2,y,c),line(x-2,y,x-4,y+2,c),line(x+2,y,x+4,y+2,c),line(x-4,y+2,x+4,y+2,c),line(x,y+2,x,y+6,c)];}
-function row(e,x,y,w,h,pinned,selected,sub,isMain){var small=!isMain&&e.type==='task',n=[box(x,y,w,h,selected?C.soft:C.card,null,7)];
- n.push(txt(text(e.text,e.type==='idea'?34:80),x+9,y+(sub?14:15),11,selected?C.note:C.ink,w-(small?85:61),sub&&e.type==='idea'?2:1));
- if(sub)n.push(txt(sub,x+9,y+h-5,9,C.dim,w-61));
- n.push(tap(x,y,w-(small?71:47),h,(small?'pick-':'open-')+e.id));
+function row(e,x,y,w,h,pinned,selected,sub,isMain){var small=!isMain&&e.type==='task',color=e.done?C.dim:selected?C.note:C.ink,bodyWidth=w-(small?99:75),n=[box(x,y,w,h,selected&&!e.done?C.soft:C.card,null,7)];
+ var preview=text(e.text,e.type==='idea'?34:80),tx=x+28,ty=y+(sub?14:15);
+ n.push({circle:[x+12,y+13,6],stroke:e.done?C.note:C.muted,width:1.5});
+ if(e.done)n.push(line(x+9,y+13,x+11,y+15,C.note,1.5),line(x+11,y+15,x+16,y+10,C.note,1.5));
+ n.push(tap(x,y,25,h,'toggle-done-'+e.id),txt(preview,tx,ty,11,color,bodyWidth,sub&&e.type==='idea'?2:1));
+ if(e.done){var span=0;Array.from(preview).forEach(function(c){span+=c.charCodeAt(0)>255?11:6;});var strike=line(tx,ty-3,tx+Math.min(bodyWidth,span),ty-3,C.dim,1);strike.id='strike-'+e.id;n.push(strike);if(sub&&e.type==='idea'&&span>bodyWidth){var second=line(tx,ty+11,tx+Math.min(bodyWidth,span-bodyWidth),ty+11,C.dim,1);second.id='strike-'+e.id+'-2';n.push(second);}}
+ if(sub)n.push(txt(e.done?'已完成 · 点圆圈恢复':sub,tx,y+h-5,9,C.dim,w-75));
+ n.push(tap(x+25,y,Math.max(1,w-(small?96:72)),h,(small?'pick-':'open-')+e.id));
  if(small)n.push(button('⋯','menu-'+e.id,x+w-71,y,24,false,h));
  n.push({group:[box(x+w-47,y,24,h,'#00000000')].concat(pinIcon(x+w-35,y+h/2,pinned)),hit:{action:'pin-'+e.id},hover:{opacity:0.75}});
  n.push({group:[box(x+w-23,y,23,h,'#00000000'),line(x+w-15,y+h/2-3,x+w-9,y+h/2+3),line(x+w-9,y+h/2-3,x+w-15,y+h/2+3)],hit:{action:'delete-'+e.id},hover:{opacity:0.7}});return n;
@@ -240,13 +268,19 @@ function row(e,x,y,w,h,pinned,selected,sub,isMain){var small=!isMain&&e.type==='
 function fullTime(seconds){seconds=Math.ceil(Math.max(0,seconds));return String(Math.floor(seconds/3600)).padStart(2,'0')+':'+String(Math.floor(seconds/60)%60).padStart(2,'0')+':'+String(seconds%60).padStart(2,'0');}
 function stopwatch(color){return [{circle:[19,91,10],stroke:color,width:1.8},box(16,77,6,2,color,null,1),line(19,91,19,84,C.ink,1.4),line(19,91,24,94,C.ink,1.4)];}
 function coffee(){return [line(9,84,26,84,C.blue,1.7),line(9,84,11,97,C.blue,1.7),line(11,97,23,97,C.blue,1.7),line(23,97,26,84,C.blue,1.7),line(26,86,30,86,C.blue,1.6),line(30,86,30,92,C.blue,1.6),line(30,92,25,92,C.blue,1.6),line(9,101,28,101,C.blue,1.6),line(13,75,14,79,C.blue),line(19,74,20,78,C.blue),line(25,75,26,79,C.blue)];}
-function timerButtons(s,i,done){var t=s.timer,d=durations(i),n=[],color=t.kind==='rest'?'blue':t.kind==='side'?'green':'red',run=t.status==='running'&&!done;
+function timerButtons(s,i,done){var t=s.timer,d=durations(i,s),n=[],color=t.kind==='rest'?'blue':t.kind==='side'?'green':'red',run=t.status==='running'&&!done;
  if(t.kind==='rest'&&t.status!=='idle'){n.push(button(done?'再休息':run?'暂停':'继续',done?'start-rest':run?'pause':'resume',8,132,48,'blue'),button('回到正事','return-main',61,132,74));}
  else if(t.kind==='side'&&t.status!=='idle'){n.push(button(done?'再计时':run?'暂停':'继续',done?'start-side':run?'pause':'resume',8,132,48,'green'),button('完成返回','finish-side',61,132,74));}
  else n.push(button(run?'暂停':t.status==='paused'?'继续':done?'再专注':'开始',run?'pause':t.status==='paused'?'resume':'start-focus',8,132,46,'red'),button('完成','finish-main',59,132,36),button('休息','start-rest',100,132,36));return n;
 }
-function leftFocus(s,i,now,binds){var t=s.timer,d=durations(i),rest=t.kind==='rest'&&t.status!=='idle',side=t.kind==='side'&&t.status!=='idle',e=side?find(s.notes,t.taskId):find(s.mainTasks,s.selectedMain),color=rest?C.blue:side?C.note:C.accent;
- var n=[bold(txt('做',8,16,13,C.ink)),bold(txt('正事',22,16,13,C.accent)),button(orderedMain(s).length+'项','list-main',72,0,35),button('+','new-main',112,0,24)];
+function settingsButton(){var cx=60,cy=11,n=[{circle:[cx,cy,4],stroke:C.muted,width:1.3}];for(var j=0;j<8;j++){var a=j*Math.PI/4;n.push(line(cx+Math.cos(a)*6,cy+Math.sin(a)*6,cx+Math.cos(a)*8,cy+Math.sin(a)*8,C.muted,1.3));}return {group:n,hit:{action:'settings-open'},hover:{opacity:0.7,hint:'计时设置'}};}
+function settingsPanel(s,i,fields){var d=durations(i,s),n=[button('返回','settings-close',8,0,40),bold(txt('计时设置',60,16,13,C.ink,200)),txt(s.toast||'点分钟数直接输入，也可用加减调整',18,39,10,C.muted,350)];
+ if(s.ui.settingsEdit){var k=s.ui.settingsEdit,label=k==='focus'?'正事':k==='side'?'小事':'休息';n.push(txt(label+'时长',18,70,12,C.ink,100),box(153,50,177,30,C.card,C.line,8));fields.push({key:'capture',label:label+'时长（分钟）',max:3,value:s.drafts.minutes});n.push(button('保存','duration-save',334,51,47,'green',28),txt('范围：1–'+durationLimit(k)+'分钟；当前计时保持不变',18,106,10,C.muted,350),button('取消编辑','duration-cancel',154,126,91));return n;}
+ ['focus','side','rest'].forEach(function(k,j){var y=52+j*35,label=k==='focus'?'正事':k==='side'?'小事':'休息';n.push(txt(label,28,y+17,12,k==='focus'?C.accent:k==='side'?C.note:C.blue,74),button('−','duration-'+k+'-minus',116,y,30),button(d[k]/60+' 分钟','duration-edit-'+k,154,y,109),button('+','duration-'+k+'-plus',271,y,30));});
+ n.push(txt('调整后从下一轮开始生效',28,171,9,C.dim,330));return n;
+}
+function leftFocus(s,i,now,binds){var t=s.timer,d=durations(i,s),rest=t.kind==='rest'&&t.status!=='idle',side=t.kind==='side'&&t.status!=='idle',e=side?find(s.notes,t.taskId):find(s.mainTasks,s.selectedMain),color=rest?C.blue:side?C.note:C.accent;
+ var n=[bold(txt('做',8,16,13,C.ink)),bold(txt('正事',22,16,13,C.accent)),settingsButton(),button(orderedMain(s).length+'项','list-main',72,0,35),button('+','new-main',112,0,24)];
  n.push(bold(txt(rest?'休息一下':side?'处理小事':'此刻专注',8,39,11,rest?C.blue:C.ink,127)));
  if(rest)n.push(txt('回来时，正事还在',8,59,11,C.muted,127));
  else if(e)n.push(bold(txt(e.text,8,59,12,color,127,2)),tap(8,44,127,29,'open-'+e.id));
@@ -270,7 +304,7 @@ function leftFocus(s,i,now,binds){var t=s.timer,d=durations(i),rest=t.kind==='re
  n.push(txt(t.status==='running'?'进行中':t.status==='paused'?'已暂停':t.status==='finished'?'选择下一步':'一次只做一件',8,124,9.5,C.muted,79));
  n.push(button('重置','reset-timer',98,113,38,false,16));return n;
 }
-function scrollRows(s,items,x,y,w,h,main,now,tz){var n=[],pin=main?s.pins.main:s.pins[s.type],fixed=items.filter(function(e){return e.id===pin;})[0],others=items.filter(function(e){return e.id!==pin;}),pageKey=main?'mainPage':'notePage',pageSize=main&&s.ui.right==='reminder-time'?(find(s.notes,s.ui.rightEditId)&&find(s.notes,s.ui.rightEditId).atMs<=now?1:2):5,pages=Math.max(1,Math.ceil(others.length/pageSize));s.ui[pageKey]=Math.min(s.ui[pageKey],pages-1);var list=others.slice(s.ui[pageKey]*pageSize,s.ui[pageKey]*pageSize+pageSize),rh=main?27:s.type==='reminder'?32:s.type==='idea'?48:27;
+function scrollRows(s,items,x,y,w,h,main,now,tz){var n=[],pin=main?s.pins.main:s.pins[s.type],fixed=items.filter(function(e){return e.id===pin;})[0],others=items.filter(function(e){return e.id!==pin;}),pageKey=main?'mainPage':'notePage',pageSize=main&&s.ui.right==='reminder-time'?(find(s.notes,s.ui.rightEditId)&&find(s.notes,s.ui.rightEditId).atMs<=now?1:fixed?1:2):4,pages=Math.max(1,Math.ceil(others.length/pageSize));s.ui[pageKey]=Math.min(s.ui[pageKey],pages-1);var list=others.slice(s.ui[pageKey]*pageSize,s.ui[pageKey]*pageSize+pageSize),rh=main?27:s.type==='reminder'?32:s.type==='idea'?48:27;
  function sub(e){if(main||e.type==='task')return null;if(e.type==='idea')return Array.from(e.text).length+'字 · 点开阅读全文';return e.atMs?localLabel(e.atMs,now,tz)+' · '+(e.dueSentAt?'已提醒':e.leadMinutes?'提前'+e.leadMinutes+'分':'到点提醒'):'待设时间 · 点开补充';}
  function item(e,top,on){var part=row(e,x,top,w,rh-1,on,e.id===(main?s.selectedMain:s.pickedId),sub(e),main);if(!main&&e.type==='task'&&s.ui.menuId===e.id)part.push(button('编辑','open-'+e.id,x+5,top+rh,67),button('收起菜单','menu-'+e.id,x+78,top+rh,83));return part;}
  if(fixed){var fh=rh+(!main&&fixed.type==='task'&&s.ui.menuId===fixed.id?25:0);n=n.concat(item(fixed,y,true));y+=fh;h-=fh;}
@@ -285,7 +319,7 @@ function leftPanel(s,i,now,binds,fields){if(s.ui.left==='focus')return leftFocus
   n.push(txt('眼前最想推进的事',8,39,10,C.muted,127),box(7,50,130,30,C.card,C.line,8));
   fields.push({key:'main',label:'正事名称',max:80,value:mode==='edit'?s.drafts.mainEdit:s.drafts.main});
   n.push(button(mode==='edit'?'保存名称':'添加正事',mode==='edit'?'save-main-edit':'add-main',8,88,127,'red',24));
-  if(mode==='edit'){n.push(button('选为当前','select-main',8,119,127,false,23));var e=find(s.mainTasks,s.ui.leftEditId);if(e)n.push(button(s.pins.main===e.id?'取消置顶':'置顶','pin-'+e.id,8,151,62),button('删除','delete-'+e.id,75,151,60));}
+  if(mode==='edit'){var e=find(s.mainTasks,s.ui.leftEditId);n.push(button(e&&e.done?'恢复未完成':'选为当前',e&&e.done?'toggle-done-'+e.id:'select-main',8,119,127,false,23));if(e)n.push(button(s.pins.main===e.id?'取消置顶':'置顶','pin-'+e.id,8,151,62),button('删除','delete-'+e.id,75,151,60));}
   else n.push(txt('添加不会打断当前计时',8,132,9,C.dim,127,2));
  }else{var result=scrollRows(s,orderedMain(s),8,30,127,119,true,now,i.tz);n=n.concat(result.nodes);n.push(txt('滚轮查看',8,164,9,C.dim,68));if(result.pages>1)n.push(button('‹','main-prev',78,151,25),button('›','main-next',108,151,27));}
  var controlY=mode==='new'?147:183;
@@ -383,16 +417,17 @@ function ideaPanel(s,fields){var e=find(s.notes,s.ui.rightEditId),n=[];
 function taskEditor(s,fields){var e=find(s.notes,s.ui.rightEditId),n=[txt('改内容、换类型，或选为下一件',154,39,10,C.muted,227),box(153,50,177,30,C.card,C.line,8)];
  fields.push({key:'capture',label:'记录内容',max:80,value:s.drafts.capture});n.push(button('保存','save-edit',334,51,47,'green',28));if(e)n=n.concat(typeActions(s,95));
  if((e?e.type:s.type)==='reminder')n.push(button('设定提醒时间','reminder-time',154,130,227,'green',25));
- else n.push(button('选这件小事','select-side',154,130,109,'green',25),button('转为正事','to-main',271,130,110,false,25));
+ else n.push(button(e&&e.done?'恢复未完成':'选这件小事',e&&e.done?'toggle-done-'+e.id:'select-side',154,130,109,'green',25),button('转为正事','to-main',271,130,110,false,25));
  n.push(txt((e?e.type:s.type)==='reminder'?'确认内容后，再设定提醒时间':'小事有独立计时，做完再回到正事',154,177,9,C.dim,227));return n;
 }
-function pinnedTimer(s,i,now){var t=s.timer;if(t.status==='idle')return null;var rest=t.kind==='rest',side=t.kind==='side',e=find(side?s.notes:s.mainTasks,t.taskId),color=rest?C.blue:side?C.note:C.accent,title=rest?'休息一下':e?text(e.text,5):'先记后办',nodes=[{circle:[9,11,6],stroke:color,width:1.5},line(9,11,9,7,color),line(9,11,12,12,color),txt(title,21,15,10,C.ink,53)],binds={};
+function pinnedTimer(s,i,now){var t=s.timer;if(t.status==='idle'||t.status==='finished'||t.status==='running'&&remainingMs(t,now)<=0)return null;var rest=t.kind==='rest',side=t.kind==='side',e=find(side?s.notes:s.mainTasks,t.taskId),color=rest?C.blue:side?C.note:C.accent,title=rest?'休息一下':e?text(e.text,5):'先记后办',nodes=[{circle:[9,11,6],stroke:color,width:1.5},line(9,11,9,7,color),line(9,11,12,12,color),txt(title,21,15,10,C.ink,53)],binds={};
  if(t.status==='running'){var end=Math.ceil(t.endAtMs/1000);binds.clock={countdown:{target_at:end,format:'HH:mm:ss'}};binds.live={counter:{start_value:0,per_second:1,start_at:Math.max(0,t.holdUntil-1),until:t.holdUntil,decimals:0}};nodes.push({group:[txt(fullTime(t.holdSeconds),80,15,11,color,75)],opacity:{bind:'live',map:[1,0]}},{group:[txt('{clock}',80,15,11,color,75)],opacity:{bind:'live'}});}
  else nodes.push(txt(t.status==='finished'?'本轮结束':'暂停 '+fullTime(t.remainingMs/1000),77,15,t.status==='paused'?9:11,color,78));
  return {canvas:{width:156,nodes:nodes,binds:binds}};
 }
 function render(s,i,now,notice){var timed=s.timer.status==='running'||s.timer.status==='paused',re=find(s.notes,s.ui.rightEditId),due=re&&re.atMs&&re.atMs<=now,height=s.ui.right==='reminder-time'?(s.ui.timeMode==='text'?(due?296:268):(due?352:324)):s.ui.right==='idea-read'||s.ui.right==='idea-edit'?264:s.ui.right==='task-edit'?184:s.ui.listExpanded?244:176;
  if((s.ui.left==='edit'||s.ui.left==='list')&&timed)height=Math.max(height,216);
+ if(s.ui.settingsOpen){var fields=[],nodes=[box(0,0,387,184,C.bg)].concat(settingsPanel(s,i,fields)),actions=fields.length?[{id:'submit-capture',label:'保存时长'}]:[];var out={storage:s,canvas:{height:184,nodes:nodes},status:{state:'idle',label:'先记后办',summary:DESCRIPTION,fields:fields,actions:actions}},pinned=pinnedTimer(s,i,now);if(pinned)out.pinned=pinned;if(notice)out.notice=notice;return out;}
  var fields=[],binds={},nodes=[box(0,0,387,height,C.bg),line(144,2,144,height-6,'#242427',1)];
  nodes=nodes.concat(leftPanel(s,i,now,binds,fields),rightHeader(s));
  if(s.ui.right==='list')nodes=nodes.concat(rightList(s,i,now,height,fields));else if(s.ui.right==='reminder-time')nodes=nodes.concat(reminderPanel(s,now,fields,i.tz));else if(s.ui.right==='task-edit')nodes=nodes.concat(taskEditor(s,fields));else nodes=nodes.concat(ideaPanel(s,fields));
