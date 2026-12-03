@@ -25,7 +25,8 @@
   "network": {
     "hosts": [
       "open.er-api.com",
-      "api.frankfurter.dev"
+      "api.frankfurter.dev",
+      "www.exchangerate-api.com"
     ],
     "sources": [
       {
@@ -79,9 +80,9 @@
       {
         "key": "amount",
         "rect": [
-          54,
-          30,
-          106,
+          40,
+          32,
+          96,
           40
         ],
         "action": "set-amount"
