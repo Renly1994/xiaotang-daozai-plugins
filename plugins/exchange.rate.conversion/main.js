@@ -167,9 +167,9 @@ function money(code, value) {
 
 // 万/亿缩写正文：一万起用「万」；一千万以上、或万位进位成 1000.00万 的，改用「亿」
 function wanText(value) {
-    if (Math.abs(value) >= 10000000) return (value / 100000000).toFixed(2) + "亿";
+    if (Math.abs(value) >= 10000000) return group((value / 100000000).toFixed(2)) + "亿";
     var wan = (value / 10000).toFixed(2);
-    return Number(wan) >= 1000 ? (value / 100000000).toFixed(2) + "亿" : wan + "万";
+    return Number(wan) >= 1000 ? group((value / 100000000).toFixed(2)) + "亿" : wan + "万";
 }
 
 // 大数缩写：一万起用「万」，一千万起用「亿」，缩写后固定两位小数。
@@ -181,7 +181,7 @@ function moneyShort(code, value) {
     var abs = Math.abs(value);
     var body;
     if (abs >= 100000000) {
-        body = (value / 100000000).toFixed(2) + "亿";
+        body = group((value / 100000000).toFixed(2)) + "亿";
     } else if (abs >= 10000) {
         body = wanText(value);
     } else {
@@ -734,7 +734,7 @@ function amountText(value) {
 function amountShort(value) {
     if (!isFinite(value) || value <= 0) return "0";
     var abs = Math.abs(value);
-    if (abs >= 100000000) return (value / 100000000).toFixed(2) + "亿";
+    if (abs >= 100000000) return group((value / 100000000).toFixed(2)) + "亿";
     if (abs >= 10000) return wanText(value);
     return amountText(value);
 }
