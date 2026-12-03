@@ -73,7 +73,7 @@ function normalizeCode(raw) {
     return CODE_RE.test(s) ? s : "";
 }
 
-// 进取价 URL 的标量输入（代码框、旧版 code1..3）：宿主按输入原文发请求，
+// 进取价 URL 的标量输入（代码框）：宿主按输入原文发请求，
 // 无法在请求前归一化，因此必须按原文严格校验——不去首尾空格、不转小写，
 // 前缀只认小写 sh/sz/bj + 6 位数字；其余一律判无效，由状态页提示正确格式。
 function strictCode(raw) {
@@ -124,17 +124,6 @@ function readPositions(raw) {
         cost: num(row && row.cost),
         shares: num(row && row.shares)
     }));
-}
-
-// 兼容旧版平铺设置：新字段为空时，从 code1..3、cost1..3、shares1..3 迁移。
-// 旧 code1..3 同样会拼进取价 URL，按原文严格校验。
-function legacySlots(settings) {
-    const slots = [];
-    for (let i = 1; i <= MAX_SLOTS; i++) {
-        const code = strictCode(settings[`code${i}`]);
-        if (code) slots.push({ code, cost: settings[`cost${i}`], shares: settings[`shares${i}`] });
-    }
-    return slots;
 }
 
 function pickSlot(code, position, sources, storage) {
@@ -202,37 +191,24 @@ function text(value, x, y, size, options = {}) {
 }
 
 function buildItems(settings, storage, sources) {
-    const legacy = legacySlots(settings);
     const parsed = parseCodes(settings.codes);
     const positions = readPositions(settings.positions);
 
-    // 接管标记（存入私有 storage，跨刷新保留）：用户一旦在新代码框填入合规代码，
-    // 即视为已切换到新配置；此后即使清空新代码框，也不再回退旧版 code1..3，
-    // 避免旧股票在被清空后又自动出现。脚本无法把旧值回填进设置项，接管前旧槽位
-    // 仅作为升级过渡期的展示回退。
-    const tookOver = storage?.takenOver === true || parsed.codes.length > 0;
-
-    let codes = parsed.codes;
-    if (!codes.length && !tookOver) codes = legacy.map(s => s.code);
-
-    // 持仓按代码绑定：新持仓列表优先；旧版平铺持仓作为补充按代码保留，
-    // 直到用户在新列表里填写同代码持仓。未带代码的旧行不参与匹配。
+    // 持仓按代码绑定：成本与股数跟随对应股票；未带代码的行不参与匹配，
+    // 未配置持仓的新股票不套用其他股票的成本与股数。
     const byCode = {};
-    for (const s of legacy) {
-        if (s.code) byCode[s.code] = s;
-    }
     for (const p of positions) {
         if (p.code) byCode[p.code] = p;
     }
 
-    const items = codes.map((code) => {
+    const items = parsed.codes.map((code) => {
         const position = byCode[code] || {};
         return pickSlot(code, position, sources, storage);
     }).filter(Boolean);
 
-    // 新字段填了但没有任何合规代码（旧版回退也为空）：进入格式错误提示。
-    const filled = !isBlankInput(settings.codes) || (!tookOver && legacy.length > 0);
-    return { items, invalid: parsed.invalid, filled, tookOver };
+    // 填了代码框但没有任何合规代码：进入格式错误提示。
+    const filled = !isBlankInput(settings.codes);
+    return { items, invalid: parsed.invalid, filled };
 }
 
 function refreshButton(y) {
@@ -397,7 +373,7 @@ function refresh(input) {
         status,
         canvas: toCanvas(view, settings),
         pinned: toPinned(items[0], settings),
-        storage: { quotes, takenOver: view.tookOver }
+        storage: { quotes }
     };
 }
 
