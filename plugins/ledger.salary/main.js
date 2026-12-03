@@ -1,6 +1,8 @@
 const MONTH_NAMES = ["1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月"];
 const KEEP_DAYS = 180;
 const FADE = { ms: 220, ease: "linear" };
+const BASE_MAX = 1000000;
+const TODAY_MAX = 100000;
 
 function pad(value) {
     return String(value).padStart(2, "0");
@@ -19,6 +21,11 @@ function toCents(value) {
     return Number.isFinite(numeric) ? Math.round(numeric * 100) : 0;
 }
 
+function clampCents(value, maxYuan) {
+    const cents = toCents(value);
+    return Math.min(Math.round(maxYuan * 100), Math.max(0, cents));
+}
+
 function digits(value) {
     const [integer, fraction] = value.toFixed(2).split(".");
     let end = integer.length % 3 || 3;
@@ -33,6 +40,10 @@ function digits(value) {
 function money(cents, symbol = "¥") {
     const negative = cents < 0;
     return (negative ? "-" : "") + symbol + digits(Math.abs(cents) / 100);
+}
+
+function plain(cents) {
+    return (Math.round(cents) / 100).toFixed(2);
 }
 
 function clock(ms, offset) {
@@ -84,6 +95,21 @@ function paydayInfo(now, offset, setting, mode) {
     };
 }
 
+// 工资两项：设置页是默认值，岛上的输入框会把它改到 storage 里。
+// baseSeen/commissionSeen 记住上次读到的设置值，用户改了设置页才用新值覆盖，否则沿用岛上改过的数字。
+function resolveSalary(storage, seenKey, centsKey, settingString) {
+    const seen = storage[seenKey];
+    if (seen === undefined || seen === null) {
+        return { cents: toCents(settingString), seen: settingString };
+    }
+    if (String(seen) !== settingString) {
+        return { cents: toCents(settingString), seen: settingString };
+    }
+    const stored = Number(storage[centsKey]);
+    if (Number.isFinite(stored)) return { cents: Math.max(0, Math.round(stored)), seen: settingString };
+    return { cents: toCents(settingString), seen: settingString };
+}
+
 function computeState(input) {
     const settings = input.settings ?? {};
     const storage = input.storage ?? {};
@@ -92,9 +118,14 @@ function computeState(input) {
     const today = localDate(now, offset);
     const monthPrefix = today.key.slice(0, 7);
 
-    const base = toCents(settings.base_salary);
-    const commission = toCents(settings.commission);
-    const total = base + commission;
+    const baseSetting = String(settings.base_salary ?? "0");
+    const commissionSetting = String(settings.commission ?? "0");
+    const baseResolved = resolveSalary(storage, "baseSeen", "baseCents", baseSetting);
+    const commissionResolved = resolveSalary(storage, "commissionSeen", "commissionCents", commissionSetting);
+    let base = baseResolved.cents;
+    let commission = commissionResolved.cents;
+    const baseSeen = baseResolved.seen;
+    const commissionSeen = commissionResolved.seen;
 
     const days = { ...(storage.days ?? {}) };
     const history = [...(storage.history ?? [])];
@@ -121,6 +152,7 @@ function computeState(input) {
     }
 
     const [control, argument] = (input.action?.id ?? "").split("-");
+    const form = input.action?.form ?? {};
     let notice;
     if (control === "add") {
         const amount = toCents(argument);
@@ -144,6 +176,31 @@ function computeState(input) {
     } else if (control === "clear") {
         days[today.key] = 0;
         notice = { id: "ledger-clear-" + now, title: "工资记账", body: "今日开支已清零" };
+    } else if (control === "save") {
+        if (argument === "base") {
+            const next = clampCents(form.base, BASE_MAX);
+            if (next !== base) {
+                base = next;
+                notice = { id: "ledger-base-" + now, title: "工资记账", body: "基本工资改为 " + money(next) };
+            }
+        } else if (argument === "commission") {
+            const next = clampCents(form.commission, BASE_MAX);
+            if (next !== commission) {
+                commission = next;
+                notice = { id: "ledger-commission-" + now, title: "工资记账", body: "当月提成改为 " + money(next) };
+            }
+        } else if (argument === "today") {
+            const current = Number(days[today.key] ?? 0);
+            const next = clampCents(form.today, TODAY_MAX);
+            // 数字没变就不动，避免误点回车把当天的加账历史清掉
+            if (next !== current) {
+                days[today.key] = next;
+                for (let index = history.length - 1; index >= 0; index -= 1) {
+                    if (history[index].day === today.key) history.splice(index, 1);
+                }
+                notice = { id: "ledger-today-" + now, title: "工资记账", body: "今日开支改为 " + money(next) };
+            }
+        }
     }
 
     const allKeys = Object.keys(days).sort();
@@ -158,6 +215,7 @@ function computeState(input) {
     const monthCents = Object.keys(days)
         .filter(key => key.startsWith(monthPrefix))
         .reduce((sum, key) => sum + Number(days[key] ?? 0), 0);
+    const total = base + commission;
     const remaining = total - monthCents;
     const spentRatio = total > 0 ? monthCents / total : 0;
     const dayCount = Object.keys(days).filter(key => key.startsWith(monthPrefix)).length;
@@ -168,7 +226,11 @@ function computeState(input) {
         monthLabel: MONTH_NAMES[today.month],
         payday: paydayInfo(now, offset, settings.payday, settings.payday_mode),
         notice,
-        storage: { days, history: keptHistory, typed, typedDay }
+        storage: {
+            days, history: keptHistory, typed, typedDay,
+            baseCents: base, commissionCents: commission,
+            baseSeen, commissionSeen
+        }
     };
 }
 
@@ -221,21 +283,36 @@ function toCanvas(state, offset, now) {
         });
     }
 
+    // 岛上直接改：三个输入框的底色、边框和标题由画布画，输入区由宿主叠在 rect 上
+    nodes.push(text("点下面数字直接改，回车保存", 0, 232, 8.5, { fill: "$dim" }));
+    const slots = [
+        { left: 0, label: "基本工资" },
+        { left: 133, label: "当月提成" },
+        { left: 266, label: "今日开支" }
+    ];
+    slots.forEach((slot, index) => {
+        nodes.push(text(slot.label, slot.left + 5, 248, 8.5, { fill: "$muted" }));
+        nodes.push({
+            id: "field-bg-" + index, rect: [slot.left, 254, 121, 26], r: 6,
+            fill: "$card", stroke: "$track", width: 1
+        });
+    });
+
     const buttons = [["+10", "add-10"], ["+50", "add-50"], ["+100", "add-100"], ["撤销", "undo"]];
     const width = 94;
     buttons.forEach(([label, id], index) => {
         const left = index * 98;
         nodes.push({
-            id: "btn-" + id, rect: [left, 224, width, 24], r: 6,
+            id: "btn-" + id, rect: [left, 288, width, 26], r: 6,
             fill: "$card", hover: { fill: "$track" }, animate: { ms: 140 },
             hit: { action: id }
         });
-        nodes.push(text(label, left + width / 2, 240, 10.5, {
+        nodes.push(text(label, left + width / 2, 305, 10.5, {
             align: "center", fill: index === 3 ? "$muted" : "$text", weight: 600, max_width: width - 6
         }));
     });
 
-    return { height: 256, nodes };
+    return { height: 320, nodes };
 }
 
 function toPinned(state) {
@@ -259,7 +336,21 @@ function refresh(input) {
     const state = computeState(input);
     const offset = input.tz?.offset_minutes ?? 0;
     return {
-        status: { state: "succeeded", label: "工资记账", observed_at: Math.floor(input.now / 1000) },
+        status: {
+            state: "succeeded",
+            label: "工资记账",
+            observed_at: Math.floor(input.now / 1000),
+            fields: [
+                { key: "base", label: "基本工资", value: plain(state.base), max: 12 },
+                { key: "commission", label: "当月提成", value: plain(state.commission), max: 12 },
+                { key: "today", label: "今日开支", value: plain(state.todayCents), max: 12 }
+            ],
+            actions: [
+                { id: "save-base", label: "保存" },
+                { id: "save-commission", label: "保存" },
+                { id: "save-today", label: "保存" }
+            ]
+        },
         canvas: toCanvas(state, offset, input.now),
         pinned: toPinned(state),
         notice: state.notice,
