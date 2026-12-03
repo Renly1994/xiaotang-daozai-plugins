@@ -1,5 +1,5 @@
-// 先记后办 · Daozai SDK v1 (v0.6.70).
-// Only main.js/plugin.json/cover.png are maintained. Host owns the top clock,
+// 先记后办 · Daozai SDK v1 (verified on v0.6.74).
+// Runtime: main.js/plugin.json/cover.png and the supplied settings.svg. Host owns the top clock,
 // native input, live countdown, wheel scrolling, storage and notice dismissal.
 // Native Pomodoro exposes focus.finished only, no start/pause/reset control API.
 var APP='hasen.doitlater',TYPES=['task','reminder','idea'];
@@ -41,7 +41,7 @@ function load(i,now){
   if(!e||!/^n[1-9][0-9]{0,11}$/.test(String(e.id))||seen[e.id])return;
   var type=notes&&TYPES.indexOf(e.type)>=0?e.type:'task',body=text(e.text,type==='idea'?8000:80,type==='idea');if(!body)return;
   var o={id:e.id,text:body,type:type,done:e.done===true,deletedAt:number(e.deletedAt,0,0,253402299999000),createdAt:number(e.createdAt,0,0,253402299999000)};
-  if(notes){o.atMs=number(e.atMs,0,0,253402299999000);o.leadMinutes=number(e.leadMinutes,0,0,10080);o.earlySentAt=number(e.earlySentAt,0,0,253402299999000);o.dueSentAt=number(e.dueSentAt,0,0,253402299999000);}
+  if(notes){o.atMs=number(e.atMs,0,0,253402299999000);o.leadMinutes=number(e.leadMinutes,0,0,10080);o.earlySentAt=number(e.earlySentAt,0,0,253402299999000);o.dueSentAt=number(e.dueSentAt,0,0,253402299999000);if(type==='task'&&(e.savedMs>0||e.savedDuration>0)){o.savedMs=number(e.savedMs,0,0,3600000);o.savedDuration=number(e.savedDuration,0,0,3600);}}
   else{o.savedMs=number(e.savedMs,0,0,10800000);o.savedDuration=number(e.savedDuration,0,0,10800);}
   seen[o.id]=true;out.push(o);
  });return out;}
@@ -70,8 +70,8 @@ function load(i,now){
 }
 function setCompleted(s,e,done,now){e.done=done;var main=!!find(s.mainTasks,e.id);
  if(!done){if(main&&!s.selectedMain)s.selectedMain=e.id;if(e.type==='reminder'){e.earlySentAt=0;e.dueSentAt=0;}return;}
- if(main)e.savedMs=0;
- if(s.timer.taskId===e.id){if(s.timer.kind==='side')returnMain(s);else s.timer=blankTimer();}
+ if(main||e.type==='task')e.savedMs=0;
+ if(s.timer.taskId===e.id){if(s.timer.kind==='side')returnMain(s,now);else s.timer=blankTimer();}
  if(s.resumeFocus&&s.resumeFocus.taskId===e.id)s.resumeFocus=null;
  if(s.selectedMain===e.id)s.selectedMain=(pendingMain(s)[0]||{}).id||null;
  if(s.pickedId===e.id)s.pickedId=null;
@@ -79,11 +79,11 @@ function setCompleted(s,e,done,now){e.done=done;var main=!!find(s.mainTasks,e.id
 function remainingMs(t,now){return t.status==='running'?Math.max(0,t.endAtMs-now):t.remainingMs;}
 function remaining(t,now){return remainingMs(t,now)/1000;}
 function syncTimer(t,ms){t.remainingMs=Math.max(0,ms);t.remaining=t.remainingMs/1000;}
-function checkpoint(s,now){var t=s.timer;if(t.kind==='focus'&&t.taskId){var ms=remainingMs(t,now),e=find(s.mainTasks,t.taskId);if(e){e.savedMs=ms;e.savedDuration=t.duration;}s.resumeFocus={taskId:t.taskId,remainingMs:ms,remaining:ms/1000,duration:t.duration};}}
+function checkpoint(s,now){var t=s.timer,ms=remainingMs(t,now),e=t.taskId&&find(t.kind==='focus'?s.mainTasks:s.notes,t.taskId);if((t.kind==='focus'||t.kind==='side')&&active(e)){e.savedMs=ms;e.savedDuration=t.duration;if(t.kind==='focus')s.resumeFocus={taskId:t.taskId,remainingMs:ms,remaining:ms/1000,duration:t.duration};}}
 function begin(s,kind,id,seconds,now,ms){var left=ms==null?seconds*1000:ms;s.timer={kind:kind,status:'running',taskId:id||null,duration:seconds,remainingMs:left,remaining:left/1000,endAtMs:now+left,deadline:(now+left)/1000,sessionId:s.nextSession++,holdSeconds:Math.ceil(left/1000),holdUntil:Math.floor(now/1000)+1};s.ui.left='focus';}
-function pause(s,now){if(s.timer.status==='running'){syncTimer(s.timer,remainingMs(s.timer,now));s.timer.status='paused';s.timer.endAtMs=0;s.timer.deadline=0;if(s.timer.kind==='focus'){var e=find(s.mainTasks,s.timer.taskId);if(e){e.savedMs=s.timer.remainingMs;e.savedDuration=s.timer.duration;}}}}
+function pause(s,now){if(s.timer.status==='running'){syncTimer(s.timer,remainingMs(s.timer,now));checkpoint(s,now);s.timer.status='paused';s.timer.endAtMs=0;s.timer.deadline=0;}}
 function resume(s,now){var t=s.timer;if(t.status!=='paused')return;t.endAtMs=now+t.remainingMs;t.deadline=t.endAtMs/1000;t.status='running';t.holdSeconds=Math.ceil(t.remainingMs/1000);t.holdUntil=Math.floor(now/1000)+1;}
-function returnMain(s){var saved=s.resumeFocus,entry=saved&&find(s.mainTasks,saved.taskId);s.timer=blankTimer();if(active(entry)){s.selectedMain=entry.id;if(saved.remainingMs>0){s.timer.kind='focus';s.timer.status='paused';s.timer.taskId=entry.id;s.timer.duration=saved.duration;syncTimer(s.timer,saved.remainingMs);s.timer.sessionId=s.nextSession++;}}s.resumeFocus=null;s.ui.left='focus';}
+function returnMain(s,now){if(s.timer.kind==='side')checkpoint(s,now);var saved=s.resumeFocus,entry=saved&&find(s.mainTasks,saved.taskId);s.timer=blankTimer();if(active(entry)){s.selectedMain=entry.id;if(saved.remainingMs>0){s.timer.kind='focus';s.timer.status='paused';s.timer.taskId=entry.id;s.timer.duration=saved.duration;syncTimer(s.timer,saved.remainingMs);s.timer.sessionId=s.nextSession++;}}s.resumeFocus=null;s.ui.left='focus';}
 function bytes(value){var str=JSON.stringify(value),n=0;for(var i=0;i<str.length;i++){var c=str.charCodeAt(i);if(c<128)n++;else if(c<2048)n+=2;else if(c>=55296&&c<=56319&&i+1<str.length){n+=4;i++;}else n+=3;}return n;}
 // Deleted records are not history: keep only the one referenced by undo.
 // An undo at the normal 500-record limit can restore a 501st record. Load must
@@ -123,7 +123,7 @@ function parseWhen(value,now,tz){var v=text(value,80).replace(/\s+/g,' ').trim()
  return isFinite(at)&&whenLabel(at,tz)===day+' '+clock?at:null;
 }
 function localLabel(at,now,tz){var day=localDay(at,tz),today=localDay(now,tz),prefix=day===today?'今天':day===dayAfter(today,1)?'明天':day.slice(5);return prefix+' '+whenLabel(at,tz).slice(11,16);}
-function settleTimer(s,now){var t=s.timer;if(t.status==='running'&&remainingMs(t,now)<=0){t.status='finished';syncTimer(t,0);if(t.kind==='focus'){s.completedRounds++;var e=find(s.mainTasks,t.taskId);if(e)e.savedMs=0;}}}
+function settleTimer(s,now){var t=s.timer;if(t.status==='running'&&remainingMs(t,now)<=0){t.status='finished';syncTimer(t,0);if(t.kind==='focus')s.completedRounds++;if(t.kind==='focus'||t.kind==='side'){var e=find(t.kind==='focus'?s.mainTasks:s.notes,t.taskId);if(e)e.savedMs=0;}}}
 function reconcile(s,now){
  settleTimer(s,now);var t=s.timer;
  if(s.lastNoticeAt&&now-s.lastNoticeAt<60000)return null;
@@ -141,7 +141,7 @@ function reconcile(s,now){
   // behavior; SDK v1 does not expose a dismiss-on-click callback.
   return {id:'reminder-'+s.noticeSeq++,title:prefix+caption};
  }
- if(t.status==='finished'&&t.sessionId>s.notifiedId){s.notifiedId=t.sessionId;s.lastNoticeAt=now;return {id:'session-'+t.sessionId,title:t.kind==='focus'?'本轮专注结束':t.kind==='side'?'小事时间结束':'休息结束'};}
+ if(t.status==='finished'&&t.sessionId>s.notifiedId)s.notifiedId=t.sessionId;
  return null;
 }
 function preserve(s,form){if(s.ui.settingsOpen){if(s.ui.settingsEdit&&Object.prototype.hasOwnProperty.call(form,'capture'))s.drafts.minutes=text(form.capture,3);return;}if(!s.drafts.inbox)s.drafts.inbox={task:'',reminder:'',idea:''};if(Object.prototype.hasOwnProperty.call(form,'main')){var key=s.ui.left==='edit'?'mainEdit':'main';s.drafts[key]=text(form.main,80);}if(Object.prototype.hasOwnProperty.call(form,'capture')){if(s.ui.right==='reminder-time'&&s.ui.timeMode==='text')s.drafts.when=text(form.capture,80);else{s.drafts.capture=text(form.capture,200,true);if(s.ui.right==='list')s.drafts.inbox[s.type]=s.drafts.capture;}}if(Object.prototype.hasOwnProperty.call(form,'edit'))s.drafts.edit=block(form.edit,200);}
@@ -185,13 +185,14 @@ function handle(s,i,now){
  else if(id==='resume')resume(s,now);
  else if(id==='reset-timer'){var t=s.timer,kind=t.kind;if(t.status==='idle'){if(!s.selectedMain){s.toast='先添加一件正事';return;}t.taskId=s.selectedMain;kind='focus';}t.kind=kind;t.duration=d[kind];syncTimer(t,t.duration*1000);t.status='paused';t.endAtMs=0;t.deadline=0;t.holdUntil=0;t.sessionId=s.nextSession++;if(kind==='focus'){var e=find(s.mainTasks,t.taskId);if(e){e.savedMs=t.remainingMs;e.savedDuration=t.duration;}}s.toast='已重置，等待重新开始';}
  else if(id==='draw'){if(s.timer.status==='running')s.toast='先暂停，再处理一件小事';else{var pool=s.notes.filter(function(e){return active(e)&&e.type==='task';});if(pool.length>1)pool=pool.filter(function(e){return e.id!==s.pickedId;});if(pool.length){s.pickedId=pool[Math.floor(Math.random()*pool.length)].id;s.type='task';rightListView(s);s.toast='抽好了，点“做这件”再开始';}else s.toast='先记下一件小事吧';}}
- else if(id==='start-side'){var e=find(s.notes,s.pickedId);if(s.timer.status==='running')s.toast='先暂停当前计时';else if(!active(e)||e.type!=='task')s.toast='先抽取或选择一件小事';else if(s.timer.kind==='side'&&s.timer.taskId===e.id&&s.timer.status==='paused')resume(s,now);else{checkpoint(s,now);begin(s,'side',e.id,d.side,now);}}
+ else if(id==='start-side'){var e=find(s.notes,s.pickedId);if(s.timer.status==='running')s.toast='先暂停当前计时';else if(!active(e)||e.type!=='task')s.toast='先抽取或选择一件小事';else if(s.timer.kind==='side'&&s.timer.taskId===e.id&&s.timer.status==='paused')resume(s,now);else{checkpoint(s,now);var ms=e.savedMs>0?e.savedMs:d.side*1000;begin(s,'side',e.id,e.savedMs>0?e.savedDuration||d.side:d.side,now,ms);}}
  else if(id==='start-rest'){if(s.timer.kind==='side'&&s.timer.status==='running')s.toast='先暂停或完成这件小事';else{checkpoint(s,now);begin(s,'rest',null,d.rest,now);}}
- else if(id==='return-main')returnMain(s);
+ else if(id==='return-main')returnMain(s,now);
+ else if(id==='switch-main'){returnMain(s,now);var e=find(s.mainTasks,s.selectedMain);if(active(e)){if(s.timer.status==='paused')resume(s,now);else{var ms=e.savedMs>0?e.savedMs:d.focus*1000;begin(s,'focus',e.id,e.savedMs>0?e.savedDuration||d.focus:d.focus,now,ms);}s.toast='小事已暂停，继续正事';}else s.toast='小事已暂停，请先选择一件正事';}
  else if(id==='finish-side'){if(s.timer.kind==='side'){var e=find(s.notes,s.timer.taskId);if(e)setCompleted(s,e,true,now);s.toast='小事完成，回到原任务';}}
  else if(id==='finish-main'){var e=find(s.mainTasks,s.timer.kind==='focus'&&s.timer.taskId?s.timer.taskId:s.selectedMain);if(active(e)){setCompleted(s,e,true,now);s.toast='完成一件，已经很好了';}}
  else if(id.indexOf('pin-')===0){var e=getAny(s,id.slice(4));if(present(e)){var group=find(s.mainTasks,e.id)?'main':e.type;s.pins[group]=s.pins[group]===e.id?null:e.id;}}
- else if(id.indexOf('delete-')===0){var e=getAny(s,id.slice(7));if(present(e)){var group=find(s.mainTasks,e.id)?'main':e.type;s.undo={id:e.id,group:group,pinned:s.pins[group]===e.id};e.deletedAt=now;if(s.pins[group]===e.id)s.pins[group]=null;if(s.timer.taskId===e.id){if(s.timer.kind==='side')returnMain(s);else s.timer=blankTimer();}if(s.selectedMain===e.id)s.selectedMain=(pendingMain(s)[0]||{}).id||null;if(s.pickedId===e.id)s.pickedId=null;if(s.ui.rightEditId===e.id)rightListView(s);if(s.ui.leftEditId===e.id){s.ui.left='focus';s.ui.leftEditId=null;}compactDeleted(s);s.toast='已删除，可撤销';}}
+ else if(id.indexOf('delete-')===0){var e=getAny(s,id.slice(7));if(present(e)){var group=find(s.mainTasks,e.id)?'main':e.type;s.undo={id:e.id,group:group,pinned:s.pins[group]===e.id};e.deletedAt=now;if(s.pins[group]===e.id)s.pins[group]=null;if(s.timer.taskId===e.id){if(s.timer.kind==='side')returnMain(s,now);else s.timer=blankTimer();}if(s.selectedMain===e.id)s.selectedMain=(pendingMain(s)[0]||{}).id||null;if(s.pickedId===e.id)s.pickedId=null;if(s.ui.rightEditId===e.id)rightListView(s);if(s.ui.leftEditId===e.id){s.ui.left='focus';s.ui.leftEditId=null;}compactDeleted(s);s.toast='已删除，可撤销';}}
  else if(id==='undo-delete'){if(s.undo){var u=s.undo,e=getAny(s,u.id);if(e){e.deletedAt=0;if(u.pinned&&!s.pins[u.group])s.pins[u.group]=e.id;if(u.group==='main'&&!s.selectedMain&&!e.done)s.selectedMain=e.id;}s.undo=null;s.toast=(u.group==='main'?s.mainTasks:s.notes).filter(function(item){return !item.deletedAt;}).length>500?'已恢复；超过500条，新增前请整理':'已恢复';}}
  else if(id.indexOf('open-')===0){var e=getAny(s,id.slice(5));if(present(e)){if(find(s.mainTasks,e.id)){s.ui.leftEditId=e.id;s.drafts.mainEdit=e.text;s.ui.left='edit';}else showNote(s,e,now,tz);}}
  else if(id==='select-main'){var e=find(s.mainTasks,s.ui.leftEditId);if(active(e)){if(e.id===s.selectedMain)s.ui.left='focus';else if(s.timer.status==='running')s.toast='先暂停，再切换正事';else{checkpoint(s,now);s.selectedMain=e.id;s.timer=blankTimer();if(e.savedMs>0){s.timer.kind='focus';s.timer.status='paused';s.timer.taskId=e.id;s.timer.duration=e.savedDuration;syncTimer(s.timer,e.savedMs);s.timer.sessionId=s.nextSession++;}s.resumeFocus=null;s.ui.left='focus';}}}
@@ -202,6 +203,7 @@ function handle(s,i,now){
  else if(id==='save-main-edit'){var e=find(s.mainTasks,s.ui.leftEditId),v=text(s.drafts.mainEdit,80);if(e&&v){if(updateText(s,e,v))s.toast='正事名称已保存';}else s.toast='内容不能为空';}
  else if(id==='edit-reminder-title'){s.ui.right='task-edit';}
  else if(id==='reminder-time'){var e=find(s.notes,s.ui.rightEditId);if(!s.drafts.capture)s.toast='先写提醒事项';else{if(e&&!updateText(s,e,text(s.drafts.capture,80)))return;s.ui.right='reminder-time';}}
+ else if(id==='save-idea-draft'){if(s.ui.right==='idea-edit')s.toast='草稿已暂存，继续写';}
  else if(id==='save-edit'){
   if(s.ui.left==='edit'&&s.ui.right!=='idea-edit'&&s.ui.right!=='task-edit'){var e=find(s.mainTasks,s.ui.leftEditId),v=text(Object.prototype.hasOwnProperty.call(form,'edit')?form.edit:s.drafts.mainEdit,80);if(e&&v){if(updateText(s,e,v))s.toast='修改已保存';}else s.toast='内容不能为空';}
   else if(s.ui.right==='idea-edit'){var body=block(s.drafts.edit,200),e=find(s.notes,s.ui.rightEditId);if(!body.trim())s.toast='先写下一段想法';else if(e){var parts=ideaSegments(e.text);if(!s.ui.append)parts[Math.min(s.ui.paragraph,parts.length-1)]=body;var all=s.ui.append?e.text+'\n-----\n'+body:parts.join('');if(Array.from(all).length>8000)s.toast='这条灵感太长，请另存一条';else if(updateText(s,e,all)){s.ui.right='idea-read';s.ui.append=false;s.toast='灵感已保存';}}
@@ -270,10 +272,10 @@ function stopwatch(color){return [{circle:[19,91,10],stroke:color,width:1.8},box
 function coffee(){return [line(9,84,26,84,C.blue,1.7),line(9,84,11,97,C.blue,1.7),line(11,97,23,97,C.blue,1.7),line(23,97,26,84,C.blue,1.7),line(26,86,30,86,C.blue,1.6),line(30,86,30,92,C.blue,1.6),line(30,92,25,92,C.blue,1.6),line(9,101,28,101,C.blue,1.6),line(13,75,14,79,C.blue),line(19,74,20,78,C.blue),line(25,75,26,79,C.blue)];}
 function timerButtons(s,i,done){var t=s.timer,d=durations(i,s),n=[],color=t.kind==='rest'?'blue':t.kind==='side'?'green':'red',run=t.status==='running'&&!done;
  if(t.kind==='rest'&&t.status!=='idle'){n.push(button(done?'再休息':run?'暂停':'继续',done?'start-rest':run?'pause':'resume',8,132,48,'blue'),button('回到正事','return-main',61,132,74));}
- else if(t.kind==='side'&&t.status!=='idle'){n.push(button(done?'再计时':run?'暂停':'继续',done?'start-side':run?'pause':'resume',8,132,48,'green'),button('完成返回','finish-side',61,132,74));}
+ else if(t.kind==='side'&&t.status!=='idle'){n.push(button(done?'再计时':run?'暂停':'继续',done?'start-side':run?'pause':'resume',8,132,44,'green'),button('回正事','switch-main',55,132,44),button('完成','finish-side',102,132,34));}
  else n.push(button(run?'暂停':t.status==='paused'?'继续':done?'再专注':'开始',run?'pause':t.status==='paused'?'resume':'start-focus',8,132,46,'red'),button('完成','finish-main',59,132,36),button('休息','start-rest',100,132,36));return n;
 }
-function settingsButton(){var cx=60,cy=11,n=[{circle:[cx,cy,4],stroke:C.muted,width:1.3}];for(var j=0;j<8;j++){var a=j*Math.PI/4;n.push(line(cx+Math.cos(a)*6,cy+Math.sin(a)*6,cx+Math.cos(a)*8,cy+Math.sin(a)*8,C.muted,1.3));}return {group:n,hit:{action:'settings-open'},hover:{opacity:0.7,hint:'计时设置'}};}
+function settingsButton(){return {group:[box(49,0,22,22,'#00000000'),{image:'settings.svg',rect:[51,2,18,18],fit:'contain'}],hit:{action:'settings-open'},hover:{opacity:0.75,hint:'计时设置'}};}
 function settingsPanel(s,i,fields){var d=durations(i,s),n=[button('返回','settings-close',8,0,40),bold(txt('计时设置',60,16,13,C.ink,200)),txt(s.toast||'点分钟数直接输入，也可用加减调整',18,39,10,C.muted,350)];
  if(s.ui.settingsEdit){var k=s.ui.settingsEdit,label=k==='focus'?'正事':k==='side'?'小事':'休息';n.push(txt(label+'时长',18,70,12,C.ink,100),box(153,50,177,30,C.card,C.line,8));fields.push({key:'capture',label:label+'时长（分钟）',max:3,value:s.drafts.minutes});n.push(button('保存','duration-save',334,51,47,'green',28),txt('范围：1–'+durationLimit(k)+'分钟；当前计时保持不变',18,106,10,C.muted,350),button('取消编辑','duration-cancel',154,126,91));return n;}
  ['focus','side','rest'].forEach(function(k,j){var y=52+j*35,label=k==='focus'?'正事':k==='side'?'小事':'休息';n.push(txt(label,28,y+17,12,k==='focus'?C.accent:k==='side'?C.note:C.blue,74),button('−','duration-'+k+'-minus',116,y,30),button(d[k]/60+' 分钟','duration-edit-'+k,154,y,109),button('+','duration-'+k+'-plus',271,y,30));});
@@ -401,11 +403,11 @@ function ideaReadPages(value){var rows=[],pages=[],page=[],count=0;
 function ideaPanel(s,fields){var e=find(s.notes,s.ui.rightEditId),n=[];
  if(s.ui.right==='idea-edit'){
   var context=s.ui.append&&e?'接着：'+Array.from(e.text.trim()).slice(-18).join('').replace(/\s+/g,' '):'展开记录 · 每次编辑200字';
-  n.push(txt(context,154,39,10,C.muted,227),box(153,50,229,108,C.card,C.line,8));if(s.ui.append&&e)n.push(txt('-----',154,49,8,C.dim,227));
+  n.push(txt(s.toast||context,154,39,10,C.muted,227),box(153,50,229,108,C.card,C.line,8));if(s.ui.append&&e)n.push(txt('-----',154,49,8,C.dim,227));
   fields.push({key:'edit',label:'灵感正文',max:200,multiline:true,value:s.drafts.edit});
-  n.push(button('保存灵感','save-edit',154,166,227,'green',26));
+  n.push(button('暂存草稿','save-idea-draft',154,166,86,false,26),button('保存灵感','save-edit',247,166,134,'green',26));
   if(e&&!s.ui.append)n.push(button('上一段','paragraph-prev',154,201,66),button('下一段','paragraph-next',226,201,66),txt((s.ui.paragraph+1)+' / '+ideaSegments(e.text).length,303,216,10,C.dim,78));
-  n.push(txt('Enter换行 · Ctrl+Enter保存',154,239,9,C.dim,227));
+  n.push(txt('Ctrl+Enter暂存 · 保存后收起',154,239,9,C.dim,227));
  }else if(e){var pages=ideaReadPages(e.text),pageCount=pages.length;s.ui.ideaPage=Math.min(s.ui.ideaPage,pageCount-1);var contents=[];
   pages[s.ui.ideaPage].forEach(function(row,j){contents.push(txt(row,162,62+j*14,11,row==='-----'?C.dim:C.ink,208,1));});
   n.push(txt('灵感先留下，之后再完善',154,39,10,C.muted,227),box(154,48,227,143,C.card,null,8),{id:'idea-'+e.id+'-'+s.ui.ideaPage,group:contents,clip:[154,48,227,143],scroll:{axis:'y',content:Math.max(143,pages[s.ui.ideaPage].length*14+6)}});
@@ -433,7 +435,7 @@ function render(s,i,now,notice){var timed=s.timer.status==='running'||s.timer.st
  if(s.ui.right==='list')nodes=nodes.concat(rightList(s,i,now,height,fields));else if(s.ui.right==='reminder-time')nodes=nodes.concat(reminderPanel(s,now,fields,i.tz));else if(s.ui.right==='task-edit')nodes=nodes.concat(taskEditor(s,fields));else nodes=nodes.concat(ideaPanel(s,fields));
  // A footer below the controls keeps feedback and undo away from native inputs.
  // Feedback uses the existing subtitle/footer instead of extending the card.
- var actions=[];fields.forEach(function(f){actions.push({id:f.key==='main'?'submit-main':f.key==='capture'?'submit-capture':'save-edit',label:f.key==='main'?'保存正事':f.key==='capture'?'保存记录':'保存灵感'});});
+ var actions=[];fields.forEach(function(f){actions.push({id:f.key==='main'?'submit-main':f.key==='capture'?'submit-capture':'save-idea-draft',label:f.key==='main'?'保存正事':f.key==='capture'?'保存记录':'暂存草稿'});});
  var out={storage:s,canvas:{height:height,nodes:nodes,binds:binds},status:{state:'idle',label:'先记后办',summary:DESCRIPTION,fields:fields,actions:actions}};var pinned=pinnedTimer(s,i,now);if(pinned)out.pinned=pinned;if(notice)out.notice=notice;return out;
 }
 function refresh(i){var now=nowAt(i),s=load(i,now),notice=reconcile(s,now);return render(s,i,now,notice);}

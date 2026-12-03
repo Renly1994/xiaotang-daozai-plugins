@@ -51,10 +51,10 @@ test('restored reminder is armed again, while completed reminder stays silent',(
  assert(!refresh(s,T+600000).notice);s=call(s,'toggle-done-n3').storage;
  assert.equal(s.notes[0].dueSentAt,0);assert.equal(s.notes[0].earlySentAt,0);assert(refresh(s,T+600000).notice);
 });
-for(const kind of ['focus','side','rest'])test(kind+' end removes collapsed pinned content and emits once',()=>{
+for(const kind of ['focus','side','rest'])test(kind+' end removes collapsed pinned content without a timer notice',()=>{
  let s=seed();if(kind==='side')s=call(s,'pick-n3').storage;
  s=call(s,kind==='focus'?'start-focus':kind==='side'?'start-side':'start-rest').storage;
- const end=s.timer.endAtMs;let out=refresh(s,end);assert.equal(out.storage.timer.status,'finished');assert(!out.pinned);assert(out.notice);
+ const end=s.timer.endAtMs;let out=refresh(s,end);assert.equal(out.storage.timer.status,'finished');assert(!out.pinned);assert(!out.notice);
  out=refresh(out.storage,end+61000);assert(!out.pinned);assert(!out.notice);
 });
 test('island settings preserve draft and edit distinct durations for next sessions',()=>{
