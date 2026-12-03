@@ -71,7 +71,7 @@ function readCourses(settings, overrides) {
     }
     if (!Array.isArray(rows)) return [];
     const courses = [];
-    rows.slice(0, 30).forEach((row, index) => {
+    rows.slice(0, 20).forEach((row, index) => {
         if (!row || typeof row !== "object") return;
         const start = parseClock(row.start);
         const end = parseClock(row.end);
