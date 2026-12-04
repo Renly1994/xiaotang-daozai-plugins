@@ -6,6 +6,9 @@
 
 ## 首次连接
 
+功能页右上角「桥接」按钮可打开启动指引，显示连接状态，复制桥接下载链接和默认授权地址。原版插件不能直接启动程序，此按钮不会执行外部命令或自动授权。
+
+
 1. 下载并完整解压 [Windows x64 桥接包 1.9.0](https://github.com/yexiaoiqu/xiaotang-daozai-plugins/releases/download/codex-bridge-v1.9.0/Codex-Bridge-1.9.0-Windows-x64.zip)，固定保存在自己的文件夹中。包内含 Node.js 24.23.0 运行时及许可证，无需另装 Node.js。
 2. 手动双击 `bridge/start-bridge.cmd`。提示桥接已运行后，默认地址会复制到剪贴板。
 3. 在插件的「授权数据源」粘贴并授权完整地址：`http://127.0.0.1:17863/codex`。插件不能替用户授权或预填宿主的授权框。

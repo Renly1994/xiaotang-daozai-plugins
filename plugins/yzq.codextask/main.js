@@ -454,9 +454,11 @@ function renderModule(model) {
     var now=model.now,snapshot=model.snapshot,warning=model.warning,tasks=model.tasks||[],all=model.allTasks||tasks,pin=model.pin,a=readAppearance(model.settings),offline=Boolean(warning),nodes=[];
     var p=a.padding,width=387-2*p,right=387-p,header=Math.max(44,a.titleSize+18),running=offline?0:all.filter(function(t){return isRunning(t,now);}).length,completed=all.filter(function(t){return t.status==='completed';}).length;
     var top=offline?(snapshot?'来源离线 · 缓存数据':'等待连接'):running+' 运行中 · '+completed+' 已完成';
-    var summaryWidth=Math.min(110,Math.max(72,width-249));
-    var heading=textNode(model.title||'Codex',p+4,header-18,a.titleSize,'$text',Math.max(64,width-132-summaryWidth-12));heading.weight=700;nodes.push(heading);
-    var summary=textNode(top,right-128,header-19,a.detail+1,offline?'#F0AC83':'$muted',summaryWidth);summary.align='right';nodes.push(summary);
+    var summaryWidth=Math.min(96,Math.max(64,width-265));
+    var heading=textNode(model.title||'Codex',p+4,header-18,a.titleSize,'$text',Math.max(64,width-172-summaryWidth-12));heading.weight=700;nodes.push(heading);
+    var summary=textNode(top,right-168,header-19,a.detail+1,offline?'#F0AC83':'$muted',summaryWidth);summary.align='right';nodes.push(summary);
+    nodes.push({rect:[right-152,7,32,26],r:6,fill:'$card',hit:{action:'bridge-help'},hover:{hint:'桥接启动步骤与授权地址',fill:'$track'}});
+    nodes.push(textNode('桥接',right-146,header-20,10,a.accent,24));
     nodes.push({rect:[right-112,7,32,26],r:6,fill:'$card',hit:{action:'edit-style'},hover:{hint:'尺寸、字号、预览与恢复默认',fill:'$track'}});
     nodes.push(textNode('样式',right-106,header-20,10,a.accent,24));
     nodes.push({rect:[right-72,7,32,26],r:6,fill:'$card',hit:{action:'edit-colors'},hover:{hint:'自定义颜色',fill:'$track'}});
@@ -509,6 +511,24 @@ function renderModule(model) {
     if(warning||snapshot.error)output.status.alert=clean(warning||snapshot.error,120);
     return styleOutput(output,a);
 }
+function renderBridgeHelp(model,pinned) {
+    var a=readAppearance(model.settings),nodes=[],ready=Boolean(model.snapshot)&&!model.warning;
+    function line(text,y,size,color){nodes.push(textNode(text,16,y,size||12,color||'$text',355));}
+    function button(text,x,y,width,hit){nodes.push({rect:[x,y,width,30],r:7,fill:'$card',hit:hit,hover:{fill:'$track'}});var t=textNode(text,x+width/2,y+20,11,a.accent,width-12);t.align='center';nodes.push(t);}
+    line('桥接启动指引',26,18);button('返回',318,6,53,{action:'bridge-back'});
+    line(ready?'已连接 · 桥接正在提供数据':model.unconfigured?'待连接 · 请启动桥接并授权':'来源离线 · 请检查桥接是否运行',58,12,ready?a.success:a.accent);
+    line('原版插件不能直接启动程序。请按下列步骤操作。',83,11,'$muted');
+    line('1. 首次使用：下载并完整解压桥接包',116,13);
+    button('复制下载链接',16,128,165,{copy:'https://github.com/yexiaoiqu/xiaotang-daozai-plugins/releases/tag/codex-bridge-v1.9.0'});
+    line('已有桥接包可以跳过下载。',178,11,'$muted');
+    line('2. 双击 bridge\\start-bridge.cmd',207,13);
+    line('停止时双击 stop-bridge.cmd，无需关闭 Codex。',229,11,'$muted');
+    line('3. 在插件设置的「授权数据源」粘贴以下地址',258,12);
+    line('http://127.0.0.1:17863/codex',281,12,a.accent);
+    button('复制授权地址',16,298,165,{copy:'http://127.0.0.1:17863/codex'});
+    line('授权一次即可，启动桥接不会自动授权。',346,11,'$muted');
+    return styleOutput({status:{state:ready?'idle':model.unconfigured?'idle':'offline',label:'桥接指引',summary:ready?'桥接已连接':'按步骤启动并授权本机地址',note:'此页面提供启动指引及地址复制，不会自动运行程序或授予权限。'},canvas:{height:358,nodes:nodes},pinned:pinned},a);
+}
 function refresh(input) {
     input=input||{};
     var s=input.settings||{}, source=input.source||{}, now=num(input.now)?input.now:Date.now();
@@ -532,7 +552,7 @@ function refresh(input) {
                 tasks:uniqueTasks(data.tasks.map(function(t){return {id:clean(t.id,64),project:clean(t.project,32),status:clean(t.status,20),updatedAt:t.updatedAt,completedAt:t.completedAt,done:t.done,total:t.total,usage:normalizeTokenUsage(t.usage),turnUsage:normalizeTokenUsage(t.turnUsage),usageAt:tokenNumber(t.usageAt)};})),
                 windows:data.windows.map(function(w){return {label:clean(w.label,20),remainingPct:w.remainingPct,resetAt:w.resetAt};})};
         } catch(_){warning='数据无效或已过期，请检查本机采集';}
-    } else warning=unconfigured?'请授权数据源':'桥接离线，请启动 main.js --bridge';
+    } else warning=unconfigured?'请授权数据源':'桥接离线，点右上角「桥接」查看启动步骤';
     if(!unconfigured&&!snapshot&&old.snapshot&&Array.isArray(old.snapshot.tasks)&&Array.isArray(old.snapshot.windows)) snapshot=old.snapshot;
     if(snapshot)snapshot.tasks=uniqueTasks(snapshot.tasks);
     var filter=String(s.project||'').trim().toLowerCase();if(filter==='*')filter='';
@@ -543,11 +563,15 @@ function refresh(input) {
     var count=Math.max(1,Math.min(5,Number(s['max-tasks'])||3)),rows=visible.slice(0,count);
     var model={now:now,offset:offset,title:title,snapshot:snapshot,warning:warning,unconfigured:unconfigured,
         tasks:rows,allTasks:visible,more:Math.max(0,visible.length-rows.length),pin:pin,settings:renderSettings};
+    var bridgeHelp=actionId==='bridge-help'||old.bridgeHelp===true;
+    if(actionId==='bridge-back'||actionId==='edit-style'||actionId==='edit-colors'||styleState.toggle&&!old.styleEditorToggle||colorState.toggle&&!old.colorEditorToggle)bridgeHelp=false;
+    if(actionId==='bridge-help'){styleState.editor=null;colorState.editor=null;bridgeHelp=true;}
     var output=renderModule(model);
+    if(bridgeHelp)output=renderBridgeHelp(model,output.pinned);
     if(styleState.editor)output=renderStyleEditor(styleState.editor,model);
     if(colorState.editor){var colorView=renderColorEditor(colorState.editor);output.status=colorView.status;output.canvas=colorView.canvas;output.pinned=null;}
     output.storage={version:1,pin:pin,customColors:colorState.colors,colorEditor:colorState.editor,colorEditorToggle:colorState.toggle,
-        customStyle:styleState.saved,styleEditor:styleState.editor,styleEditorToggle:styleState.toggle};
+        customStyle:styleState.saved,styleEditor:styleState.editor,styleEditorToggle:styleState.toggle,bridgeHelp:bridgeHelp};
     if(snapshot){var completion=completionNotice(old,snapshot,all,s,now,warning,input.supports_codex_notice);output.storage.snapshot=snapshot;
         output.storage.completionSeen=completion.completionSeen;output.storage.pendingNotices=completion.pendingNotices;output.storage.lastNoticeAt=completion.lastNoticeAt;
         if(completion.notice)output.notice=completion.notice;}
