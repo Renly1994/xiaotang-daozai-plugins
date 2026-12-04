@@ -45,7 +45,14 @@
 
 授权 .ics 时优先使用文件内容，设置里的课程列表暂时不生效；撤销授权后自动回到列表。
 
-支持 `DTSTART`、`DTEND`、`SUMMARY`、`LOCATION`、`RRULE`（`FREQ=WEEKLY`、`BYDAY`、`UNTIL`、`COUNT`，以及无结束条件的重复排到学期末）。每个事件按 `DTSTART` 与「学期首周周一」推算周次。
+支持 `DTSTART`、`DTEND`、`SUMMARY`、`LOCATION`、`RRULE`（`FREQ=WEEKLY`、`BYDAY`、`INTERVAL`、`UNTIL`、`COUNT`）。
+
+解析时按规则逐次展开为**实际日期**，再裁剪到学期范围内：
+
+- `COUNT` 指事件的总发生次数，多个 `BYDAY` 共同计数。例如周一周三、`COUNT=3` 展开为第 1 周周一、第 1 周周三、第 2 周周一，共 3 节
+- `INTERVAL=2;COUNT=3` 展开为第 1、3、5 周各一次
+- 学期范围之外的发生日期会被跳过；全部落在学期外的事件不生成课程
+- 无法解释的规则（如 `FREQ=DAILY`、`BYSETPOS`、`EXDATE`）按单次处理，并在导入预览中提示
 
 几条边界：
 

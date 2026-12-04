@@ -150,8 +150,74 @@ function compactWeeks(list) {
     return sorted.join(",");
 }
 
+function weekMondayIso(iso) {
+    const weekday = weekdayOfIso(iso);
+    return weekday ? isoAddDays(iso, 1 - weekday) : iso;
+}
+
+function expandEventDates(event, limitWeeks) {
+    const startIso = event.start.iso;
+    const rule = String(event.rrule || "").trim();
+    if (!rule) return { dates: [startIso], unsupported: false };
+    if (!/FREQ=WEEKLY/.test(rule)) return { dates: [startIso], unsupported: true };
+    if (/BYMONTHDAY|BYSETPOS|BYMONTH=|BYWEEKNO|EXDATE|RDATE/.test(rule)) {
+        return { dates: [startIso], unsupported: true };
+    }
+
+    const interval = Math.max(1, Number((/INTERVAL=(\d+)/.exec(rule) || [])[1] || 1));
+    const count = Number((/COUNT=(\d+)/.exec(rule) || [])[1] || 0);
+    const untilMatch = /UNTIL=([0-9TZ]+)/.exec(rule);
+    const untilStamp = untilMatch ? parseIcsStamp(untilMatch[1]) : null;
+    const untilIso = untilStamp ? untilStamp.iso : "";
+
+    let bydays = [];
+    const bydayMatch = /BYDAY=([A-Z,]+)/.exec(rule);
+    if (bydayMatch) {
+        bydays = bydayMatch[1].split(",")
+            .map(token => ICS_BYDAY[token.replace(/[^A-Z]/g, "").slice(-2)])
+            .filter(value => value > 0);
+    }
+    if (!bydays.length) bydays = [weekdayOfIso(startIso)];
+    bydays.sort((left, right) => left - right);
+
+    const dates = [];
+    const baseMonday = weekMondayIso(startIso);
+    const maxWeek = Math.max(limitWeeks, 1) + 1;
+    for (let offset = 0; offset <= maxWeek; offset++) {
+        if (offset % interval !== 0) continue;
+        const weekStart = isoAddDays(baseMonday, offset * 7);
+        for (let index = 0; index < bydays.length; index++) {
+            const iso = isoAddDays(weekStart, bydays[index] - 1);
+            if (iso < startIso) continue;
+            if (untilIso !== "" && iso > untilIso) continue;
+            dates.push(iso);
+            if (count > 0 && dates.length >= count) return { dates, unsupported: false };
+            if (dates.length >= 400) return { dates, unsupported: false };
+        }
+        if (untilIso !== "" && isoAddDays(weekStart, 6) > untilIso) break;
+    }
+    return { dates, unsupported: false };
+}
+
+function countIcsSessions(courses) {
+    let total = 0;
+    for (const course of courses) {
+        const weeks = String(course.weeks || "");
+        if (!weeks) continue;
+        const parts = weeks.split(",");
+        for (const part of parts) {
+            const range = /^(\d+)\s*-\s*(\d+)$/.exec(part.trim());
+            if (range) total += Math.max(0, Number(range[2]) - Number(range[1]) + 1);
+            else if (/^\d+$/.test(part.trim())) total += 1;
+        }
+    }
+    return total;
+}
+
 function parseIcs(text, termStartIso, totalWeeks) {
-    if (!text || typeof text !== "string") return [];
+    const result = { courses: [], warnings: [] };
+    if (!text || typeof text !== "string") return result;
+
     const unfolded = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/\n[ \t]/g, "");
     const lines = unfolded.split("\n");
     const events = [];
@@ -187,53 +253,43 @@ function parseIcs(text, termStartIso, totalWeeks) {
     }
 
     const grouped = new Map();
+    let unsupported = 0;
+    let outside = 0;
+
     for (const event of events) {
         if (!event.start || !event.start.timed) continue;
         const startMinutes = event.start.minutes;
         const endMinutes = event.end && event.end.timed ? event.end.minutes : startMinutes + 45;
         if (endMinutes <= startMinutes) continue;
-        const startWeek = termStartIso ? weekIndexOfIso(event.start.iso, termStartIso) : 0;
-        let endWeek = startWeek;
-        const rule = event.rrule || "";
-        const until = /UNTIL=([0-9TZ]+)/.exec(rule);
-        const count = /COUNT=(\d+)/.exec(rule);
-        if (until && termStartIso) {
-            const stamp = parseIcsStamp(until[1]);
-            if (stamp) endWeek = weekIndexOfIso(stamp.iso, termStartIso);
-        } else if (count) {
-            endWeek = startWeek + Number(count[1]) - 1;
-        } else if (/FREQ=WEEKLY/.test(rule)) {
-            endWeek = totalWeeks;
-        }
-        const intervalMatch = /INTERVAL=(\d+)/.exec(rule);
-        const step = intervalMatch ? Math.max(1, Number(intervalMatch[1])) : 1;
-        let weekdays = [];
-        const byday = /BYDAY=([A-Z,]+)/.exec(rule);
-        if (byday) {
-            weekdays = byday[1].split(",")
-                .map(token => ICS_BYDAY[token.slice(-2)])
-                .filter(value => value > 0);
-        }
-        if (!weekdays.length) weekdays = [weekdayOfIso(event.start.iso)];
 
         const name = String(event.summary || "").slice(0, 12);
         if (!name) continue;
         const place = String(event.location || "").slice(0, 12);
-        for (const weekday of weekdays) {
+
+        const expanded = expandEventDates(event, totalWeeks);
+        if (expanded.unsupported) unsupported++;
+
+        let kept = 0;
+        for (let index = 0; index < expanded.dates.length; index++) {
+            const iso = expanded.dates[index];
+            const weekNo = termStartIso ? weekIndexOfIso(iso, termStartIso) : 1;
+            if (weekNo < 1 || weekNo > totalWeeks) continue;
+            const weekday = weekdayOfIso(iso);
             const key = [name, weekday, startMinutes, endMinutes, place].join("|");
             const bucket = grouped.get(key) || { weeks: [] };
-            const low = Math.max(1, Math.min(startWeek, endWeek));
-            const high = Math.min(totalWeeks, Math.max(startWeek, endWeek));
-            for (let week = low; week <= high; week += step) bucket.weeks.push(week);
+            bucket.weeks.push(weekNo);
             grouped.set(key, bucket);
+            kept++;
         }
+        if (!kept && expanded.dates.length) outside++;
     }
 
-    const result = [];
     grouped.forEach((bucket, key) => {
         const parts = key.split("|");
-        result.push({
-            baseIndex: result.length,
+        const weeks = compactWeeks(bucket.weeks);
+        if (!weeks) return;
+        result.courses.push({
+            baseIndex: result.courses.length,
             baseKey: key,
             name: parts[0],
             weekday: Number(parts[1]),
@@ -241,10 +297,14 @@ function parseIcs(text, termStartIso, totalWeeks) {
             end: Number(parts[3]),
             place: parts[4] || "",
             teacher: "",
-            weeks: compactWeeks(bucket.weeks)
+            weeks: weeks
         });
     });
-    return result.slice(0, 20);
+
+    if (unsupported) result.warnings.push(unsupported + " 门重复规则未完整解析，按单次处理");
+    if (outside) result.warnings.push(outside + " 门日期在学期外，已跳过");
+    result.courses = result.courses.slice(0, 20);
+    return result;
 }
 
 function coursesOn(courses, weekday, week, totalWeeks) {
@@ -345,23 +405,31 @@ function courseRow(course, top, minutes, hitAction, dayTag) {
 function buildCanvas(state) {
     const { todays, minutes, week, weekdayName, nextInfo, view, semesterTitle,
         semesterOver, beforeTerm, todayIso, todayPage, dayPage, sourceNotice, hasCourses,
-        fromIcs, allCourses, importPage } = state;
+        fromIcs, allCourses, importPage, icsWarnings } = state;
 
     if (view === "import") {
         const rowH = 52;
         const total = allCourses.length;
         const nodes = [];
 
-        const viewH = 296;
-        const fullH = Math.min(360, 34 + viewH);
+        const note = icsWarnings.length ? icsWarnings.join("；") : "";
+        const noteH = note ? 20 : 0;
+        const viewH = 296 - noteH;
+        const viewTop = 30 + noteH;
+        const fullH = Math.min(360, viewTop + viewH);
         const shell = { rect: [0, 0, 387, fullH], r: 14, fill: "$bg" };
         shell.hit = { action: "back-today" };
         nodes.push(shell);
-        nodes.push(label("导入的 " + total + " 门课程", 0, 16, 13, { weight: 700, fill: "$text" }));
+        const sessions = countIcsSessions(allCourses);
+        nodes.push(label("导入 " + sessions + " 节 · " + total + " 条", 0, 16, 13,
+            { weight: 700, fill: "$text" }));
+        if (note) {
+            nodes.push(label(note, 0, 33, 9, { fill: "#F0A65A", max_width: 387 }));
+        }
 
         const inner = [];
         allCourses.forEach((course, index) => {
-            const ry = 34 + index * rowH;
+            const ry = viewTop + 4 + index * rowH;
             inner.push({ rect: [2, ry, 383, 46], r: 10, fill: "$card" });
             inner.push(label("周" + DAY_CHARS[course.weekday - 1], 14, ry + 18, 10,
                 { weight: 700, fill: "$accent" }));
@@ -375,8 +443,8 @@ function buildCanvas(state) {
         });
 
         nodes.push({
-            clip: [0, 30, 387, viewH],
-            scroll: { axis: "y", content: 34 + total * rowH + 6 },
+            clip: [0, viewTop, 387, viewH],
+            scroll: { axis: "y", content: viewTop + 4 + total * rowH + 6 },
             group: inner
         });
 
@@ -523,7 +591,9 @@ function refresh(input) {
     const icsText = src && src.status === "ready" && typeof src.text === "string" ? src.text : "";
     let sourceNotice = "";
     if (src && src.status === "offline") sourceNotice = "课表文件（.ics）读取失败";
-    let courses = icsText ? parseIcs(icsText, termStartIso, totalWeeks) : [];
+    const icsParsed = icsText ? parseIcs(icsText, termStartIso, totalWeeks) : { courses: [], warnings: [] };
+    let courses = icsParsed.courses;
+    const icsWarnings = icsParsed.warnings || [];
     const fromIcs = courses.length > 0;
     if (!courses.length) courses = readCourses(settings, overrides);
     const sourceUnconfigured = !!(src && src.status === "unconfigured");
@@ -654,7 +724,7 @@ function refresh(input) {
             semesterTitle: settings.semester_title || "", semesterOver, beforeTerm, todayIso,
             todayPage: storage.todayPage, dayPage: storage.dayPage, sourceNotice,
             hasCourses: courses.length > 0, fromIcs, allCourses: courses,
-            importPage: storage.importPage }),
+            importPage: storage.importPage, icsWarnings }),
         pinned,
         storage: Object.assign({}, storage, {
             lastDay: todayIso,
