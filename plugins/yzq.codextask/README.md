@@ -6,17 +6,17 @@
 
 ## 首次连接
 
-功能页右上角「桥接」按钮可打开启动指引，显示连接状态，复制桥接下载链接和默认授权地址。原版插件不能直接启动程序，此按钮不会执行外部命令或自动授权。
+功能页右上角「桥接」按钮可打开一键配置指引，显示连接状态，复制桥接下载链接和默认授权地址。原版插件不能直接启动程序，此按钮不会执行外部命令或自动授权。
 
 
-1. 下载并完整解压 [Windows x64 桥接包 1.9.0](https://github.com/yexiaoiqu/xiaotang-daozai-plugins/releases/download/codex-bridge-v1.9.0/Codex-Bridge-1.9.0-Windows-x64.zip)，固定保存在自己的文件夹中。包内含 Node.js 24.23.0 运行时及许可证，无需另装 Node.js。
-2. 手动双击 `bridge/start-bridge.cmd`。提示桥接已运行后，默认地址会复制到剪贴板。
+1. 下载并完整解压 [Windows x64 桥接包 1.9.1](https://github.com/yexiaoiqu/xiaotang-daozai-plugins/releases/download/codex-bridge-v1.9.1/Codex-Bridge-1.9.1-Windows-x64.zip)，固定保存在自己的文件夹中。包内含 Node.js 24.23.0 运行时及许可证，无需另装 Node.js。
+2. 双击 `bridge/setup-bridge.cmd` 一键配置。首次询问是否在当前用户登录 Windows 时启动：输入 `Y` 开启，输入 `N` 或直接回车不开启；随后启动桥接并复制默认授权地址。配置成功后会记住选择，再次运行不重复询问。原 `start-bridge.cmd` 也进入同一配置流程。
 3. 在插件的「授权数据源」粘贴并授权完整地址：`http://127.0.0.1:17863/codex`。插件不能替用户授权或预填宿主的授权框。
 4. 开始 Codex 任务，打开插件功能页；需要收起时显示运行状态，可在插件设置开启「在岛上常驻显示」。
 
-停止时双击同文件夹的 `stop-bridge.cmd`。可选运行 `enable-startup.cmd` 开启当前用户登录时启动，`disable-startup.cmd` 关闭。移动或删除文件夹前先关闭启动项并停止桥接；更新桥接时先停止再启动。旧手动桥接占用端口时，请在原窗口按 Ctrl+C，不会强行结束其他进程。
+停止时双击同文件夹的 `stop-bridge.cmd`。选择登录自启后，后续登录自动后台启动，不再需要每天手动操作；未选择时，再次运行一键配置即可启动。需要更改选择时运行 `enable-startup.cmd` 开启当前用户登录时启动，`disable-startup.cmd` 关闭。移动或删除文件夹前先关闭启动项并停止桥接；更新桥接时先停止再启动。旧手动桥接占用端口时，请在原窗口按 Ctrl+C，不会强行结束其他进程。
 
-也可只下载 [桥接源码](https://github.com/yexiaoiqu/xiaotang-daozai-plugins/releases/download/codex-bridge-v1.9.0/Codex-Bridge-1.9.0-source.zip)，安装 Node.js 后在解压目录运行 `node bridge/main.js --bridge`，按 Ctrl+C 停止。本插件的 `main.js` 也包含同一桥接实现，可直接运行 `node main.js --bridge`。默认使用 `CODEX_HOME` 或当前用户的 `~/.codex`；可选参数为 `--home <Codex目录> --port <端口>`，更换端口后需重新授权完整地址。
+也可只下载 [桥接源码](https://github.com/yexiaoiqu/xiaotang-daozai-plugins/releases/download/codex-bridge-v1.9.1/Codex-Bridge-1.9.1-source.zip)，源码包包含一键配置和启停脚本；不使用配套运行时时，安装 Node.js 后在解压目录运行 `node bridge/main.js --bridge`，按 Ctrl+C 停止。本插件的 `main.js` 也包含同一桥接实现，可直接运行 `node main.js --bridge`。默认使用 `CODEX_HOME` 或当前用户的 `~/.codex`；可选参数为 `--home <Codex目录> --port <端口>`，更换端口后需重新授权完整地址。
 
 ## 数据、权限与范围
 
@@ -43,3 +43,5 @@
 使用 Windows 岛仔 v0.6.74 官方原版执行 `--plugin-test plugin.json` 及模拟数据校验；覆盖未授权、运行中、完成、离线/恢复、重复会话、Token、日历、颜色及样式编辑。旧测试宿主另行验证了通知扩展开关。插件无需定制宿主即可使用基础功能。
 
 代码与封面按目录内 MIT 许可证分发，保留模板原版权声明。桥接运行时使用 Node.js 官方发布文件及其附带许可证。Codex、ChatGPT 名称用于说明所监控的产品；此插件是社区作品。
+
+桥接包 1.9.1 新增一键配置，采集服务的 `/health` 协议版本仍为 1.9.0，已有同协议桥接可复用。配置记录按本机路径及端口保存；文件夹移动后重新询问选择。启动失败或启动项设置失败不会标记配置完成；如提示启动项属于另一份桥接，请先在原文件夹关闭自启。

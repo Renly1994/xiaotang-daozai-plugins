@@ -2,7 +2,7 @@
   "id": "yzq.codextask",
   "name": "Codex 任务监控",
   "author": "小叶不想敲代码",
-  "version": "1.11.3",
+  "version": "1.11.4",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",

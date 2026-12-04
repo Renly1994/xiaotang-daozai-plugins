@@ -457,7 +457,7 @@ function renderModule(model) {
     var summaryWidth=Math.min(96,Math.max(64,width-265));
     var heading=textNode(model.title||'Codex',p+4,header-18,a.titleSize,'$text',Math.max(64,width-172-summaryWidth-12));heading.weight=700;nodes.push(heading);
     var summary=textNode(top,right-168,header-19,a.detail+1,offline?'#F0AC83':'$muted',summaryWidth);summary.align='right';nodes.push(summary);
-    nodes.push({rect:[right-152,7,32,26],r:6,fill:'$card',hit:{action:'bridge-help'},hover:{hint:'桥接启动步骤与授权地址',fill:'$track'}});
+    nodes.push({rect:[right-152,7,32,26],r:6,fill:'$card',hit:{action:'bridge-help'},hover:{hint:'一键配置步骤与授权地址',fill:'$track'}});
     nodes.push(textNode('桥接',right-146,header-20,10,a.accent,24));
     nodes.push({rect:[right-112,7,32,26],r:6,fill:'$card',hit:{action:'edit-style'},hover:{hint:'尺寸、字号、预览与恢复默认',fill:'$track'}});
     nodes.push(textNode('样式',right-106,header-20,10,a.accent,24));
@@ -469,7 +469,7 @@ function renderModule(model) {
         nodes.push(textNode(model.unconfigured?'连接 Codex，开始查看任务':'暂时无法读取任务与额度',p+4,header+30,a.size,'$text',width-8));
         nodes.push(textNode('http://127.0.0.1:17863/codex',p+4,header+64,a.detail+2,a.accent,width-8));
         nodes.push(textNode(model.unconfigured?'启动本机采集，在插件详情授权此地址':warning,p+4,header+96,a.detail+1,'$muted',width-8));
-        return styleOutput({status:{state:model.unconfigured?'idle':'offline',label:model.unconfigured?'待授权':'数据源离线',summary:top,note:'运行桥接包 start-bridge.cmd，粘贴并授权默认地址。'},canvas:{height:Math.min(a.panelHeight,Math.max(160,header+114)),nodes:nodes},pinned:pinOutput(0,pin,true,model.title,model.now,a)},a);
+        return styleOutput({status:{state:model.unconfigured?'idle':'offline',label:model.unconfigured?'待授权':'数据源离线',summary:top,note:'运行桥接包 setup-bridge.cmd，选择登录自启，再授权默认地址。'},canvas:{height:Math.min(a.panelHeight,Math.max(160,header+114)),nodes:nodes},pinned:pinOutput(0,pin,true,model.title,model.now,a)},a);
     }
     var content=[],windows=snapshot.windows||[],footerH=(warning||snapshot.error||a.update)?a.detail+15:10;
     var titleBase=Math.max(a.size+4,18),metric1=titleBase+a.detail+8,metric2=metric1+a.detail+5;
@@ -515,18 +515,18 @@ function renderBridgeHelp(model,pinned) {
     var a=readAppearance(model.settings),nodes=[],ready=Boolean(model.snapshot)&&!model.warning;
     function line(text,y,size,color){nodes.push(textNode(text,16,y,size||12,color||'$text',355));}
     function button(text,x,y,width,hit){nodes.push({rect:[x,y,width,30],r:7,fill:'$card',hit:hit,hover:{fill:'$track'}});var t=textNode(text,x+width/2,y+20,11,a.accent,width-12);t.align='center';nodes.push(t);}
-    line('桥接启动指引',26,18);button('返回',318,6,53,{action:'bridge-back'});
+    line('桥接一键配置',26,18);button('返回',318,6,53,{action:'bridge-back'});
     line(ready?'已连接 · 桥接正在提供数据':model.unconfigured?'待连接 · 请启动桥接并授权':'来源离线 · 请检查桥接是否运行',58,12,ready?a.success:a.accent);
-    line('原版插件不能直接启动程序。请按下列步骤操作。',83,11,'$muted');
+    line('首次请在解压后的桥接包运行一键配置。',83,11,'$muted');
     line('1. 首次使用：下载并完整解压桥接包',116,13);
-    button('复制下载链接',16,128,165,{copy:'https://github.com/yexiaoiqu/xiaotang-daozai-plugins/releases/tag/codex-bridge-v1.9.0'});
+    button('复制下载链接',16,128,165,{copy:'https://github.com/yexiaoiqu/xiaotang-daozai-plugins/releases/tag/codex-bridge-v1.9.1'});
     line('已有桥接包可以跳过下载。',178,11,'$muted');
-    line('2. 双击 bridge\\start-bridge.cmd',207,13);
-    line('停止时双击 stop-bridge.cmd，无需关闭 Codex。',229,11,'$muted');
+    line('2. 双击 bridge\\setup-bridge.cmd',207,13);
+    line('首次选择登录自启：Y 开启，N 或回车不开启。',229,11,'$muted');
     line('3. 在插件设置的「授权数据源」粘贴以下地址',258,12);
     line('http://127.0.0.1:17863/codex',281,12,a.accent);
     button('复制授权地址',16,298,165,{copy:'http://127.0.0.1:17863/codex'});
-    line('授权一次即可，启动桥接不会自动授权。',346,11,'$muted');
+    line('授权一次即可；选登录自启后无需每天手动启动。',346,11,'$muted');
     return styleOutput({status:{state:ready?'idle':model.unconfigured?'idle':'offline',label:'桥接指引',summary:ready?'桥接已连接':'按步骤启动并授权本机地址',note:'此页面提供启动指引及地址复制，不会自动运行程序或授予权限。'},canvas:{height:358,nodes:nodes},pinned:pinned},a);
 }
 function refresh(input) {
@@ -552,7 +552,7 @@ function refresh(input) {
                 tasks:uniqueTasks(data.tasks.map(function(t){return {id:clean(t.id,64),project:clean(t.project,32),status:clean(t.status,20),updatedAt:t.updatedAt,completedAt:t.completedAt,done:t.done,total:t.total,usage:normalizeTokenUsage(t.usage),turnUsage:normalizeTokenUsage(t.turnUsage),usageAt:tokenNumber(t.usageAt)};})),
                 windows:data.windows.map(function(w){return {label:clean(w.label,20),remainingPct:w.remainingPct,resetAt:w.resetAt};})};
         } catch(_){warning='数据无效或已过期，请检查本机采集';}
-    } else warning=unconfigured?'请授权数据源':'桥接离线，点右上角「桥接」查看启动步骤';
+    } else warning=unconfigured?'请授权数据源':'桥接离线，点右上角「桥接」查看一键配置';
     if(!unconfigured&&!snapshot&&old.snapshot&&Array.isArray(old.snapshot.tasks)&&Array.isArray(old.snapshot.windows)) snapshot=old.snapshot;
     if(snapshot)snapshot.tasks=uniqueTasks(snapshot.tasks);
     var filter=String(s.project||'').trim().toLowerCase();if(filter==='*')filter='';
