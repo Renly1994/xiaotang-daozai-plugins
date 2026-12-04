@@ -160,6 +160,7 @@ function expandEventDates(event, termStartIso, limitWeeks) {
     const rule = String(event.rrule || "").trim();
     if (!rule) return { dates: [startIso], unsupported: false };
     if (!/FREQ=WEEKLY/.test(rule)) return { dates: [startIso], unsupported: true };
+    if (event.hasRdate) return { dates: [startIso], unsupported: true };
     if (/BYMONTHDAY|BYSETPOS|BYMONTH=|BYWEEKNO|EXDATE|RDATE/.test(rule)) {
         return { dates: [startIso], unsupported: true };
     }
@@ -270,6 +271,8 @@ function parseIcs(text, termStartIso, totalWeeks) {
             current.location = value.replace(/\\,/g, ",").trim();
         } else if (key === "RRULE") {
             current.rrule = value;
+        } else if (key === "RDATE") {
+            current.hasRdate = true;
         } else if (key === "EXDATE") {
             const stamps = String(value || "").split(",");
             current.exdates = current.exdates || [];
@@ -284,8 +287,13 @@ function parseIcs(text, termStartIso, totalWeeks) {
     let unsupported = 0;
     let outside = 0;
 
+    let allDay = 0;
     for (const event of events) {
-        if (!event.start || !event.start.timed) continue;
+        if (!event.start) continue;
+        if (!event.start.timed) {
+            allDay++;
+            continue;
+        }
         const startMinutes = event.start.minutes;
         const endMinutes = event.end && event.end.timed ? event.end.minutes : startMinutes + 45;
         if (endMinutes <= startMinutes) continue;
@@ -330,6 +338,7 @@ function parseIcs(text, termStartIso, totalWeeks) {
     });
 
     if (unsupported) result.warnings.push(unsupported + " 门重复规则未完整解析，按单次处理");
+    if (allDay) result.warnings.push(allDay + " 个全天事件已跳过");
     if (outside) result.warnings.push(outside + " 门日期在学期外，已跳过");
     result.courses = result.courses.slice(0, 20);
     return result;
