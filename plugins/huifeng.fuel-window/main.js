@@ -268,7 +268,7 @@ function resolveRound(series, today, price, options) {
     const opts = options || {};
     const live = price > 0 ? price : null;
     const last = series.length ? series[series.length - 1] : null;
-    if (!last || last.date > today) return { series: series, delta: null, price: live };
+    if (!last || last.date > today) return { series: series, delta: null, price: live, chosen: "live", historyDate: "" };
 
     const prev = series.length >= 2 ? series[series.length - 2] : null;
     // 采集日必须能证明「晚于历史末条」，否则一律按旧报价处理；没有采集日期同样不算新价
@@ -277,11 +277,11 @@ function resolveRound(series, today, price, options) {
 
     if (last.date === today) {
         if (live === null || Math.abs(live - last.price) < 0.005 || !collectedToday) {
-            return { series: series, delta: prev ? last.price - prev.price : null, price: last.price };
+            return { series: series, delta: prev ? last.price - prev.price : null, price: last.price, chosen: "history", historyDate: last.date };
         }
         // 两份都属于今天却对不上：判断不了哪份是现行价，原值不动、不出本轮涨跌，
         // 主价格跟曲线末端统一取历史生效价，避免「价格 8.02、曲线末端 8.60」自相矛盾
-        return { series: series, delta: null, price: last.price };
+        return { series: series, delta: null, price: last.price, chosen: "history", historyDate: last.date };
     }
 
     const age = Math.round((Date.parse(today) - Date.parse(last.date)) / DAY);
@@ -294,14 +294,16 @@ function resolveRound(series, today, price, options) {
             series: series.concat([{ date: today, price: live, live: true }]),
             // 来源停更超过 20 天时只补当前价，不把这段变化算成「上一轮」
             delta: age > 20 ? null : live - last.price,
-            price: live
+            price: live,
+            chosen: "live",
+            historyDate: ""
         };
     }
 
     // 来源停更超 20 天，曲线一律以历史末条收尾：当天采集的新价已在前一分支补点；
     // 没有可信日期、或日期不比历史新的报价都不描点，主价也跟曲线末端保持一致，
     // 不出现「价格 8.90、曲线末端 8.60」这种自相矛盾
-    if (age > 20) return { series: series, delta: null, price: last.price };
+    if (age > 20) return { series: series, delta: null, price: last.price, chosen: "history", historyDate: last.date };
 
     // 窗口日价格没变：新价还没出来，一律不出涨跌；只有今天采集的报价才补一个平点
     if (opts.pending) {
@@ -309,12 +311,14 @@ function resolveRound(series, today, price, options) {
         return {
             series: extend ? series.concat([{ date: today, price: live, live: true }]) : series,
             delta: null,
-            price: extend ? live : last.price
+            price: extend ? live : last.price,
+            chosen: extend ? "live" : "history",
+            historyDate: extend ? "" : last.date
         };
     }
 
     // 报价不足以证明有新变化：历史末条就是现行价，涨跌取它相对前一轮的幅度
-    return { series: series, delta: prev ? last.price - prev.price : null, price: last.price };
+    return { series: series, delta: prev ? last.price - prev.price : null, price: last.price, chosen: "history", historyDate: last.date };
 }
 
 /** 历史已给出本轮生效价时，主价格也要跟着它走，否则会出现「价格 8.20、涨跌 +0.40」的矛盾 */
@@ -495,6 +499,10 @@ function compute(input) {
     let delta = null;
     let price = livePrice;
     const roundOptions = { pending: days === 0, priceDate: priceDate };
+    // 主价选用哪个源、显示时间跟哪个源走：历史当选用生效日，报价当选用采集时刻。
+    // 这样 observed_at / expires_at 不会被「被舍弃的旧报价时间」带着跑，导致历史价误判过期。
+    let chosen = "live";
+    let historyDate = "";
 
     if (gradeKey === "98") {
         // 历史表没有 98# 字段，只能按「与 95# 同幅调整」估算：
@@ -505,6 +513,8 @@ function compute(input) {
         if (base95.length >= 3 && currentRow && currentRow.p95 > 0 && currentRow.p98 > 0) {
             const round95 = resolveRound(base95, today, currentRow.p95, roundOptions);
             delta = round95.delta;
+            chosen = round95.chosen;
+            historyDate = round95.historyDate;
             const shift = currentRow.p98 - currentRow.p95;
             full = round95.series.map(point => ({
                 date: point.date,
@@ -519,8 +529,18 @@ function compute(input) {
         const round = resolveRound(full, today, livePrice, roundOptions);
         full = round.series;
         delta = round.delta;
+        chosen = round.chosen;
+        historyDate = round.historyDate;
         if (round.price > 0) price = round.price;
     }
+
+    // 显示时间与过期规则跟实际选用的数据源一起算：
+    // - 历史当选：锚点取生效日，expires_at = 生效日 + 48h，不受旧报价采集时刻的 48h 限制；
+    // - 报价当选：锚点取报价采集时刻（parsePriceTable 的 updatedAt），沿用原 48h 新鲜度。
+    const quoteUpdatedAt = parsed ? parsed.updatedAt : "";
+    const updatedAt = chosen === "history" && historyDate
+        ? historyDate + " 00:00:00"
+        : quoteUpdatedAt;
 
     const current = withPrice(currentRow, grade.field, price);
     // 排行榜与首页用同一个价：名次按展示价重算，避免 8.60 排在 8.16 后面
@@ -548,7 +568,8 @@ function compute(input) {
         grade: grade,
         tank: tank,
         rows: rows,
-        updatedAt: parsed ? parsed.updatedAt : "",
+        updatedAt: updatedAt,
+        priceFromHistory: chosen === "history",
         current: current,
         stats: stats,
         forecast: forecast,
@@ -979,7 +1000,7 @@ function homeCanvas(state) {
         nodes.push(text("机构测算待更新", PAD, forecastY, 10.5, { fill: "$muted" }));
     }
 
-    nodes.push(text(state.updatedAt ? "更新 " + state.updatedAt.slice(5, 16) : "等待更新", PAD, footerY, 8.5, { fill: "$dim" }));
+    nodes.push(text(state.updatedAt ? "更新 " + (state.priceFromHistory ? state.updatedAt.slice(5, 10) : state.updatedAt.slice(5, 16)) : "等待更新", PAD, footerY, 8.5, { fill: "$dim" }));
     // 没有历史时右侧留空，避免下发一个空文案节点
     const span = rangeSpan(state);
     if (span) {
