@@ -534,13 +534,19 @@ function compute(input) {
         if (round.price > 0) price = round.price;
     }
 
-    // 显示时间与过期规则跟实际选用的数据源一起算：
-    // - 历史当选：锚点取生效日，expires_at = 生效日 + 48h，不受旧报价采集时刻的 48h 限制；
-    // - 报价当选：锚点取报价采集时刻（parsePriceTable 的 updatedAt），沿用原 48h 新鲜度。
+    // 「当前价格的确认时间」与「调价生效日」分开算：
+    // - 报价当选（新价）：确认时间 = 报价采集时刻，48h 新鲜度从这起算；
+    // - 历史当选但报价是「较新的可信同价报价」：价格没变、报价只是当天再确认一遍，
+    //   显示有效期跟着报价采集时刻走（不因生效日超 48h 被判过期），生效日/涨跌/曲线都不动；
+    // - 报价确实旧、不同价、或没有采集日期：保留历史回退，确认时间 = 生效日，不受旧报价限制。
     const quoteUpdatedAt = parsed ? parsed.updatedAt : "";
-    const updatedAt = chosen === "history" && historyDate
-        ? historyDate + " 00:00:00"
-        : quoteUpdatedAt;
+    const quoteConfirmsSame = chosen === "history" && livePrice > 0 && Math.abs(livePrice - price) < 0.005;
+    const quoteNotOlder = !!priceDate && historyDate !== "" && priceDate >= historyDate;
+    const updatedAt = chosen === "live"
+        ? quoteUpdatedAt
+        : (quoteConfirmsSame && quoteNotOlder)
+            ? quoteUpdatedAt
+            : (historyDate ? historyDate + " 00:00:00" : quoteUpdatedAt);
 
     const current = withPrice(currentRow, grade.field, price);
     // 排行榜与首页用同一个价：名次按展示价重算，避免 8.60 排在 8.16 后面
@@ -569,7 +575,7 @@ function compute(input) {
         tank: tank,
         rows: rows,
         updatedAt: updatedAt,
-        priceFromHistory: chosen === "history",
+        priceFromHistory: chosen === "history" && !(quoteConfirmsSame && quoteNotOlder),
         current: current,
         stats: stats,
         forecast: forecast,
@@ -631,8 +637,10 @@ function segmented(nodes, items, active, x, y, width, height, prefix) {
     items.forEach((item, index) => {
         const left = x + step * index;
         const on = item.key === active;
+        // 热区内缩 1px + 圆角：悬停时是独立胶囊块，不会和相邻段连成一条直角矩形（对齐金价组件的做法）
         nodes.push({
-            rect: [left, y, step, height],
+            rect: [left + 1, y + 1, step - 2, height - 2],
+            r: 7,
             fill: "#00000000",
             hover: on ? undefined : { fill: "$track" },
             animate: EASE,
@@ -646,29 +654,32 @@ function segmented(nodes, items, active, x, y, width, height, prefix) {
     });
 }
 
-/** 时间范围切换：与油品分段同款滑块，选中项实底白字，可读性优先于淡底描边 */
+/** 时间范围切换：与油品分段同款（容器 r:8、滑块 r:6、热区 r:7），
+ *  选中项实底白字，可读性优先于淡底描边。UI 几何完全对齐油品筛选器。 */
 function rangeTabs(nodes, active, x, y, width, height) {
     const step = width / RANGES.length;
-    nodes.push({ rect: [x, y, width, height], r: height / 2, fill: "$card" });
+    nodes.push({ rect: [x, y, width, height], r: 8, fill: "$card" });
     const onIndex = Math.max(0, RANGES.findIndex(item => item.key === active));
     nodes.push({
         id: "range-thumb",
-        rect: [x + 1.5 + step * onIndex, y + 1.5, step - 3, height - 3],
-        r: (height - 3) / 2,
+        rect: [x + 2 + step * onIndex, y + 2, step - 4, height - 4],
+        r: 6,
         fill: "$accent",
         animate: EASE
     });
     RANGES.forEach((item, index) => {
         const on = item.key === active;
         const left = x + step * index;
+        // 热区内缩 1px + 圆角 r:7：悬停是独立胶囊块，不与相邻段连成矩形（对齐油品筛选器）
         nodes.push({
-            rect: [left, y, step, height],
+            rect: [left + 1, y + 1, step - 2, height - 2],
+            r: 7,
             fill: "#00000000",
             hover: on ? undefined : { fill: "$track" },
             animate: EASE,
             hit: { action: "range-" + item.key }
         });
-        nodes.push(text(item.label, left + step / 2, y + height / 2 + 3.6, 9.5, {
+        nodes.push(text(item.label, left + step / 2, y + height / 2 + 4, 10.5, {
             align: "center",
             weight: on ? 700 : 400,
             fill: on ? "#FFFFFF" : "$muted"
@@ -689,23 +700,6 @@ function niceBounds(min, max) {
     if (high - max < span * 0.02) high += step;
     if (min - low < span * 0.02) low -= step;
     return { low: Number(low.toFixed(2)), high: Number(high.toFixed(2)), step: step };
-}
-
-/** 横轴按真实时间定步长：切档时刻度间距随区间缩放，日期不会糊在一起 */
-function timeTicks(startMs, endMs) {
-    const spanDays = Math.max(1, Math.round((endMs - startMs) / DAY));
-    const steps = [3, 7, 14, 30, 60, 90, 180];
-    let stepDays = steps[steps.length - 1];
-    // 密度上限 4.5 个刻度：真机字体比估算宽，宁可稀一点也不挤
-    for (const candidate of steps) {
-        if (spanDays / candidate <= 4.5) { stepDays = candidate; break; }
-    }
-    const ticks = [{ t: startMs, anchor: "left" }];
-    for (let t = startMs + stepDays * DAY; t < endMs - 4 * DAY; t += stepDays * DAY) {
-        ticks.push({ t: t, anchor: "center" });
-    }
-    ticks.push({ t: endMs, anchor: "right" });
-    return ticks;
 }
 
 /**
@@ -774,23 +768,27 @@ function historyChart(nodes, series, top, height) {
     nodes.push({ id: "trend-halo", circle: [head[0], head[1], 7], fill: ACCENT_HEX + "2E", animate: EASE });
     nodes.push({ id: "trend-head", circle: [head[0], head[1], 2.8], fill: "$accent", glow: true, animate: EASE });
 
-    // 横轴：按时间步长标注，首端贴左、末端贴右；中间刻度与前一个或末端标签相撞就让位。
-    // 间距按真机字体可能偏宽的情况留足余量（估宽 12px 以上）
-    const rightLabel = shortDay(new Date(t1).toISOString().slice(0, 10));
-    const rightBox = textWidth(rightLabel, 8);
+    // 横轴：刻度直接标在真实数据点（调价窗口日）的位置上，日期与逐点 hover 的 label
+    // 严格一致，不再用均匀时间步长凑出「10/12」这种实际没有调价的假刻度，避免「x 轴标 10/12、
+    // hover 却识别到 10/30」的错位。首末点强制保留，中间点太挤就让位（近半年点密时宁可稀一点）。
     const placed = [];
-    for (const tick of timeTicks(t0, t1)) {
-        if (tick.anchor === "right") continue;
-        const label = shortDay(new Date(tick.t).toISOString().slice(0, 10));
+    for (let index = 0; index < series.length; index++) {
+        const label = monthDay(series[index].date);
         const boxWidth = textWidth(label, 8);
-        const x = tick.anchor === "left" ? left : xAt(tick.t);
-        const x0 = tick.anchor === "left" ? x : x - boxWidth / 2;
+        const x = coords[index][0];
+        const first = index === 0;
+        const last = index === series.length - 1;
+        const x0 = first ? x : (last ? x - boxWidth : x - boxWidth / 2);
+        const anchor = first ? "left" : (last ? "right" : "center");
+        if (first || last) {
+            // 首末点无条件保留，是时间轴的两端基准
+            placed.push({ label: label, x: x, anchor: anchor, x1: x0 + boxWidth });
+            continue;
+        }
         const prev = placed[placed.length - 1];
         if (prev && x0 < prev.x1 + 12) continue;
-        if (x0 + boxWidth >= right - rightBox - 14) continue;
-        placed.push({ label: label, x: x, anchor: tick.anchor, x1: x0 + boxWidth });
+        placed.push({ label: label, x: x, anchor: anchor, x1: x0 + boxWidth });
     }
-    placed.push({ label: rightLabel, x: right, anchor: "right", x1: right });
     for (const tick of placed) {
         nodes.push(text(tick.label, tick.x, bottom + 13, 8, {
             align: tick.anchor, fill: tick.anchor === "right" ? "$muted" : "$dim"
@@ -815,20 +813,21 @@ function homeCanvas(state) {
     ], state.gradeKey, PAD, 0, 152, 24, "grade");
 
     if (state.rows.length) {
-        // 排名入口：胶囊宽度跟文字走，右缘贴齐内容边界，不再出现大片空白
-        const rankLabel = (state.region ? state.region + " · " : "") + "排名 ›";
+        // 排名入口：胶囊宽度跟文字走，右缘贴齐内容边界，不再出现大片空白；
+        // 文字只保留地区名 + 箭头，hover 提示统一挂在整块胶囊上（不是只挂在文字上）；
+        // 地区无效时退化为「排名 ›」，仍可点进全国榜
+        const rankLabel = (state.region ? state.region + " " : "排名 ") + "›";
         const rankWidth = Math.ceil(textWidth(rankLabel, 9.5)) + 20;
         nodes.push({
             rect: [EDGE - rankWidth, 1, rankWidth, 24],
             r: 12,
             fill: "#00000000",
-            hover: { fill: "$card" },
+            hover: { fill: "$card", hint: "查看全国 " + g.label + " 排名" },
             animate: EASE,
             hit: { action: "view-all" }
         });
         nodes.push(text(rankLabel, EDGE - rankWidth / 2, 17, 9.5, {
-            align: "center", fill: "$muted",
-            hover: { hint: "查看全国 " + g.label + " 排名" }
+            align: "center", fill: "$muted"
         }));
         // 从排名页点进来的省份只是临时查看：出现文字「重置」，点一下回到默认地区；
         // 层级低于排名入口（字号更小、颜色更淡），只有真的被切走后才显示
@@ -1050,8 +1049,7 @@ function allCanvas(state) {
         hit: { action: "view-home" }
     });
     nodes.push(text("‹ 返回", EDGE - 26, 14.5, 10, {
-        align: "center", fill: "$muted", max_width: 44,
-        hover: { hint: "回到油价首页" }
+        align: "center", fill: "$muted", max_width: 44
     }));
 
     if (!sorted.length) {
@@ -1085,11 +1083,11 @@ function allCanvas(state) {
         const active = row.name === state.region;
         const diff = row.value - avgValue;
 
+        // 行内已完整显示「排名/省名/价格/涨幅」，hover 提示纯属重复，直接去掉；
+        // 保留整行可点击切换地区，不加多余的悬停高亮
         items.push({
             rect: [PAD, y, WIDTH, rowHeight],
             fill: "#00000000",
-            hover: { fill: "$card" },
-            animate: EASE,
             hit: { action: "pick-" + PROVINCES.indexOf(row.name) }
         });
         if (active) {
@@ -1105,8 +1103,7 @@ function allCanvas(state) {
         items.push(text(row.name, PAD + 27, y + 18.8, 11.5, {
             weight: active ? 700 : 500,
             fill: "$text",
-            max_width: 74,
-            hover: { hint: row.name + " " + g.label + " " + money(row.value) + " 元/升 · 第 " + rank + " 名" }
+            max_width: 74
         }));
 
         items.push(text(money(row.value), 314, y + 18.8, 13, {
