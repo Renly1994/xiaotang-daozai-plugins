@@ -325,8 +325,11 @@ function accumulate(startMs, endMs, todayMs, minutes, ctx) {
 // daySec 为「本地午夜」对应的 UTC 秒，与前一天相差 86400。
 function activeShift(todayMs, minutes, ctx, daySec) {
     const prevRule = dayRule(todayMs - DAY_MS, ctx);
-    // 前一天的跨夜班延续到今天凌晨（以 1440+minutes 表示），且尚未到次日下班时间。
-    if (prevRule.overnight && prevRule.kind !== "off" && 1440 + minutes < shiftEndAbs(prevRule)) {
+    // 前一天的跨夜班延续到今天凌晨（以 1440+minutes 表示）。归属窗口必须覆盖
+    // 下班后的填写加班时段，否则 06:00–08:00 画布会误判成休息、增速归零，
+    // 而累计金额仍含加班费，刷新时就会跳高。
+    const otEndAbs = shiftEndAbs(prevRule) + (prevRule.overtimeHours || 0) * 60;
+    if (prevRule.overnight && prevRule.kind !== "off" && 1440 + minutes < otEndAbs) {
         return { rule: prevRule, daySec: daySec - 86400, nowAbs: 1440 + minutes };
     }
     return { rule: dayRule(todayMs, ctx), daySec: daySec, nowAbs: minutes };
