@@ -7,8 +7,14 @@ var LABELS={task:'小事',reminder:'提醒',idea:'灵感'};
 var DESCRIPTION='做事情经常有杂念出来？记下来留到后面集中处理，既不会错过当前正事，也不会忘了临时的想法。';
 var C={bg:'#000000',ink:'#FFFFFF',muted:'#B2B2BA',dim:'#8E8E99',line:'#303034',card:'#161618',button:'#28282B',accent:'#F23046',primary:'#B92437',note:'#30D158',noteButton:'#185E2E',soft:'#102818',mainSoft:'#2D1016',blue:'#3EACF8',blueButton:'#155A85',amber:'#FFC43D'};
 function number(v,d,min,max){return typeof v==='number'&&isFinite(v)?Math.max(min,Math.min(max,v)):d;}
-function text(v,max,multi){var s=String(v==null?'':v).replace(/\r\n?/g,'\n').replace(multi?/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g:/[\x00-\x1F\x7F]/g,' ');return Array.from(s.trim()).slice(0,max||80).join('');}
-function block(v,max){return Array.from(String(v==null?'':v).replace(/\r\n?/g,'\n').replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g,' ')).slice(0,max||200).join('');}
+// Most stored records are already normalized BMP text. Avoid allocating a
+// character array for every record on every refresh; only scan surrogate pairs
+// when UTF-16 length cannot prove the code-point bound.
+var ENTRY_ID=/^n[1-9][0-9]{0,11}$/;
+var TEXT_CONTROL=/[\x00-\x1F\x7F]/,TEXT_SINGLE=/[\x00-\x1F\x7F]/g,TEXT_MULTI=/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g,TEXT_CR=/\r\n?/g,TEXT_HIGH=/[\uD800-\uDBFF]/;
+function prefix(s,max){if(s.length<=max)return s;if(!TEXT_HIGH.test(s))return s.slice(0,max);var end=0,count=0;while(end<s.length&&count<max){var c=s.charCodeAt(end++);if(c>=55296&&c<=56319&&end<s.length){var next=s.charCodeAt(end);if(next>=56320&&next<=57343)end++;}count++;}return s.slice(0,end);}
+function text(v,max,multi){var s=String(v==null?'':v);if(TEXT_CONTROL.test(s))s=s.replace(TEXT_CR,'\n').replace(multi?TEXT_MULTI:TEXT_SINGLE,' ');return prefix(s.trim(),max||80);}
+function block(v,max){var s=String(v==null?'':v);if(TEXT_CONTROL.test(s))s=s.replace(TEXT_CR,'\n').replace(TEXT_MULTI,' ');return prefix(s,max||200);}
 function nowAt(i){return number(i.now,Date.now(),1000,253402200000000);}
 function secs(i,key,fallback,max){var n=Number(i.settings&&i.settings[key]);return isFinite(n)&&n>=1?Math.min(max,Math.floor(n))*60:fallback*60;}
 function hostDurations(i){return {focus:secs(i,'focus_minutes',25,180),side:secs(i,'side_minutes',10,60),rest:secs(i,'rest_minutes',5,60)};}
@@ -37,15 +43,15 @@ function load(i,now){
  var s=initial(),r=i.storage;if(!r||typeof r!=='object')return s;
  // Keep the former local storage marker readable after importing an old backup.
  if(r.app!==APP&&r.app!=='focus-pocket'){s.legacyDino={highScore:number(r.highScore,number(r.best,0,0,1e12),0,1e12),totalRuns:number(r.totalRuns,number(r.runs,0,0,1e12),0,1e12)};return s;}
- var seen={};function entries(items,notes){var out=[];if(Array.isArray(items))items.slice(0,501).forEach(function(e){
-  if(!e||!/^n[1-9][0-9]{0,11}$/.test(String(e.id))||seen[e.id])return;
+ var seen={},nextSeen=1;function entries(items,notes){var out=[];if(Array.isArray(items))items.slice(0,501).forEach(function(e){
+  if(!e||!ENTRY_ID.test(String(e.id))||seen[e.id])return;
   var type=notes&&TYPES.indexOf(e.type)>=0?e.type:'task',body=text(e.text,type==='idea'?8000:80,type==='idea');if(!body)return;
   var o={id:e.id,text:body,type:type,done:e.done===true,deletedAt:number(e.deletedAt,0,0,253402299999000),createdAt:number(e.createdAt,0,0,253402299999000)};
   if(notes){o.atMs=number(e.atMs,0,0,253402299999000);o.leadMinutes=number(e.leadMinutes,0,0,10080);o.earlySentAt=number(e.earlySentAt,0,0,253402299999000);o.dueSentAt=number(e.dueSentAt,0,0,253402299999000);if(type==='task'&&(e.savedMs>0||e.savedDuration>0)){o.savedMs=number(e.savedMs,0,0,3600000);o.savedDuration=number(e.savedDuration,0,0,3600);}}
   else{o.savedMs=number(e.savedMs,0,0,10800000);o.savedDuration=number(e.savedDuration,0,0,10800);}
-  seen[o.id]=true;out.push(o);
+  seen[o.id]=true;nextSeen=Math.max(nextSeen,Number(String(o.id).slice(1))+1);out.push(o);
  });return out;}
- s.mainTasks=entries(r.mainTasks,false);s.notes=entries(r.notes,true);s.nextId=Math.floor(number(r.nextId,1,1,999999999999));Object.keys(seen).forEach(function(id){s.nextId=Math.max(s.nextId,Number(id.slice(1))+1);});
+ s.mainTasks=entries(r.mainTasks,false);s.notes=entries(r.notes,true);s.nextId=Math.max(Math.floor(number(r.nextId,1,1,999999999999)),nextSeen);
  s.selectedMain=typeof r.selectedMain==='string'?r.selectedMain:null;s.type=TYPES.indexOf(r.type)>=0?r.type:'task';s.pickedId=typeof r.pickedId==='string'?r.pickedId:null;
  if(r.pins)Object.keys(s.pins).forEach(function(k){var e=find(k==='main'?s.mainTasks:s.notes,r.pins[k]);if(present(e)&&(k==='main'||e.type===k))s.pins[k]=e.id;});
  if(r.ui){var u=r.ui;if(['focus','list','new','edit'].indexOf(u.left)>=0)s.ui.left=u.left;if(['list','reminder-time','task-edit','idea-read','idea-edit'].indexOf(u.right)>=0)s.ui.right=u.right;
@@ -84,7 +90,10 @@ function begin(s,kind,id,seconds,now,ms){var left=ms==null?seconds*1000:ms;s.tim
 function pause(s,now){if(s.timer.status==='running'){syncTimer(s.timer,remainingMs(s.timer,now));checkpoint(s,now);s.timer.status='paused';s.timer.endAtMs=0;s.timer.deadline=0;}}
 function resume(s,now){var t=s.timer;if(t.status!=='paused')return;t.endAtMs=now+t.remainingMs;t.deadline=t.endAtMs/1000;t.status='running';t.holdSeconds=Math.ceil(t.remainingMs/1000);t.holdUntil=Math.floor(now/1000)+1;}
 function returnMain(s,now){if(s.timer.kind==='side')checkpoint(s,now);var saved=s.resumeFocus,entry=saved&&find(s.mainTasks,saved.taskId);s.timer=blankTimer();if(active(entry)){s.selectedMain=entry.id;if(saved.remainingMs>0){s.timer.kind='focus';s.timer.status='paused';s.timer.taskId=entry.id;s.timer.duration=saved.duration;syncTimer(s.timer,saved.remainingMs);s.timer.sessionId=s.nextSession++;}}s.resumeFocus=null;s.ui.left='focus';}
-function bytes(value){var str=JSON.stringify(value),n=0;for(var i=0;i<str.length;i++){var c=str.charCodeAt(i);if(c<128)n++;else if(c<2048)n+=2;else if(c>=55296&&c<=56319&&i+1<str.length){n+=4;i++;}else n+=3;}return n;}
+// Count UTF-8 from native string lengths: +1 for each non-ASCII UTF-16
+// unit, +1 for three-byte units, then subtract two per surrogate pair.
+var BYTES_ASCII=/[\x00-\x7F]+/g,BYTES_TWO=/[\u0080-\u07FF]+/g,BYTES_PAIR=/(?:[\uD800-\uDBFF][\uDC00-\uDFFF])+/g;
+function bytes(value){var str=JSON.stringify(value),nonAscii=str.replace(BYTES_ASCII,'');if(!nonAscii.length)return str.length;var three=nonAscii.replace(BYTES_TWO,'').length,pairUnits=nonAscii.length-nonAscii.replace(BYTES_PAIR,'').length;return str.length+nonAscii.length+three-pairUnits;}
 // Deleted records are not history: keep only the one referenced by undo.
 // An undo at the normal 500-record limit can restore a 501st record. Load must
 // retain that recovery slot; further additions still respect the normal limit.

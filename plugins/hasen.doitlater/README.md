@@ -16,8 +16,8 @@
 
 需要收起岛时显示倒计时，可在宿主的插件设置中打开“在岛上常驻显示”。安装或更新前先保存正在输入的内容；同一ID的升级沿用现有存储。停用插件停止刷新并隐藏页面/常驻内容。数据仅来自用户输入并保存在插件私有存储，不联网、不读取其他文件或账号，不需要额外授权。
 
-正事和随手记各最多500条（含完成项）。删除立即释放正常新增额度，只保留最近一次撤销；再次删除会清理更早的删除记录。满额删除→新增→撤销时完整保留新旧内容，暂时允许第501条恢复记录，整理后再新增。接近存储容量时会拒绝新增/增大编辑，保留原内容和输入草稿。
+正事和随手记各最多500条（含完成项）。删除立即释放正常新增额度，只保留最近一次撤销；再次删除会清理更早的删除记录。满额删除→新增→撤销时完整保留新旧内容，暂时允许第501条恢复记录，整理后再新增。新增保留220 KiB软预算，接近存储容量时拒绝新增/增大编辑并保留原内容和输入草稿；不按该写入预算截断已保存清单。超过新增预算的旧清单仍可打开、分批查看、删除和撤销，整理后恢复新增。3.2.4优化了长中文清单的读取和字节统计；正式0.6.74的合成容量回放与复测脚本见TESTING.md。
 
 本插件ID为hasen.doitlater；旧ID测试版是另一个插件，先备份旧数据，记录不会自动跨ID迁移。运行时兼容旧存储结构，但跨ID导入仍遵循宿主的备份ID校验。沿用模板MIT许可并保留LICENSE；封面根据本插件Canvas绘制；settings.svg由作者提供，保留原始path，仅去除外部DTD和无关元数据并裁去空白边距。
 
-本版验证宿主0.6.74、SDK v1；运行 node fixtures/regression.cjs、node fixtures/interaction-v320.cjs、node fixtures/interaction-v321.cjs、node fixtures/interaction-v322.cjs、node fixtures/interaction-v323.cjs。自动检查不替代真实宿主输入和延迟验收。
+本版验证宿主0.6.74、SDK v1；运行 node fixtures/regression.cjs、node fixtures/interaction-v320.cjs、node fixtures/interaction-v321.cjs、node fixtures/interaction-v322.cjs、node fixtures/interaction-v323.cjs、node fixtures/interaction-v324.cjs。自动检查不替代真实宿主输入和延迟验收。
