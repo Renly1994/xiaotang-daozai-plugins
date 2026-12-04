@@ -180,9 +180,11 @@ function dayRule(dayMs, ctx) {
     } else {
         kind = "off";
     }
-    if (endMin <= startMin) endMin = Math.max(startMin + 1, ctx.endMin);
+    // endMin < startMin 表示跨夜班（下班时间属于次日），必须保留原始时间，不得折叠成 1 分钟。
+    if (endMin === startMin) endMin = startMin + 1;
     return {
         kind: kind, startMin: startMin, endMin: endMin,
+        overnight: endMin < startMin,
         overtimeHours: override ? override.overtimeHours : 0,
         leaveHours: override ? override.leaveHours : 0
     };
@@ -207,11 +209,47 @@ function workMinutesBetween(from, to, ctx) {
     return Math.max(0, to - from - overlap);
 }
 
-function dayWorkInfo(dayMs, todayMs, minutes, startMin, endMin, ctx) {
-    const full = workMinutesBetween(startMin, endMin, ctx);
-    if (dayMs > todayMs || full === 0) return { full, worked: 0, ratio: 0, hours: 0 };
-    const worked = dayMs < todayMs ? full : workMinutesBetween(startMin, Math.min(minutes, endMin), ctx);
-    return { full, worked, ratio: worked / full, hours: worked / 60 };
+// 班次结束相对归属日 00:00 的分钟数；跨夜班下班在次日，需加一天。
+function shiftEndAbs(rule) {
+    return rule.endMin + (rule.overnight ? 1440 : 0);
+}
+
+// 班次全天有效工时（分钟）。跨夜班拆成「当日 startMin→24:00」+「次日 00:00→endMin」两段。
+function shiftFullMinutes(rule, ctx) {
+    if (rule.overnight) {
+        return workMinutesBetween(rule.startMin, 1440, ctx) + workMinutesBetween(0, rule.endMin, ctx);
+    }
+    return workMinutesBetween(rule.startMin, rule.endMin, ctx);
+}
+
+// 截至 upto（相对班次归属日 00:00 的分钟，可超过 1440）已工作的有效分钟。
+function workedMinutes(upto, rule, ctx) {
+    if (rule.overnight) {
+        const first = workMinutesBetween(rule.startMin, Math.min(upto, 1440), ctx);
+        const second = upto > 1440 ? workMinutesBetween(0, Math.min(upto - 1440, rule.endMin), ctx) : 0;
+        return first + second;
+    }
+    return workMinutesBetween(rule.startMin, Math.min(upto, rule.endMin), ctx);
+}
+
+function dayWorkInfo(dayMs, todayMs, minutes, rule, ctx) {
+    const full = shiftFullMinutes(rule, ctx);
+    // dayDiff：>0 归属日在过去，=0 今天，<0 未来
+    const dayDiff = Math.round((todayMs - dayMs) / DAY_MS);
+    if (full === 0 || dayDiff < 0) return { full, worked: 0, ratio: 0, hours: 0 };
+    let upto;
+    if (dayDiff > 0) {
+        // 归属日已过去：跨夜班若延续到今天凌晨且尚未下班，按实际进度计，不全额。
+        if (rule.overnight && dayDiff === 1 && minutes < rule.endMin) {
+            upto = 1440 + minutes;
+        } else {
+            return { full, worked: full, ratio: 1, hours: full / 60 };
+        }
+    } else {
+        upto = minutes;
+    }
+    const worked = Math.min(full, workedMinutes(upto, rule, ctx));
+    return { full, worked, ratio: full > 0 ? worked / full : 0, hours: worked / 60 };
 }
 
 function allowanceFactor(hours) {
@@ -237,7 +275,7 @@ function accumulate(startMs, endMs, todayMs, minutes, ctx) {
     for (let t = startMs; t <= endMs && workdays + overtimeDays < 400; t += DAY_MS) {
         const rule = dayRule(t, ctx);
         if (rule.kind === "off") continue;
-        const info = dayWorkInfo(t, todayMs, minutes, rule.startMin, rule.endMin, ctx);
+        const info = dayWorkInfo(t, todayMs, minutes, rule, ctx);
         if (info.worked <= 0) continue;
         // 请假时长从当天有效工时中扣除，岗位工资与补助档位同步按扣减后的工时计算。
         const plannedLeave = info.full > 0 ? Math.min((rule.leaveHours || 0) * 60, info.full) : 0;
@@ -247,12 +285,18 @@ function accumulate(startMs, endMs, todayMs, minutes, ctx) {
         if (factor === 0.5) halfDays += 1;
         const explicitOt = rule.overtimeHours || 0;
         if (explicitOt > 0) {
-            // 填了加班时长：按填写的净时长 × 加班时薪；当天按加班时段进度实时累计。
+            // 填了加班时长：按填写的净时长 × 加班时薪；加班时段从下班起算（跨夜班从次日下班起算）。
             let otRatio = 1;
-            if (t === todayMs && minutes < 24 * 60) {
-                const otStart = rule.endMin;
-                const otEnd = otStart + explicitOt * 60;
-                otRatio = minutes <= otStart ? 0 : minutes >= otEnd ? 1 : (minutes - otStart) / (explicitOt * 60);
+            const dayDiff = Math.round((todayMs - t) / DAY_MS);
+            const otStartAbs = shiftEndAbs(rule);
+            const otEndAbs = otStartAbs + explicitOt * 60;
+            // dayDiff：0 归属当天，>0 归属日在过去（跨夜延续到今天凌晨），<0 未来
+            // 加班时段从下班后开始；跨夜班下班在次日，故其加班时段落在 dayDiff=1 的凌晨。
+            const nowAbs = dayDiff === 0 ? minutes : dayDiff === 1 && rule.overnight ? 1440 + minutes : -1;
+            if (nowAbs >= 0) {
+                otRatio = nowAbs <= otStartAbs ? 0 : nowAbs >= otEndAbs ? 1 : (nowAbs - otStartAbs) / (explicitOt * 60);
+            } else if (dayDiff > 0) {
+                otRatio = 1; // 归属日已彻底过去，加班时长全额计入
             }
             overtime += ctx.overtimeRate * explicitOt * otRatio;
             overtimeHours += explicitOt * otRatio;
@@ -275,6 +319,17 @@ function accumulate(startMs, endMs, todayMs, minutes, ctx) {
         post, meal, transport, overtime, overtimeHours, leaveHours, leaveDeduction, workdays, overtimeDays, halfDays,
         total: post + meal + transport + overtime
     };
+}
+
+// 当前时刻归属的班次：跨夜班在次日凌晨仍归属前一天，避免进度轴回到起点。
+// daySec 为「本地午夜」对应的 UTC 秒，与前一天相差 86400。
+function activeShift(todayMs, minutes, ctx, daySec) {
+    const prevRule = dayRule(todayMs - DAY_MS, ctx);
+    // 前一天的跨夜班延续到今天凌晨（以 1440+minutes 表示），且尚未到次日下班时间。
+    if (prevRule.overnight && prevRule.kind !== "off" && 1440 + minutes < shiftEndAbs(prevRule)) {
+        return { rule: prevRule, daySec: daySec - 86400, nowAbs: 1440 + minutes };
+    }
+    return { rule: dayRule(todayMs, ctx), daySec: daySec, nowAbs: minutes };
 }
 
 // ---- 自绘画布 ----
@@ -357,34 +412,51 @@ function refresh(input) {
     const offsetSec = Number(input.tz && input.tz.offset_minutes) * 60 || 0;
     const todaySec = Math.floor(todayMs / 1000) - offsetSec;
     const nowSec = Math.floor(now / 1000);
-    const todayRule = dayRule(todayMs, ctx);
-    const shiftStartSec = todaySec + todayRule.startMin * 60;
-    const shiftEndSec = todaySec + todayRule.endMin * 60;
-    const spanSec = Math.max(1, shiftEndSec - shiftStartSec);
-    const fullMinutes = workMinutesBetween(todayRule.startMin, todayRule.endMin, ctx);
-    const explicitOtToday = todayRule.overtimeHours || 0;
-    const leaveMinutesToday = fullMinutes > 0 ? Math.min((todayRule.leaveHours || 0) * 60, fullMinutes) : 0;
+    // 跨夜班：下班、进度条与滚动轴都要延伸到次日；凌晨时段归属到前一天尚未结束的班次。
+    const active = activeShift(todayMs, minutes, ctx, todaySec);
+    const rule = active.rule;
+    const ruleStartSec = active.daySec + rule.startMin * 60;
+    const ruleEndSec = active.daySec + shiftEndAbs(rule) * 60;
+    const spanSec = Math.max(1, ruleEndSec - ruleStartSec);
+    const fullMinutes = shiftFullMinutes(rule, ctx);
+    const explicitOtToday = rule.overtimeHours || 0;
+    const leaveMinutesToday = fullMinutes > 0 ? Math.min((rule.leaveHours || 0) * 60, fullMinutes) : 0;
     const leaveFactorToday = fullMinutes > 0 ? Math.max(0, fullMinutes - leaveMinutesToday) / fullMinutes : 1;
-    // 请假时长摊薄当天工作时段工资；填了加班时长的加班日只按下班后的加班时段滚动。
-    const hourlyBase = (todayRule.kind === "overtime" && explicitOtToday > 0) ? 0 :
-        (todayRule.kind === "overtime" ? overtimeRate : dailyPost) * leaveFactorToday;
-    const ratePerSec = fullMinutes > 0 ? hourlyBase / (fullMinutes * 60) : 0;
+    const nowAbs = active.nowAbs;
 
-    const otEndSec = shiftEndSec + explicitOtToday * 3600;
+    // 与 accumulate 共用同一套时薪：正常班把日薪摊到全天有效工时，加班日（不填时长）按加班时薪×实际工时，
+    // 填了加班时长的工作时段不计薪、只按下班后的加班时段滚动。
+    let ratePerSec = 0;
+    if (rule.kind === "normal") {
+        ratePerSec = fullMinutes > 0 ? dailyPost * leaveFactorToday / (fullMinutes * 60) : 0;
+    } else if (rule.kind === "overtime" && explicitOtToday === 0) {
+        ratePerSec = overtimeRate * leaveFactorToday / 3600;
+    }
+
+    const otStartSec = active.daySec + shiftEndAbs(rule) * 60;
+    const otEndSec = otStartSec + explicitOtToday * 3600;
+    const lunchAbsStart = active.daySec + lunchStart * 60;
+    const lunchAbsEnd = active.daySec + lunchEnd * 60;
+    const lunchActive = lunchEnabled && lunchEnd > lunchStart;
+
     let perSecond = 0;
-    let untilSec = shiftEndSec;
-    if (todayRule.kind !== "off") {
-        if (minutes < todayRule.startMin) {
-            untilSec = shiftStartSec;
-        } else if (minutes < lunchStart) {
+    let untilSec = ruleEndSec;
+    if (rule.kind !== "off") {
+        if (nowAbs < rule.startMin) {
+            // 班次尚未开始
+            untilSec = ruleStartSec;
+        } else if (lunchActive && nowAbs >= lunchStart && nowAbs < lunchEnd) {
+            // 午休停薪：仅在开启午休不计薪时生效
+            untilSec = lunchAbsEnd;
+        } else if (nowAbs < shiftEndAbs(rule)) {
+            // 工作时段：正常班摊日薪，加班日按加班时薪滚动
             perSecond = ratePerSec;
-            untilSec = todaySec + lunchStart * 60;
-        } else if (minutes < lunchEnd) {
-            untilSec = todaySec + lunchEnd * 60;
-        } else if (minutes < todayRule.endMin) {
-            perSecond = ratePerSec;
-            untilSec = shiftEndSec;
-        } else if (explicitOtToday > 0 && minutes < todayRule.endMin + explicitOtToday * 60) {
+            if (lunchActive && nowAbs < lunchStart) {
+                untilSec = Math.min(lunchAbsStart, ruleEndSec);
+            } else {
+                untilSec = ruleEndSec;
+            }
+        } else if (explicitOtToday > 0 && nowAbs < shiftEndAbs(rule) + explicitOtToday * 60) {
             // 下班后按填写的加班时长继续滚动实时工资。
             perSecond = overtimeRate / 3600;
             untilSec = otEndSec;
@@ -392,9 +464,11 @@ function refresh(input) {
     }
     if (untilSec <= nowSec) untilSec = nowSec + 1;
 
-    const paySec = pay.ms === null ? nowSec + 30 * 86400 : Math.floor(pay.ms / 1000);
-    const pctStart = todayRule.kind === "off" ? 0 : Math.max(0, Math.min(100, (nowSec - shiftStartSec) * 100 / spanSec));
-    const pctPerSec = todayRule.kind === "off" ? 0 : 100 / spanSec;
+    // 倒计时口径与「今天发薪」文字一致：都用本地日历日。pay.ms/todayMs 是本地日期的 UTC 午夜，
+    // 减去时区偏移即本地午夜对应的真实 UTC 秒，这样 UTC+8 的发薪日 00:00 正好归零，不会多倒数 8 小时。
+    const paySec = pay.ms === null ? nowSec + 30 * 86400 : Math.floor(pay.ms / 1000) - offsetSec;
+    const pctStart = rule.kind === "off" ? 0 : Math.max(0, Math.min(100, (nowSec - ruleStartSec) * 100 / spanSec));
+    const pctPerSec = rule.kind === "off" ? 0 : 100 / spanSec;
 
     // 未来一周排班色块
     const strip = [];
@@ -434,21 +508,21 @@ function refresh(input) {
         binds: {
             cash: { counter: { start_value: live.total, start_at: nowSec, per_second: perSecond, until: untilSec, decimals: 2 } },
             remaining: { countdown: { target_at: paySec, format: "d天 HH:mm" } },
-            worked: { progress: [shiftStartSec, shiftEndSec] },
-            percent: { counter: { start_value: pctStart, per_second: pctPerSec, start_at: shiftStartSec, until: shiftEndSec, decimals: 0 } }
+            worked: { progress: [ruleStartSec, ruleEndSec] },
+            percent: { counter: { start_value: pctStart, per_second: pctPerSec, start_at: ruleStartSec, until: ruleEndSec, decimals: 0 } }
         },
         nodes: [
             box(0, 6, 387, 320, { linear: [[0, 0], [387, 326]], stops: [[0, "#17332B"], [1, "#0A1613"]] }, 14),
             tx(name, 16, 30, 13, C_TITLE, { weight: 800 }),
             tx("LIVE", 371, 30, 10, C_GREEN, { align: "right", weight: 800, loop: { kind: "pulse", period_ms: 1600 } }),
-            tx(noSchedule ? "请在设置中填写月排班表" : todayRule.kind === "off" ? "今天休息" : explicitOtToday > 0 ? "今天加班 " + round2(explicitOtToday) + "h · 已赚" : todayRule.leaveHours > 0 ? "今天请假 " + round2(todayRule.leaveHours) + "h · 已赚" : todayRule.kind === "overtime" ? "今天加班 · 已赚" : "今天已赚",
+            tx(noSchedule ? "请在设置中填写月排班表" : rule.kind === "off" ? "今天休息" : explicitOtToday > 0 ? "今天加班 " + round2(explicitOtToday) + "h · 已赚" : rule.leaveHours > 0 ? "今天请假 " + round2(rule.leaveHours) + "h · 已赚" : rule.kind === "overtime" ? "今天加班 · 已赚" : "今天已赚",
                 193.5, 58, 11, noSchedule ? "#EBC253" : C_MUTED, { align: "center" }),
             tx("¥{cash}", 193.5, 104, 40, C_GREEN, { align: "center", weight: 800, glow: true, roll: true }),
             box(16, 122, 355, 12, "#27433A", 6),
             box(16, 122, { bind: "worked", map: [0, 355] }, 12, C_GREEN, 6, { glow: C_GREEN, loop: { kind: "flow", period_ms: 1400 } }),
-            tx(fmtClock(todayRule.startMin), 16, 155, 10, C_DIM),
+            tx(fmtClock(rule.startMin), 16, 155, 10, C_DIM),
             tx("{percent}%", 193.5, 155, 10, C_GREEN, { align: "center", weight: 700 }),
-            tx(fmtClock(todayRule.endMin) + " 通关", 371, 155, 10, C_DIM, { align: "right" }),
+            tx(fmtClock(rule.endMin) + (rule.overnight ? " 次日" : "") + " 通关", 371, 155, 10, C_DIM, { align: "right" }),
             box(16, 168, 173, 52, C_CARD, 10),
             box(198, 168, 173, 52, C_CARD, 10),
             tx("距发薪", 26, 188, 10, C_MUTED),
@@ -490,7 +564,8 @@ function refresh(input) {
             divisorDays,
             scheduleCount: overrides.length,
             name,
-            todayKind: todayRule.kind,
+            todayKind: rule.kind,
+            overnight: rule.overnight,
             normalDays,
             checkedAt: formatDate(todayMs)
         }
