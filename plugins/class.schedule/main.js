@@ -155,7 +155,7 @@ function weekMondayIso(iso) {
     return weekday ? isoAddDays(iso, 1 - weekday) : iso;
 }
 
-function expandEventDates(event, limitWeeks) {
+function expandEventDates(event, termStartIso, limitWeeks) {
     const startIso = event.start.iso;
     const rule = String(event.rrule || "").trim();
     if (!rule) return { dates: [startIso], unsupported: false };
@@ -181,8 +181,28 @@ function expandEventDates(event, limitWeeks) {
     bydays.sort((left, right) => left - right);
 
     const dates = [];
+    const excluded = {};
+    if (event.exdates) {
+        for (let i = 0; i < event.exdates.length; i++) excluded[event.exdates[i]] = true;
+    }
+    const finish = function (list) {
+        if (!event.exdates || !event.exdates.length) return { dates: list, unsupported: false };
+        const kept = [];
+        for (let i = 0; i < list.length; i++) {
+            if (!excluded[list[i]]) kept.push(list[i]);
+        }
+        return { dates: kept, unsupported: false };
+    };
     const baseMonday = weekMondayIso(startIso);
-    const maxWeek = Math.max(limitWeeks, 1) + 1;
+    let maxWeek = Math.max(limitWeeks, 1) + 1;
+    if (termStartIso) {
+        const termEndIso = isoAddDays(termStartIso, Math.max(limitWeeks, 1) * 7 - 1);
+        const spanDays = Math.round((Date.parse(termEndIso) - Date.parse(baseMonday)) / 86400000);
+        if (Number.isFinite(spanDays)) {
+            maxWeek = Math.max(maxWeek, Math.ceil(spanDays / 7) + 1);
+        }
+    }
+    maxWeek = Math.min(maxWeek, 400);
     for (let offset = 0; offset <= maxWeek; offset++) {
         if (offset % interval !== 0) continue;
         const weekStart = isoAddDays(baseMonday, offset * 7);
@@ -191,12 +211,13 @@ function expandEventDates(event, limitWeeks) {
             if (iso < startIso) continue;
             if (untilIso !== "" && iso > untilIso) continue;
             dates.push(iso);
-            if (count > 0 && dates.length >= count) return { dates, unsupported: false };
-            if (dates.length >= 400) return { dates, unsupported: false };
+            if (count > 0 && dates.length >= count) return finish(dates);
+            if (dates.length >= 400) return finish(dates);
         }
         if (untilIso !== "" && isoAddDays(weekStart, 6) > untilIso) break;
     }
-    return { dates, unsupported: false };
+
+    return finish(dates);
 }
 
 function countIcsSessions(courses) {
@@ -249,6 +270,13 @@ function parseIcs(text, termStartIso, totalWeeks) {
             current.location = value.replace(/\\,/g, ",").trim();
         } else if (key === "RRULE") {
             current.rrule = value;
+        } else if (key === "EXDATE") {
+            const stamps = String(value || "").split(",");
+            current.exdates = current.exdates || [];
+            for (let k = 0; k < stamps.length; k++) {
+                const stamp = parseIcsStamp(stamps[k]);
+                if (stamp) current.exdates.push(stamp.iso);
+            }
         }
     }
 
@@ -266,7 +294,7 @@ function parseIcs(text, termStartIso, totalWeeks) {
         if (!name) continue;
         const place = String(event.location || "").slice(0, 12);
 
-        const expanded = expandEventDates(event, totalWeeks);
+        const expanded = expandEventDates(event, termStartIso, totalWeeks);
         if (expanded.unsupported) unsupported++;
 
         let kept = 0;
@@ -353,6 +381,17 @@ function dateText(iso) {
     if (!Number.isFinite(base)) return "";
     const date = new Date(base);
     return (date.getUTCMonth() + 1) + "月" + date.getUTCDate() + "日";
+}
+
+function pinTextWidth(text, size) {
+    let width = 0;
+    const chars = String(text || "");
+    for (let i = 0; i < chars.length; i++) {
+        const code = chars.charCodeAt(i);
+        const wide = (code >= 0x4e00 && code <= 0x9fa5) || code >= 0x3000;
+        width += wide ? size : size * 0.58;
+    }
+    return Math.round(width);
 }
 
 function dayShort(info, todayIso) {
@@ -592,19 +631,37 @@ function refresh(input) {
     let sourceNotice = "";
     if (src && src.status === "offline") sourceNotice = "课表文件（.ics）读取失败";
     const icsParsed = icsText ? parseIcs(icsText, termStartIso, totalWeeks) : { courses: [], warnings: [] };
-    let courses = icsParsed.courses;
     const icsWarnings = icsParsed.warnings || [];
-    const fromIcs = courses.length > 0;
-    if (!courses.length) courses = readCourses(settings, overrides);
+    const icsReady = icsText !== "";
+    let courses = icsParsed.courses;
+    const fromIcs = icsReady;
+    if (!icsReady) courses = readCourses(settings, overrides);
+    if (icsReady && !courses.length) icsWarnings.push("课表文件中没有本学期课程");
     const sourceUnconfigured = !!(src && src.status === "unconfigured");
 
     if (!courses.length) {
         const seenBefore = storage.seenCourses === true;
+        if (fromIcs && storage.view === "import") {
+            return {
+                status: { state: "idle", label: "课程表", summary: "本学期没有课程" },
+                canvas: buildCanvas({
+                    todays: [], minutes: minutes, week: week, weekdayName: weekdayName,
+                    nextInfo: null, view: "import",
+                    semesterTitle: settings.semester_title || "",
+                    semesterOver: semesterOver, beforeTerm: beforeTerm, todayIso: todayIso,
+                    todayPage: 0, dayPage: 0, sourceNotice: sourceNotice,
+                    hasCourses: false, fromIcs: true, allCourses: [],
+                    importPage: 0, icsWarnings: icsWarnings
+                }),
+                storage: Object.assign({}, storage, { lastDay: todayIso, lastKey: "" })
+            };
+        }
         return {
             status: {
                 state: "idle",
                 label: "课程表",
-                summary: sourceNotice || (seenBefore ? "课程已清空" : "还没有课程")
+                summary: sourceNotice
+                    || (icsReady ? "本学期没有课程" : (seenBefore ? "课程已清空" : "还没有课程"))
             },
             canvas: {
                 height: 96,
@@ -613,11 +670,13 @@ function refresh(input) {
                     { rect: [0, 30, 387, 48], r: 12, fill: "$card" },
                     label(sourceNotice
                         ? sourceNotice + " · 请在设置中处理"
-                        : (seenBefore
-                            ? "课程已清空 · 添加课程或授权 .ics 文件"
-                            : "还没有课程 · 添加课程或授权 .ics 文件"),
+                        : (icsReady
+                            ? "课表文件里没有本学期课程"
+                            : (seenBefore
+                                ? "课程已清空 · 添加课程或授权 .ics 文件"
+                                : "还没有课程 · 添加课程或授权 .ics 文件")),
                         194, 59, 11,
-                        { align: "center", fill: sourceNotice ? "#F0A65A" : "$muted" })
+                        { align: "center", fill: sourceNotice || icsReady ? "#F0A65A" : "$muted" })
                 ]
             },
             storage: Object.assign({}, storage, { lastDay: todayIso, lastKey: "" })
@@ -705,12 +764,43 @@ function refresh(input) {
             icon: "calendar"
         };
     } else {
+        let pinText = "下节课";
+        let dayText = "";
+        if (nextInfo) {
+            if (beforeTerm) {
+                pinText = "开学首节";
+            } else if (nextInfo.offset === 1) {
+                pinText = "明天首节";
+            } else if (nextInfo.offset >= 7 && nextInfo.date) {
+                const stamp = new Date(Date.parse(nextInfo.date));
+                dayText = (stamp.getUTCMonth() + 1) + "/" + stamp.getUTCDate();
+            } else {
+                dayText = "周" + DAY_CHARS[nextInfo.weekday - 1];
+            }
+        }
+        const clockDigits = clockText(pinTarget.start);
+        const dayIsDate = /[0-9]/.test(dayText);
+        const daySize = dayIsDate ? 13 : 12;
+        const clockSize = 13;
+        const textW = pinTextWidth(pinText, 12);
+        const dayW = pinTextWidth(dayText, daySize);
+        const numW = pinTextWidth(clockDigits, clockSize);
+        let cursor = 2;
+        const nodes = [];
+        nodes.push(label(pinText, cursor, 16, 12, { weight: 700, fill: "$text" }));
+        cursor += textW + 4;
+        if (dayText) {
+            nodes.push(label(dayText, cursor, dayIsDate ? 16.5 : 16, daySize,
+                { weight: 700, fill: "$text" }));
+            cursor += dayW + 3;
+        }
+        nodes.push(label(clockDigits, cursor, 16.5, clockSize, { weight: 700, fill: "$text" }));
         pinned = {
-            text: nextInfo
-                ? (beforeTerm ? "开学首节" : (nextInfo.offset === 1 ? "明天首节" : "下节课"))
-                : "下节课",
-            value: clockText(pinTarget.start),
-            icon: "calendar"
+            canvas: {
+                width: cursor + numW + 6,
+                fit_width: true,
+                nodes: nodes
+            }
         };
     }
 

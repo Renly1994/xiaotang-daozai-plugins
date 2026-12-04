@@ -45,14 +45,17 @@
 
 授权 .ics 时优先使用文件内容，设置里的课程列表暂时不生效；撤销授权后自动回到列表。
 
-支持 `DTSTART`、`DTEND`、`SUMMARY`、`LOCATION`、`RRULE`（`FREQ=WEEKLY`、`BYDAY`、`INTERVAL`、`UNTIL`、`COUNT`）。
+支持 `DTSTART`、`DTEND`、`SUMMARY`、`LOCATION`、`RRULE`（`FREQ=WEEKLY`、`BYDAY`、`INTERVAL`、`UNTIL`、`COUNT`）以及 `EXDATE`（排除指定日期）。
 
 解析时按规则逐次展开为**实际日期**，再裁剪到学期范围内：
 
 - `COUNT` 指事件的总发生次数，多个 `BYDAY` 共同计数。例如周一周三、`COUNT=3` 展开为第 1 周周一、第 1 周周三、第 2 周周一，共 3 节
 - `INTERVAL=2;COUNT=3` 展开为第 1、3、5 周各一次
+- 重复周期从 `DTSTART` 起算，与学期窗口取交集；起始日期早于学期时不会因此被整体跳过
+- `EXDATE` 中列出的日期会被排除，不参与计数与显示
 - 学期范围之外的发生日期会被跳过；全部落在学期外的事件不生成课程
-- 无法解释的规则（如 `FREQ=DAILY`、`BYSETPOS`、`EXDATE`）按单次处理，并在导入预览中提示
+- 文件读取成功但本学期没有任何课程时，状态页显示「课表文件里没有本学期课程」，不会回退到手工录入的列表
+- 无法解释的规则（如 `FREQ=DAILY`、`BYSETPOS`、`BYMONTHDAY`）按单次处理，并在导入预览中提示
 
 几条边界：
 
