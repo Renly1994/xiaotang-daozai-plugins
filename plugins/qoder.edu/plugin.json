@@ -1,0 +1,57 @@
+{
+  "id": "qoder.edu",
+  "name": "Qoder额度",
+  "author": "cc",
+  "version": "1.4.0",
+  "api": 1,
+  "runtime": "js",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "quota",
+  "capabilities": [
+    "settings",
+    "quota.source",
+    "storage",
+    "timer"
+  ],
+  "dataVersion": 1,
+  "refreshSeconds": 300,
+  "permissions": {
+    "source.read": "https"
+  },
+  "network": {
+    "hosts": [
+      "openapi.qoder.com.cn"
+    ],
+    "sources": [
+      {
+        "key": "usage",
+        "url": "https://openapi.qoder.com.cn/sash/api/v2/me/usage"
+      }
+    ],
+    "credential": {
+      "label": "Qoder 个人访问令牌（PAT）",
+      "header": "Authorization",
+      "prefix": "Bearer "
+    },
+    "minRefreshSeconds": 60
+  },
+  "attribution": {
+    "label": "Qoder",
+    "url": "https://openapi.qoder.com.cn/"
+  },
+  "settings": [
+    {
+      "key": "quota_label",
+      "label": "显示名称（留空自动读取）",
+      "type": "text",
+      "default": "自动读取"
+    },
+    {
+      "key": "unit",
+      "label": "额度单位",
+      "type": "text",
+      "default": "积分"
+    }
+  ]
+}
