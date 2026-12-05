@@ -67,7 +67,7 @@ function splitEntryText(raw) {
     let text = String(raw ?? "").trim();
     if (!text) return { note: "", token: "" };
     text = text.replace(/\s*(?:元|块)$/, "");
-    const allowed = /[0-9０-９\s.,，、．。¥￥\-−＋+]/;
+    const allowed = /[0-9０-９\s.,，、．。¥￥\-－−＋+]/;
     let index = text.length;
     while (index > 0 && allowed.test(text[index - 1])) index -= 1;
     return {
