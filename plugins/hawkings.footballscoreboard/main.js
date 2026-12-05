@@ -668,7 +668,7 @@ function buildMatch(event, whoList, today, offset, now, whoById) {
     if (state === "pre") {
         if (local.day < today || local.day > shiftDay(today, 7)) return null;
     } else if (state !== "in") {
-        // 完场放宽到昨天：跨午夜的比赛结束后，主卡还要继续显示一小时。
+        // 完场放宽到昨天：跨午夜的比赛结束后，主卡还要继续显示 12 小时。
         if (local.day !== today && local.day !== shiftDay(today, 1) &&
             !(state === "post" && local.day === shiftDay(today, -1))) return null;
     }
@@ -720,6 +720,25 @@ function buildMatch(event, whoList, today, offset, now, whoById) {
 // 主记分板 17 场覆盖英超/西甲/意甲/德甲（欧冠比赛日会被欧冠占满），中超、法甲各走一路独立分片；
 // 只解析关注球队所在的直播事件，避免整块 JSON 解析。
 const BOARD_KEYS = ["board", "chn", "fra"];
+// chn 只装中超 16 队、fra 只装法甲 18 队。关注球队里没有这两个联赛的球队时，这两路响应不必解析：
+// 省掉一次几十 KB 的字符串扫描，给单次刷新的 30 ms 计算预算留余量。
+const SOURCE_LEAGUE = { chn: "csl", fra: "ligue1" };
+
+function neededSourceKeys(teams) {
+    const keys = ["board"];
+    const ids = new Set((teams || []).map(team => String(team.id)));
+    for (const key of BOARD_KEYS) {
+        const league = SOURCE_LEAGUE[key];
+        if (!league) continue;
+        for (const id of LEAGUE_TEAMS[league] || []) {
+            if (ids.has(String(id))) {
+                keys.push(key);
+                break;
+            }
+        }
+    }
+    return keys;
+}
 
 function cacheAgeText(at, now) {
     const minutes = Math.max(1, Math.floor((now - at) / 60000));
@@ -727,7 +746,7 @@ function cacheAgeText(at, now) {
     return `${Math.floor(minutes / 60)} 小时前`;
 }
 
-function parseSources(sources, whoList, today, offset, now, storage, wantPreToday) {
+function parseSources(sources, whoList, today, offset, now, storage, wantPreToday, wantKeys) {
     const bag = sources && typeof sources === "object" ? sources : {};
     const cacheBag = storage && storage.sourceCache && typeof storage.sourceCache === "object" ? storage.sourceCache : {};
     const byId = new Map();
@@ -754,7 +773,14 @@ function parseSources(sources, whoList, today, offset, now, storage, wantPreToda
         }
     };
 
+    const wanted = wantKeys && typeof wantKeys.indexOf === "function" ? wantKeys : BOARD_KEYS;
+
     for (const key of BOARD_KEYS) {
+        // 关注球队不涉及这个联赛，分片整块跳过；既不算有效也不算故障，不覆盖上一份缓存。
+        if (wanted.indexOf(key) < 0) {
+            sourceStates[key] = { status: "skipped", at: 0 };
+            continue;
+        }
         const source = bag[key];
         const status = source && typeof source.status === "string" ? source.status : "unconfigured";
         if (status === "unconfigured") unconfigured = true;
@@ -956,9 +982,10 @@ function liveGapMatch(teams, board, offset, now) {
     return null;
 }
 
-// 完赛保留：主卡在比赛结束后继续显示最终比分一小时，之后才切回下一场。
-const FINISH_RETAIN_MS = 60 * 60 * 1000;
-const FINISH_KEEP_MS = 6 * 60 * 60 * 1000;
+// 完赛保留：主卡在比赛结束后继续显示最终比分 12 小时，之后才切回下一场。
+const FINISH_RETAIN_MS = 12 * 60 * 60 * 1000;
+// 记录留存要比保留期长，否则 12 小时还没到就把终场比分从 storage 里清掉了。
+const FINISH_KEEP_MS = 24 * 60 * 60 * 1000;
 
 function trackFinished(storage, board, now) {
     const byId = {};
@@ -1641,11 +1668,12 @@ function compute(input) {
         storage.remindDay !== today && !storage.sent.includes(dayId) &&
         new Date(now + offset * 60000).getUTCHours() >= 8;
 
-    const board = parseSources(input && input.sources, teams, today, offset, now, storage, wantPreToday);
+    const board = parseSources(input && input.sources, teams, today, offset, now, storage, wantPreToday,
+        neededSourceKeys(teams));
     const gapMatch = liveGapMatch(teams, board, offset, now);
     const finishedList = trackFinished(storage, board, now);
     const liveBoard = board.matches.some(match => match.state === "in");
-    // 正在踢、或者刚结束（还在保留一小时内）的球队，不再列出它的下一场：
+    // 正在踢、或者刚结束（还在 12 小时保留期内）的球队，不再列出它的下一场：
     // 否则主卡显示这场的比分，下面的列表却出现同一支球队的下一场。
     const busyTeams = new Set();
     const markBusy = (home, away) => {
@@ -1820,7 +1848,9 @@ function compute(input) {
         : cachedMatches.length ? summarize(cachedMatches[0], today)
         : teams.length ? (ready ? "下一场待公布" : "比分服务暂不可用") : "先选关注球队";
 
-    const nextRefresh = live || board.cached || focusFinished ? 60 : (gapMatch ? 60 : 300);
+    // 终场比分要留 12 小时，但只有刚结束的半小时需要 1 分钟一刷，之后降回 5 分钟，别为一张静态比分整夜空转。
+    const finishFresh = !!(finishedMine && now - finishedMine.end < 30 * 60000);
+    const nextRefresh = live || board.cached || finishFresh ? 60 : (gapMatch ? 60 : 300);
     const rotate = liveMatches.slice().sort((a, b) => (a.liveGap ? 1 : 0) - (b.liveGap ? 1 : 0) || a.kickoff - b.kickoff).slice(0, 3);
     let pinned;
     if (rotate.length > 1) {
