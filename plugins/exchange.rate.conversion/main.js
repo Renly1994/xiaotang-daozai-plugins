@@ -322,7 +322,9 @@ function pickSource(sources, apiBase, from, to, keys) {
 }
 
 // 取某一路来源的缓存。两条来源分开存，互不覆盖。
-function cachedTable(previous, sourceKey, apiBase, nowSec) {
+// allowExpired：为 true 时连过期的缓存也返回（带 expired 标记），
+// 只用来知道「以前见过多新的报价」，不会拿过期的表去换算
+function cachedTable(previous, sourceKey, apiBase, nowSec, allowExpired) {
     var bag = previous && previous.cache && typeof previous.cache === "object" ? previous.cache : null;
     if (!bag) return null;
     var slot = bag[sourceKey];
@@ -333,7 +335,8 @@ function cachedTable(previous, sourceKey, apiBase, nowSec) {
     var fetchedAt = Number(slot.fetchedAt);
     if (!isFinite(fetchedAt) || fetchedAt <= 0) return null;
     // 有效期按「真正取数的时刻」算，不看用户操作
-    if ((nowSec - fetchedAt) / 3600 > CACHE_HOURS) return null;
+    var expired = (nowSec - fetchedAt) / 3600 > CACHE_HOURS;
+    if (expired && !allowExpired) return null;
     // 有的来源（frankfurter）返回的表不含基准货币本身，补上再判断
     if (table[apiBase] === undefined) {
         var patched = {};
@@ -346,8 +349,18 @@ function cachedTable(previous, sourceKey, apiBase, nowSec) {
         table: table,
         fetchedAt: fetchedAt,
         quotedAt: Number(slot.quotedAt) || 0,
-        stamp: text(slot.stamp)
+        stamp: text(slot.stamp),
+        expired: expired
     };
+}
+
+// 报价新旧按「报价日」比较，不按请求时刻：主源一天更新一次，备用源只有日期，
+// 同一天的两份报价视为一样新（周末备用源给出周五的报价属正常，不算更旧）。
+// a 比 b 新（或 b 没有报价时间）时返回 true
+function quoteNewer(a, b) {
+    if (!(a > 0)) return false;
+    if (!(b > 0)) return true;
+    return Math.floor(a / 86400) > Math.floor(b / 86400);
 }
 
 // 汇率表瘦身：数值截到 10 位小数，storage 体积小一半
@@ -522,37 +535,66 @@ function compute(input) {
     var nextRefreshAt = 0;
     var notes = [];
 
-    if (primary.chosen) {
-        table = primary.chosen.table;
-        stamp = primary.chosen.stamp;
-        sourceKey = primary.chosen.key;
-        quotedAt = primary.chosen.quotedAt;
+    var staleLabel = "缓存";
+
+    // 在线拿到的报价：可能是主源，也可能是主源断开后接管的备用源
+    var live = primary.chosen ? {
+        table: primary.chosen.table,
+        stamp: primary.chosen.stamp,
+        sourceKey: primary.chosen.key,
+        quotedAt: primary.chosen.quotedAt,
+        nextUpdate: primary.chosen.nextUpdate
+    } : null;
+
+    // 两路缓存里，覆盖当前币对且仍在有效期内的那份，取报价日期最新的；
+    // 过期的缓存只用来记下「以前见过多新的报价」
+    var bestCache = null;
+    var newestKnownQuote = 0;
+    var keys = ["latest", "alt_latest"];
+    for (var ci = 0; ci < keys.length; ci++) {
+        var slotQuote = cachedTable(previous, keys[ci], apiBase, nowSec, true);
+        if (!slotQuote || !covers(slotQuote.table, from, to)) continue;
+        if (quoteNewer(slotQuote.quotedAt, newestKnownQuote)) newestKnownQuote = slotQuote.quotedAt;
+        if (slotQuote.expired) continue;
+        if (!bestCache || quoteNewer(slotQuote.quotedAt, bestCache.quotedAt)) {
+            slotQuote.key = keys[ci];
+            bestCache = slotQuote;
+        }
+    }
+
+    // 选哪份报价：比的是报价日期，不是请求成功的时间。
+    // 主源离线时备用源的在线报价可能比主源缓存里的旧（例如一周前），
+    // 这时保留更新且仍在有效期内的缓存，并明确标成缓存状态，不能标绿。
+    var useCache = bestCache && (!live || quoteNewer(bestCache.quotedAt, live.quotedAt));
+
+    if (useCache) {
+        table = bestCache.table;
+        stamp = bestCache.stamp;
+        sourceKey = bestCache.key;
+        quotedAt = bestCache.quotedAt;
+        fetchedAt = bestCache.fetchedAt;
+        stale = true;
+    } else if (live) {
+        table = live.table;
+        stamp = live.stamp;
+        sourceKey = live.sourceKey;
+        quotedAt = live.quotedAt;
         // 真正的取数时刻只在「拿到了一份新报价」时更新
         var prevSlot = previous.cache && previous.cache[sourceKey];
         var sameQuote = prevSlot && Number(prevSlot.quotedAt) === quotedAt && quotedAt > 0;
         fetchedAt = sameQuote ? Number(prevSlot.fetchedAt) : nowSec;
-        if (primary.chosen.nextUpdate > nowSec + 60) nextRefreshAt = primary.chosen.nextUpdate + 60;
-    } else {
-        // 主源断了：优先用主源自己的缓存，而不是拿不支持该币种的备用表
-        var keys = ["latest", "alt_latest"];
-        for (var ci = 0; ci < keys.length; ci++) {
-            var cachedOne = cachedTable(previous, keys[ci], apiBase, nowSec);
-            if (!cachedOne) continue;
-            if (!covers(cachedOne.table, from, to)) continue;
-            table = cachedOne.table;
-            stamp = cachedOne.stamp;
-            sourceKey = keys[ci];
-            quotedAt = cachedOne.quotedAt;
-            fetchedAt = cachedOne.fetchedAt;
+        if (live.nextUpdate > nowSec + 60) nextRefreshAt = live.nextUpdate + 60;
+        // 在线报价比以前见过的还旧（例如只剩备用源，而它的报价日期更早）：
+        // 照常使用，但标清是旧报价，时间行会显示它的报价日期
+        if (quoteNewer(newestKnownQuote, quotedAt)) {
             stale = true;
-            break;
+            staleLabel = "旧报价";
         }
-        if (!table) {
-            if (primary.incomplete > 0) {
-                notes.push("数据源不含 " + from + "/" + to + " 报价");
-            } else {
-                notes.push("汇率暂不可用，稍后重试");
-            }
+    } else {
+        if (primary.incomplete > 0) {
+            notes.push("数据源不含 " + from + "/" + to + " 报价");
+        } else {
+            notes.push("汇率暂不可用，稍后重试");
         }
     }
 
@@ -574,6 +616,8 @@ function compute(input) {
         online: online,
         hasData: isFinite(rate),
         stale: stale,
+        // 用了缓存或旧报价时，时间行末尾标注的原因
+        staleLabel: staleLabel,
         picker: text(previous.picker),
         editing: editing,
         view: text(previous.view),
@@ -778,7 +822,7 @@ function mainCanvas(view) {
         rateLine = (view.notes && view.notes.length) ? view.notes[0] : "汇率暂不可用，稍后重试";
     }
     var stampLine = view.time
-        ? view.time + (view.stamp ? " · " + view.stamp : "") + (view.stale ? " 缓存" : "")
+        ? view.time + (view.stamp ? " · " + view.stamp : "") + (view.stale ? " " + view.staleLabel : "")
         : (view.stamp || "");
 
     var nodes = [];
