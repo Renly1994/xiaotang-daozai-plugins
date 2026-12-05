@@ -62,8 +62,50 @@ function parseAmount(raw) {
     return Math.round(value * 100);
 }
 
-function digits(value) {
-    const [integer, fraction] = value.toFixed(2).split(".");
+// 「记一笔」拆成用途 + 金额片段：把符号、币种、分隔符都算进金额，别让前半段数字被当备注
+function splitEntryText(raw) {
+    let text = String(raw ?? "").trim();
+    if (!text) return { note: "", token: "" };
+    text = text.replace(/\s*(?:元|块)$/, "");
+    const allowed = /[0-9０-９\s.,，、．。¥￥\-−＋+]/;
+    let index = text.length;
+    while (index > 0 && allowed.test(text[index - 1])) index -= 1;
+    return {
+        note: text.slice(0, index).replace(/[\s,，、:：;；]+$/, "").trim(),
+        token: text.slice(index).trim()
+    };
+}
+
+// 整个金额片段一起校验：支持 1,025.50 / 1，025 / 1 025；负数、三位小数、格式不对一律不落库
+function parseEntryAmount(raw) {
+    let text = String(raw ?? "").replace(/[¥￥]/g, "").trim();
+    if (!text) return { error: "format" };
+    text = text
+        .replace(/[０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
+        .replace(/[，、]/g, ",")
+        .replace(/[．。]/g, ".")
+        .replace(/[－−]/g, "-")
+        .replace(/＋/g, "+")
+        .replace(/\u3000|\u00a0/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+    if (text[0] === "-") return { error: "negative" };
+    if (text[0] === "+") text = text.slice(1).trim();
+    if (!text) return { error: "format" };
+    let valueStr = null;
+    if (/^\d{1,3}(,\d{3})+(\.\d{1,2})?$/.test(text)) valueStr = text.replace(/,/g, "");
+    else if (/^\d{1,3}( \d{3})+(\.\d{1,2})?$/.test(text)) valueStr = text.replace(/ /g, "");
+    else if (/^\d+(\.\d{1,2})?$/.test(text)) valueStr = text;
+    if (valueStr === null) {
+        return { error: /\.\d{3,}$/.test(text) ? "decimal" : "format" };
+    }
+    const cents = parseAmount(valueStr);
+    if (cents === null) return { error: "format" };
+    if (cents <= 0) return { error: "zero" };
+    return { cents };
+}
+
+function digits(value) {    const [integer, fraction] = value.toFixed(2).split(".");
     let end = integer.length % 3 || 3;
     let grouped = integer.slice(0, end);
     while (end < integer.length) {
@@ -232,24 +274,20 @@ function computeState(input) {
         // 记一笔：输入框里先写用途再写金额，如「午餐25」
         const rawEntry = String(form.entry !== undefined && form.entry !== null && form.entry !== "" ? form.entry : entryDraft).trim();
         const typedEntry = rawEntry;
-        // 金额必须写完整：负数、「午餐12.345」这种被截掉尾巴的写法一律拒绝，不猜金额
-        const matched = typedEntry.match(/^(.*?)((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:元|块)?$/);
-        const prefixRaw = matched ? matched[1] : "";
-        const amountRaw = matched ? matched[2] : "";
-        const decimals = amountRaw.includes(".") ? amountRaw.split(".")[1].length : 0;
-        const negativeTyped = /[-−]\s*$/.test(prefixRaw);
-        const tailCut = /[0-9]|\./.test(prefixRaw.slice(-1)) || /[.,]\s*$/.test(prefixRaw);
-        const cents = matched ? parseAmount(amountRaw) : null;
-        const typedNote = prefixRaw.replace(/[\s,，:：¥￥]+$/, "").trim().replace(/\s+/g, " ").slice(0, 16);
+        // 整个金额片段（含符号、币种、分隔符）一起校验，不截取尾巴入账
+        const split = splitEntryText(typedEntry);
+        const amountResult = parseEntryAmount(split.token);
+        const cents = amountResult.cents ?? null;
+        const typedNote = split.note.replace(/\s+/g, " ").slice(0, 16);
         const note = typedNote || "未备注";
-        if (negativeTyped) {
+        if (amountResult.error === "negative") {
             notice = { id: "ledger2-negative-" + now, title: "工资记账", body: "金额不能是负数" };
-        } else if (tailCut || decimals > 2) {
+        } else if (amountResult.error === "decimal") {
             notice = {
                 id: "ledger2-decimal-" + now, title: "工资记账",
                 body: "金额要写完整，最多两位小数，例如 午餐12.5"
             };
-        } else if (cents === null) {
+        } else if (amountResult.error) {
             notice = {
                 id: "ledger2-invalid-" + now, title: "工资记账",
                 body: "写成「午餐25」这样：先写用途，再写金额"
