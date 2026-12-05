@@ -1,0 +1,17 @@
+{
+  "id": "dax666888.silver-cat",
+  "name": "银灰猫",
+  "author": "龘龘yu",
+  "version": "1.0.0",
+  "api": 1,
+  "runtime": "assets",
+  "entry": "body.json",
+  "cover": "cover.png",
+  "owner": "appearance",
+  "capabilities": [
+    "appearance.pet-body"
+  ],
+  "dataVersion": 1,
+  "permissions": {},
+  "settings": []
+}

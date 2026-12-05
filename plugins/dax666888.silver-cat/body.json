@@ -1,0 +1,115 @@
+{
+  "version": 1,
+  "states": {
+    "idle": {
+      "image": "idle.png",
+      "animation": {
+        "frameWidth": 128,
+        "frameHeight": 80,
+        "columns": 6,
+        "frameCount": 54,
+        "fps": 18,
+        "loop": true
+      }
+    },
+    "hover": {
+      "image": "hover.png",
+      "animation": {
+        "frameWidth": 128,
+        "frameHeight": 80,
+        "columns": 4,
+        "frameCount": 24,
+        "fps": 12,
+        "loop": true
+      }
+    },
+    "wake": {
+      "image": "idle.png",
+      "animation": {
+        "frameWidth": 128,
+        "frameHeight": 80,
+        "columns": 6,
+        "frameCount": 54,
+        "fps": 18,
+        "loop": true
+      }
+    },
+    "happy": {
+      "image": "happy.png",
+      "animation": {
+        "frameWidth": 128,
+        "frameHeight": 80,
+        "columns": 4,
+        "frameCount": 24,
+        "fps": 12,
+        "loop": true
+      }
+    },
+    "satisfied": {
+      "image": "satisfied.png",
+      "animation": {
+        "frameWidth": 128,
+        "frameHeight": 80,
+        "columns": 4,
+        "frameCount": 24,
+        "fps": 12,
+        "loop": true
+      }
+    },
+    "music": {
+      "image": "music.png",
+      "animation": {
+        "frameWidth": 128,
+        "frameHeight": 80,
+        "columns": 6,
+        "frameCount": 54,
+        "fps": 18,
+        "loop": true
+      }
+    },
+    "warning": {
+      "image": "warning.png",
+      "animation": {
+        "frameWidth": 128,
+        "frameHeight": 80,
+        "columns": 4,
+        "frameCount": 24,
+        "fps": 12,
+        "loop": true
+      }
+    },
+    "focus": {
+      "image": "focus.png",
+      "animation": {
+        "frameWidth": 128,
+        "frameHeight": 80,
+        "columns": 4,
+        "frameCount": 24,
+        "fps": 12,
+        "loop": true
+      }
+    },
+    "doze": {
+      "image": "sleep.png",
+      "animation": {
+        "frameWidth": 128,
+        "frameHeight": 80,
+        "columns": 6,
+        "frameCount": 54,
+        "fps": 18,
+        "loop": true
+      }
+    },
+    "sleep": {
+      "image": "sleep.png",
+      "animation": {
+        "frameWidth": 128,
+        "frameHeight": 80,
+        "columns": 6,
+        "frameCount": 54,
+        "fps": 18,
+        "loop": true
+      }
+    }
+  }
+}
