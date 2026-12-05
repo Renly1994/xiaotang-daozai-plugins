@@ -2,7 +2,7 @@
  * 岛仔 QuickJS 调用 refresh；Node 桥接需手动启动、Ctrl+C 停止：
  * node main.js --bridge
  * 可选 --home <Codex目录> --port <端口>，默认 CODEX_HOME 或 ~/.codex。
- * 仅只读 sessions 最近七天最多32个会话，不读取 auth.json。
+ * 仅只读 sessions 最近八个UTC日期目录最多32个会话，不读取 auth.json。
  * 只返回状态、计划计数、Token统计、项目目录末段和额度快照，不返回消息或工具参数。
  * 授权完整地址 http://127.0.0.1:17863/codex 。额度来自日志，不主动查询账户。
  */
@@ -37,7 +37,7 @@ function recordTokenEvent(record,p,at) {
     var start=p.type==='task_started'||p.type==='turn_started'||(p.type==='user_message'&&!record.turnOpen);
     if(start){
         record.turnOpen=true;record.turnStartedAt=at;
-        record.turnBaseline=record.usage||normalizeTokenUsage({inputTokens:0,outputTokens:0,cachedInputTokens:0,totalTokens:0});
+        record.turnBaseline=record.usage||(record.historyComplete===false?null:normalizeTokenUsage({inputTokens:0,outputTokens:0,cachedInputTokens:0,totalTokens:0}));
         record.turnUsage=null;
     }
     if(p.type==='task_complete'||p.type==='turn_complete'||p.type==='turn_aborted')record.turnOpen=false;
@@ -519,8 +519,8 @@ function renderBridgeHelp(model,pinned) {
     line(ready?'已连接 · 桥接正在提供数据':model.unconfigured?'待连接 · 请启动桥接并授权':'来源离线 · 请检查桥接是否运行',58,12,ready?a.success:a.accent);
     line('首次请在解压后的桥接包运行一键配置。',83,11,'$muted');
     line('1. 首次使用：下载并完整解压桥接包',116,13);
-    button('复制下载链接',16,128,165,{copy:'https://github.com/yexiaoiqu/xiaotang-daozai-plugins/releases/tag/codex-bridge-v1.9.1'});
-    line('已有桥接包可以跳过下载。',178,11,'$muted');
+    button('复制下载链接',16,128,165,{copy:'https://github.com/yexiaoiqu/xiaotang-daozai-plugins/releases/tag/codex-bridge-v1.10.0'});
+    line('桥接未启动时无法更新；不开自启则需按次启动。',178,11,'$muted');
     line('2. 双击 bridge\\setup-bridge.cmd',207,13);
     line('首次选择登录自启：Y 开启，N 或回车不开启。',229,11,'$muted');
     line('3. 在插件设置的「授权数据源」粘贴以下地址',258,12);
@@ -587,30 +587,29 @@ function startBridge() {
     var root = path.resolve(option("--home", process.env.CODEX_HOME || path.join(os.homedir(), ".codex")));
     var port = Number(option("--port", "17863"));
     if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("端口必须在1024至65535之间");
-    var cache = new Map(), result;
-    function read(file, start, length, raw) {
-        var fd = fs.openSync(file, "r");
-        try { var b = Buffer.alloc(length), n = fs.readSync(fd, b, 0, length, start); return raw?b.subarray(0,n):b.subarray(0,n).toString("utf8"); }
-        finally { fs.closeSync(fd); }
+    var limits={fileBytes:2*1024*1024,scanBytes:8*1024*1024,lineBytes:64*1024,files:32,directoryEntries:4096};
+    var cache = new Map(), result, lastScan;
+    function invalidate(r) {
+        r.historyComplete=false;r.turnBaseline=null;r.turnUsage=null;r.usage=null;
+        r.turnOpen=true;r.status='unknown';r.done=0;r.total=0;delete r.completedAt;
     }
-    function objects(text, partial) {
-        var lines = text.split("\n"); if (partial) lines.shift();
-        return lines.flatMap(function (s) { try { return [JSON.parse(s)]; } catch (_) { return []; } });
-    }
-    function parseFile(file, stat) {
+    function parseFile(file, stat, budget) {
         var prev = cache.get(file);
-        if (prev && prev.size === stat.size && prev.mtime === stat.mtimeMs) return prev;
-        var incremental = prev && stat.size > prev.size && stat.size - prev.size <= 2 * 1024 * 1024;
-        var r = incremental ? JSON.parse(JSON.stringify(prev)) : { id: path.basename(file, ".jsonl").slice(-36), project: "Codex", status: "unknown", updatedAt: stat.mtimeMs, done: 0, total: 0 };
-        var start = incremental ? prev.size : stat.size;
-        if (!incremental) objects(read(file, 0, Math.min(262144, stat.size)), false).forEach(function (e) {
-            if (e.type === "session_meta" && e.payload) { r.id = clean(e.payload.id || r.id, 64); r.project = clean(path.basename(e.payload.cwd || "Codex"), 32); }
-        });
-        var bytes=Buffer.concat([incremental?Buffer.from(prev.pendingBytes||'', 'base64'):Buffer.alloc(0),read(file,start,stat.size-start,true)]);
-        var last=bytes.lastIndexOf(10);
-        var pending=last>=0?bytes.subarray(last+1):bytes;
-        r.pendingBytes=pending.length<=2*1024*1024?pending.toString('base64'):'';
-        var entries=last>=0?objects(bytes.subarray(0,last).toString('utf8'),false):[];
+        var sameFile=prev&&prev.ino===stat.ino&&prev.dev===stat.dev;
+        if (sameFile && prev.size === stat.size && prev.mtime === stat.mtimeMs) return prev;
+        var incremental = sameFile && prev.size>=0 && stat.size > prev.size;
+        var allowance=Math.min(limits.fileBytes,limits.scanBytes-budget.bytesRead);
+        function fresh(){return {id:path.basename(file,'.jsonl').slice(-36),project:'Codex',status:'unknown',updatedAt:stat.mtimeMs,done:0,total:0,historyComplete:true};}
+        var r=incremental?JSON.parse(JSON.stringify(prev)):fresh();
+        if(allowance===0){
+            invalidate(r);r.size=incremental?prev.size:-1;r.mtime=incremental?prev.mtime:0;
+            r.ino=stat.ino;r.dev=stat.dev;cache.set(file,r);budget.deferredFiles++;return r;
+        }
+        var position=incremental?prev.size:0,skipLine=incremental&&prev.skipLine===true;
+        var carry=incremental?Buffer.from(prev.pendingBytes||'','base64'):Buffer.alloc(0);
+        if(stat.size-position>allowance){
+            r=fresh();invalidate(r);position=stat.size-allowance;skipLine=true;carry=Buffer.alloc(0);budget.truncatedFiles++;
+        }
         function consume(e) {
             var p = e.payload || {}, at = Date.parse(e.timestamp); if (!isFinite(at)) return;
             if(e.type==='session_meta'){r.id=clean(p.id||r.id,64);r.project=clean(path.basename(p.cwd||'Codex'),32);}
@@ -636,38 +635,59 @@ function startBridge() {
                 try { var plan = JSON.parse(p.arguments).plan; if (Array.isArray(plan)) { r.total = plan.length; r.done = plan.filter(function (s) { return s.status === "completed"; }).length; } } catch (_) {}
             }
         }
-        if(incremental)entries.forEach(consume);
-        else{
-            // 首次启动按流重放，不截掉本轮起点；避免把会话总量误当本轮用量。
-            var fd=fs.openSync(file,'r'),carry=Buffer.alloc(0),position=0,buffer=Buffer.alloc(262144);
-            try{
-                while(position<stat.size){
-                    var n=fs.readSync(fd,buffer,0,Math.min(buffer.length,stat.size-position),position);if(!n)break;position+=n;
-                    var chunk=Buffer.concat([carry,buffer.subarray(0,n)]),end=chunk.lastIndexOf(10);
-                    if(end>=0){objects(chunk.subarray(0,end).toString('utf8'),false).forEach(consume);carry=Buffer.from(chunk.subarray(end+1));}
-                    else carry=chunk;
-                    if(carry.length>2*1024*1024)carry=Buffer.alloc(0);
+        var fd=fs.openSync(file,'r'),buffer=Buffer.alloc(65536),fileBytes=0;
+        try {
+            while(position<stat.size && fileBytes<allowance){
+                var n=fs.readSync(fd,buffer,0,Math.min(buffer.length,stat.size-position,allowance-fileBytes),position);
+                if(!n)break;
+                position+=n;fileBytes+=n;budget.bytesRead+=n;
+                var chunk=buffer.subarray(0,n),from=0;
+                while(from<chunk.length){
+                    var end=chunk.indexOf(10,from),stop=end<0?chunk.length:end;
+                    if(skipLine){if(end>=0)skipLine=false;}
+                    else if(carry.length+stop-from>limits.lineBytes){
+                        invalidate(r);carry=Buffer.alloc(0);skipLine=end<0;
+                    }else{
+                        carry=Buffer.concat([carry,chunk.subarray(from,stop)]);
+                        if(end>=0){
+                            var line=carry.toString('utf8').trim();carry=Buffer.alloc(0);
+                            if(line){try{consume(JSON.parse(line));}catch(_){invalidate(r);}}
+                        }
+                    }
+                    if(end<0)break;
+                    from=end+1;
                 }
-                r.pendingBytes=carry.toString('base64');
-            }finally{fs.closeSync(fd);}
-        }
-        r.size = stat.size; r.mtime = stat.mtimeMs; cache.set(file, r); return r;
+            }
+        }finally{fs.closeSync(fd);}
+        if(position<stat.size)invalidate(r);
+        budget.filesRead++;budget.maxFileBytes=Math.max(budget.maxFileBytes,fileBytes);
+        r.pendingBytes=carry.toString('base64');r.skipLine=skipLine;
+        r.size=position;r.mtime=position===stat.size?stat.mtimeMs:0;r.ino=stat.ino;r.dev=stat.dev;
+        cache.set(file,r);return r;
     }
     function scan() {
         var now = Date.now(), files = [], error = "";
-        for (var day = 0; day < 8; day++) {
+        var budget={bytesRead:0,maxFileBytes:0,filesRead:0,truncatedFiles:0,deferredFiles:0,entriesExamined:0};
+        for (var day = 0; day < 8 && budget.entriesExamined<limits.directoryEntries; day++) {
             var d = new Date(now - day * 86400000).toISOString().slice(0, 10).split("-");
-            var folder = path.join(root, "sessions", d[0], d[1], d[2]);
+            var folder = path.join(root, "sessions", d[0], d[1], d[2]),dir=null;
             try {
-                fs.readdirSync(folder, { withFileTypes: true }).filter(function (e) { return e.isFile() && e.name.endsWith(".jsonl"); }).forEach(function (e) {
-                    var file = path.join(folder, e.name);
-                    try { var stat = fs.lstatSync(file); if (stat.isFile() && !stat.isSymbolicLink()) files.push({ file: file, stat: stat }); } catch (_) {}
-                });
+                dir=fs.opendirSync(folder);var e;
+                while(budget.entriesExamined<limits.directoryEntries && (e=dir.readSync())){
+                    budget.entriesExamined++;
+                    if(!e.isFile()||!e.name.endsWith('.jsonl'))continue;
+                    var file=path.join(folder,e.name);
+                    try{var stat=fs.lstatSync(file);if(stat.isFile()&&!stat.isSymbolicLink())files.push({file:file,stat:stat});}catch(_){}
+                }
             } catch (e) { if (e.code !== "ENOENT") error = "部分日志不可读，请检查目录权限"; }
+            finally { if(dir)dir.closeSync(); }
         }
+        if(budget.entriesExamined===limits.directoryEntries)error='目录枚举达到上限，部分会话未扫描';
         files.sort(function (a, b) { return b.stat.mtimeMs - a.stat.mtimeMs; });
-        var selected = files.slice(0, 32), records = [];
-        selected.forEach(function (f) { try { records.push(parseFile(f.file, f.stat)); } catch (_) { error = "部分日志读取失败，将在下次重试"; } });
+        var selected = files.slice(0, limits.files), records = [];
+        selected.forEach(function (f) { try { records.push(parseFile(f.file, f.stat, budget)); } catch (_) { error = "部分日志读取失败，将在下次重试"; } });
+        if(records.some(function(r){return r.historyComplete===false;}))error='日志读取受限或起点缺失，部分本轮用量未知';
+        lastScan=budget;
         var keep = new Set(selected.map(function (f) { return f.file; }));
         cache.forEach(function (_, key) { if (!keep.has(key)) cache.delete(key); });
         var quota = records.filter(function (r) { return r.windows && r.windows.length; }).sort(function (a, b) { return b.quotaAt - a.quotaAt; })[0];
@@ -686,7 +706,7 @@ function startBridge() {
     var server = http.createServer(function (req, res) {
         // 禁止网页跨域读取；固定Host防止DNS rebinding。不开放任何写接口。
         if (req.headers.origin || req.headers.host !== "127.0.0.1:" + port) { res.writeHead(403); res.end(); return; }
-        if(req.method==='GET'&&req.url==='/health'){res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify({service:'daozai-codex-bridge',version:'1.9.0',endpoint:'http://127.0.0.1:'+port+'/codex',pid:process.pid,scanIntervalMs:1000}));return;}
+        if(req.method==='GET'&&req.url==='/health'){res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify({service:'daozai-codex-bridge',version:'1.10.0',limits:limits,scan:lastScan,endpoint:'http://127.0.0.1:'+port+'/codex',pid:process.pid,scanIntervalMs:1000}));return;}
         if (req.method !== "GET" || req.url !== "/codex") { res.writeHead(404); res.end(); return; }
         res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
         if(Date.now()-lastScanAt>200)update();
