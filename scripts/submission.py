@@ -13,6 +13,12 @@ VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
 USB_ID = re.compile(r"[0-9a-fA-F]{4}")
 WIRELESS_ID = "daozai.wireless-receivers"
 WIRELESS_ENTRY = "wireless-receivers.json"
+WIRELESS_BATTERY_PROTOCOLS = (
+    "compx", "logitech-hidpp-2", "endgame-xm2we", "hyperx-cloud-ii-core",
+    "hyperx-cloud-iii-s", "hyperx-cloud-alpha-2", "steelseries-nova-7",
+    "steelseries-nova-elite", "mouse-feature-83", "vaxee-4k",
+    "mchose-m7-ultra", "mchose-a5-pro-max",
+)
 MAIL_VIEW_ENTRY = "mail-view.json"
 MATERIAL_ENTRY = re.compile(r"[a-zA-Z0-9_-]+\.wgsl")
 MATERIAL_LIMIT = 64 * 1024
@@ -34,10 +40,10 @@ NAVIGATION_NUMBER = re.compile(
     r"[ \t\r\n]*([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[Ee][+-]?[0-9]+)?)[ \t\r\n]*,?"
 )
 OPTIONAL_FILES = {"README.md", "LICENSE", "LICENSE.txt"}
-SCRIPT_OWNERS = {"tasks": {"card"}, "status": {"status.page"}, "quota": {"quota.source"}}
+SCRIPT_OWNERS = {"tasks": {"card"}, "status": {"status.page"}, "quota": {"quota.source"}, "pages": {"island.pinned"}}
 SCRIPT_CAPABILITIES = {
     "status.page", "status.canvas", "island.pinned", "action", "event", "notice",
-    "timer", "storage", "settings", "card", "calendar.marker", "quota.source",
+    "timer", "storage", "settings", "card", "calendar.marker", "quota.source", "input.state",
 }
 DOMAIN = re.compile(r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
 CONTROL_ID = re.compile(r"[a-z][a-z0-9_-]{0,39}")
@@ -85,13 +91,17 @@ def check_wireless(payload, manifest):
     data = json.loads(payload.decode("utf-8"))
     if (not isinstance(data, dict) or data.keys() != {"id", "api_version", "version", "receivers"}
             or data["id"] != manifest["id"] or type(data["api_version"]) is not int
-            or data["api_version"] != manifest["api"] or data["version"] != manifest["version"]
+            or data["api_version"] not in (1, 2) or data["version"] != manifest["version"]
             or not isinstance(data["receivers"], list)):
         raise ValueError("接收器识别表的 ID、接口版本、包版本或格式不符")
+    required = {"vid", "pid", "name"}
+    allowed = required | {"battery_protocol"} if data["api_version"] == 2 else required
     seen = set()
     for row in data["receivers"]:
-        if not isinstance(row, dict) or row.keys() != {"vid", "pid", "name"}:
-            raise ValueError("接收器条目必须包含 VID、PID 和名称")
+        if not isinstance(row, dict) or not required <= row.keys() <= allowed:
+            raise ValueError("接收器条目字段与接口版本不符")
+        if "battery_protocol" in row and row["battery_protocol"] not in WIRELESS_BATTERY_PROTOCOLS:
+            raise ValueError("接收器电量协议无效")
         vid, pid, name = row["vid"], row["pid"], row["name"]
         if not all(isinstance(value, str) and USB_ID.fullmatch(value) for value in (vid, pid)) or vid == "0000":
             raise ValueError("接收器 VID/PID 无效")
@@ -387,7 +397,7 @@ def check_status_layout(layout, capabilities):
 def check_script(manifest):
     owner = manifest.get("owner")
     if not isinstance(owner, str) or owner not in SCRIPT_OWNERS:
-        raise ValueError("集市支持待办、状态页和 AI 额度归属")
+        raise ValueError("集市支持待办、状态页、AI 额度和岛上显示归属")
     capabilities = manifest.get("capabilities")
     if not isinstance(capabilities, list) or any(
         not isinstance(name, str) or name not in SCRIPT_CAPABILITIES for name in capabilities
@@ -399,6 +409,10 @@ def check_script(manifest):
     if "quota.source" in names and owner != "quota":
         raise ValueError("quota.source 只适用于 AI 额度归属")
     independent_page = owner == "status" and "status.page" in names
+    if owner == "pages" and names - {"island.pinned", "input.state", "settings", "timer", "storage"}:
+        raise ValueError("岛上显示插件只能声明常驻内容和对应的辅助能力")
+    if "input.state" in names and not (independent_page or owner == "pages" and "island.pinned" in names):
+        raise ValueError("input.state 需要岛上显示或独立状态页")
     if "calendar.marker" in names and not independent_page:
         raise ValueError("calendar.marker 只适用于声明了 status.page 的独立状态页插件")
     if "navigationIcon" in manifest:
@@ -575,7 +589,7 @@ def read_plugin(repo, commit, plugin_id):
             load_json(contents, name)
             files[name] = contents
         allowed.update(data)
-        if "status.canvas" in manifest["capabilities"]:
+        if "status.canvas" in manifest["capabilities"] or manifest["owner"] == "pages":
             images = [name for name in entries if name != "cover.png" and not is_dev_file(name)
                       and name.lower().endswith((".png", ".svg"))]
             if any(not valid_package_path(name) for name in images):

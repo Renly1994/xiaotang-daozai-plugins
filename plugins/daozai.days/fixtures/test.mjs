@@ -25,6 +25,20 @@ function input(name) {
     };
 }
 
+test("侧边常驻保留完整天数并滚动自定义文字，旧本体继续用原画布", () => {
+    const fixture = input("anniversary");
+    const old = plugin.refresh(fixture).pinned;
+    assert.equal(old.side_canvas, undefined);
+    const current = plugin.refresh({...fixture, supports_pinned_side_canvas: true}).pinned;
+    assert.deepEqual(current.canvas, old.canvas);
+    assert.equal(current.side_canvas.width, 32);
+    const [value, caption] = current.side_canvas.nodes;
+    assert.match(value.text, /^\d+天了$/);
+    assert.match(caption.group[0].text, /开工纪念/);
+    assert.equal(caption.group[0].loop.kind, "flow");
+    assert.equal(plugin.refresh({...input("ordinary"), supports_pinned_side_canvas: true}).pinned.side_canvas, undefined);
+});
+
 test("我的日子由独立功能管理，不向待办输出卡片", () => {
     const output = plugin.refresh(input("ordinary"));
     assert.equal(manifest.owner, "status");
@@ -363,4 +377,19 @@ test("脚本兼容标准版分组数据和按名称关联的重复配置", () =>
         days_2: JSON.stringify([{name: "旧约定", date: "2020-12-01", kind: "countdown"}]),
         day_options_2: JSON.stringify([{name: "旧约定", yearly: "true", pinned_text: "{名称} {天数}"}])};
     assert.equal(caption(plugin.refresh({...current, settings})), "旧约定 7");
+});
+
+test("农历生日卡片明确写出对应公历，过完生日显示下一年", () => {
+    const texts = nodes => nodes.flatMap(node => node.group ? texts(node.group) : [node.text]);
+    for (const [today, expected] of [["2026-02-17", "2026.02.17"], ["2026-02-18", "2027.02.06"]]) {
+        const fixture = {...customDay("2020-01-01", today, "农历1-1", "birthday"), data};
+        const rendered = plugin.refresh(fixture);
+        assert.ok(texts(tickets(rendered)).some(text => text?.includes("农历1-1 · 公历")));
+        const paper = rendered.canvas.nodes.find(node => node.id?.startsWith("paper-"));
+        assert.ok(texts([paper]).includes("农历1-1"));
+        assert.ok(texts([paper]).includes("公历 " + expected));
+    }
+    const ordinary = plugin.refresh({...customDay("2026-02-17", "2026-02-17", "每年", "birthday"), data});
+    const paper = ordinary.canvas.nodes.find(node => node.id?.startsWith("paper-"));
+    assert.ok(!texts([paper]).some(text => text?.startsWith("公历 ")));
 });
