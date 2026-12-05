@@ -1,5 +1,7 @@
 const MONTH_NAMES = ["1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月"];
 const KEEP_DAYS = 180;
+const KEEP_ENTRIES = 400;
+const BILL_PAGE = 4;
 const FADE = { ms: 220, ease: "linear" };
 const BASE_MAX = 1000000;
 const TODAY_MAX = 100000;
@@ -12,7 +14,8 @@ function localDate(ms, offset) {
     const date = new Date(ms + offset * 60 * 1000);
     return {
         key: date.getUTCFullYear() + "-" + pad(date.getUTCMonth() + 1) + "-" + pad(date.getUTCDate()),
-        month: date.getUTCMonth()
+        month: date.getUTCMonth(),
+        day: date.getUTCDate()
     };
 }
 
@@ -34,11 +37,6 @@ function parseAmount(raw) {
     const value = Number(text);
     if (!Number.isFinite(value)) return null;
     return Math.round(value * 100);
-}
-
-function clampCents(value, maxYuan) {
-    const cents = toCents(value);
-    return Math.min(Math.round(maxYuan * 100), Math.max(0, cents));
 }
 
 function digits(value) {
@@ -64,6 +62,10 @@ function plain(cents) {
 function clock(ms, offset) {
     const date = new Date(ms + offset * 60 * 1000);
     return pad(date.getUTCHours()) + ":" + pad(date.getUTCMinutes());
+}
+
+function shortDay(key) {
+    return key.slice(5).replace("-", "-");
 }
 
 function text(value, x, y, size, options = {}) {
@@ -96,7 +98,6 @@ function paydayInfo(now, offset, setting, mode) {
     if (nextMonth > 11) { nextMonth = 0; nextYear += 1; }
     const nextTarget = targetOf(nextYear, nextMonth);
 
-    // month = 只看本月（过了就显示已发薪多少天）；next = 自动跳到下一次发薪日
     const monthOnly = mode === "month";
     const target = monthOnly ? thisTarget : (thisTarget < todayStamp ? nextTarget : thisTarget);
     const daysLeft = Math.round((target - todayStamp) / 86400000);
@@ -111,12 +112,10 @@ function paydayInfo(now, offset, setting, mode) {
 }
 
 // 工资两项：设置页是默认值，岛上的输入框会把它改到 storage 里。
-// baseSeen/commissionSeen 记住上次读到的设置值，用户改了设置页才用新值覆盖，否则沿用岛上改过的数字。
 function resolveSalary(storage, seenKey, centsKey, settingString) {
     const parsed = parseAmount(settingString);
     const seen = storage[seenKey];
     const stored = Number(storage[centsKey]);
-    // 设置里是空白或格式错误：保持已有金额不动，绝不当成 0
     if (parsed === null) {
         const cents = Number.isFinite(stored) ? Math.max(0, Math.round(stored)) : 0;
         return { cents, seen: seen === undefined || seen === null ? "" : seen };
@@ -147,8 +146,27 @@ function computeState(input) {
 
     const days = { ...(storage.days ?? {}) };
     const history = [...(storage.history ?? [])];
+    let entries = Array.isArray(storage.entries) ? storage.entries.map(item => ({
+        id: String(item.id ?? ""), at: Number(item.at) || 0, day: String(item.day ?? ""),
+        note: String(item.note ?? ""), cents: Math.round(Number(item.cents) || 0)
+    })) : [];
+    // 从 1.2.x 升级上来时，老账本只有每日总额没有逐笔明细：给每天补一条「历史账目」，让明细和总额对得上
+    if (storage.entriesSeeded !== 1) {
+        const haveDay = new Set(entries.map(item => item.day));
+        Object.keys(days).sort().forEach(day => {
+            const cents = Number(days[day] ?? 0);
+            if (!haveDay.has(day) && cents > 0) {
+                const [yy, mm, dd] = day.split("-").map(Number);
+                entries.push({
+                    id: "h" + day, at: Date.UTC(yy, mm - 1, dd, 12, 0) - offset * 60000,
+                    day, note: "历史账目", cents
+                });
+            }
+        });
+    }
     const settingValue = String(settings.today_input ?? "0");
     const settingCents = parseAmount(settingValue);
+    let entryDraft = String(storage.entryDraft ?? "");
     let typed = storage.typed ?? "";
     let typedDay = storage.typedDay ?? "";
 
@@ -162,70 +180,139 @@ function computeState(input) {
         typed = settingValue;
         if (days[today.key] === undefined) days[today.key] = 0;
     } else if (settingValue !== typed && settingCents !== null) {
-        // 用户在设置页改了数字：覆盖今天的总额，并清掉被覆盖前的加账历史
-        days[today.key] = settingCents;
-        typed = settingValue;
-        for (let index = history.length - 1; index >= 0; index -= 1) {
-            if (history[index].day === today.key) history.splice(index, 1);
+        // 用户在设置页改了今日开支：保留已有明细，只按差额补一条「手动调整」，让总额和明细对得上
+        const current = Number(days[today.key] ?? 0);
+        const target = Math.max(0, settingCents);
+        if (target !== current) {
+            const delta = target - current;
+            entries.push({ id: "a" + now, at: now, day: today.key, note: "手动调整", cents: delta });
+            days[today.key] = target;
+            history.push({ at: now, day: today.key, cents: delta });
         }
+        typed = settingValue;
     }
 
     const [control, argument] = (input.action?.id ?? "").split("-");
     const form = input.action?.form ?? {};
     let notice;
-    if (control === "add") {
-        const amount = toCents(argument);
-        if (amount > 0) {
-            days[today.key] = Number(days[today.key] ?? 0) + amount;
-            history.push({ at: now, day: today.key, cents: amount });
-            notice = { id: "ledger-add-" + now, title: "工资记账", body: "已记一笔 " + money(amount) };
+    let view = storage.view === "bills" ? "bills" : "home";
+    let billPage = Math.max(0, Math.round(Number(storage.billPage) || 0));
+
+    if (control === "add" || (control === "save" && argument === "entry")) {
+        // 记一笔：输入框里先写用途再写金额，如「午餐25」
+        const rawEntry = String(form.entry !== undefined && form.entry !== null && form.entry !== "" ? form.entry : entryDraft).trim();
+        const typedEntry = rawEntry;
+        const matched = typedEntry.match(/^(.*?)[\s,，:：¥￥]*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)\s*(?:元|块)?$/);
+        const cents = matched ? parseAmount(matched[2]) : null;
+        const typedNote = (matched ? matched[1] : "").trim().replace(/\s+/g, " ").slice(0, 16);
+        const note = typedNote || "未备注";
+        if (cents === null) {
+            notice = {
+                id: "ledger2-invalid-" + now, title: "工资记账",
+                body: "写成「午餐25」这样：先写用途，再写金额"
+            };
+        } else if (cents <= 0) {
+            notice = { id: "ledger2-zero-" + now, title: "工资记账", body: "金额要大于 0" };
+        } else {
+            const value = Math.min(cents, Math.round(TODAY_MAX * 100));
+            entries.push({ id: "e" + now + "-" + entries.length, at: now, day: today.key, note: note || "未备注", cents: value });
+            days[today.key] = Number(days[today.key] ?? 0) + value;
+            history.push({ at: now, day: today.key, cents: value });
+            entryDraft = "";
+            notice = {
+                id: "ledger2-add-" + now, title: "工资记账",
+                body: "已记 " + (note || "未备注") + " " + money(value)
+            };
         }
     } else if (control === "undo") {
-        // 只撤销今天最近的一笔加账，不会动到别的日期
+        // 撤销今天最近的一笔，明细与总额同步回退
         let position = -1;
-        for (let index = history.length - 1; index >= 0; index -= 1) {
-            if (history[index].day === today.key) { position = index; break; }
+        for (let index = entries.length - 1; index >= 0; index -= 1) {
+            if (entries[index].day === today.key) { position = index; break; }
         }
         if (position >= 0) {
-            const last = history[position];
-            history.splice(position, 1);
+            const last = entries[position];
+            entries.splice(position, 1);
             days[last.day] = Math.max(0, Number(days[last.day] ?? 0) - last.cents);
-            notice = { id: "ledger-undo-" + now, title: "工资记账", body: "已撤销 " + money(last.cents) };
+            for (let index = history.length - 1; index >= 0; index -= 1) {
+                if (history[index].day === today.key) { history.splice(index, 1); break; }
+            }
+            notice = {
+                id: "ledger2-undo-" + now, title: "工资记账",
+                body: "已撤销 " + (last.note || "未备注") + " " + money(last.cents)
+            };
+        } else {
+            let fallback = -1;
+            for (let index = history.length - 1; index >= 0; index -= 1) {
+                if (history[index].day === today.key) { fallback = index; break; }
+            }
+            if (fallback >= 0) {
+                const last = history[fallback];
+                history.splice(fallback, 1);
+                days[last.day] = Math.max(0, Number(days[last.day] ?? 0) - last.cents);
+                notice = { id: "ledger2-undo2-" + now, title: "工资记账", body: "已撤销 " + money(last.cents) };
+            }
         }
+    } else if (control === "del") {
+        // 明细里点某条的 ✕：只删这一条，当天的总额跟着减
+        const index = Number(argument);
+        const list = entries.filter(item => item.day.startsWith(monthPrefix)).sort((a, b) => b.at - a.at);
+        const target = Number.isInteger(index) && index >= 0 && index < list.length ? list[index] : null;
+        if (target) {
+            const position = entries.findIndex(item => item.id === target.id && item.at === target.at);
+            if (position >= 0) entries.splice(position, 1);
+            days[target.day] = Math.max(0, Number(days[target.day] ?? 0) - target.cents);
+            for (let cursor = history.length - 1; cursor >= 0; cursor -= 1) {
+                if (history[cursor].day === target.day && history[cursor].cents === target.cents) { history.splice(cursor, 1); break; }
+            }
+            notice = {
+                id: "ledger2-del-" + now, title: "工资记账",
+                body: "已删除 " + (target.note || "未备注") + " " + money(target.cents)
+            };
+        }
+    } else if (control === "bills") {
+        view = "bills";
+        billPage = 0;
+    } else if (control === "home") {
+        view = "home";
+    } else if (control === "bill") {
+        const delta = argument === "prev" ? -1 : 1;
+        billPage = Math.max(0, billPage + delta);
     } else if (control === "clear") {
         days[today.key] = 0;
-        notice = { id: "ledger-clear-" + now, title: "工资记账", body: "今日开支已清零" };
+        entries = entries.filter(item => item.day !== today.key);
+        notice = { id: "ledger2-clear-" + now, title: "工资记账", body: "今日开支已清零" };
     } else if (control === "save") {
-        // 三个输入框先校验再写入：空白/非法格式一律不落库，保留原金额与撤销记录
+        // 输入框先校验再写入：空白/非法格式一律不落库，保留原金额与记录
         const labels = { base: "基本工资", commission: "绩效/提成", today: "今日开支" };
         const parsed = labels[argument] ? parseAmount(form[argument]) : null;
         if (labels[argument] && parsed === null) {
             notice = {
-                id: "ledger-invalid-" + argument + "-" + now, title: "工资记账",
+                id: "ledger2-invalid-" + argument + "-" + now, title: "工资记账",
                 body: labels[argument] + "要填数字，例如 1000 或 1,000.00，已保留原金额"
             };
         } else if (argument === "base") {
             const next = Math.min(parsed, Math.round(BASE_MAX * 100));
             if (next !== base) {
                 base = next;
-                notice = { id: "ledger-base-" + now, title: "工资记账", body: "基本工资改为 " + money(next) };
+                notice = { id: "ledger2-base-" + now, title: "工资记账", body: "基本工资改为 " + money(next) };
             }
         } else if (argument === "commission") {
             const next = Math.min(parsed, Math.round(BASE_MAX * 100));
             if (next !== commission) {
                 commission = next;
-                notice = { id: "ledger-commission-" + now, title: "工资记账", body: "当月绩效/提成改为 " + money(next) };
+                notice = { id: "ledger2-commission-" + now, title: "工资记账", body: "当月绩效/提成改为 " + money(next) };
             }
         } else if (argument === "today") {
             const current = Number(days[today.key] ?? 0);
             const next = Math.min(parsed, Math.round(TODAY_MAX * 100));
-            // 数字没变就不动，避免误点回车把当天的加账历史清掉
             if (next !== current) {
+                // 保留已有明细，按差额补一条「手动调整」
+                entries.push({ id: "a" + now, at: now, day: today.key, note: "手动调整", cents: next - current });
                 days[today.key] = next;
-                for (let index = history.length - 1; index >= 0; index -= 1) {
-                    if (history[index].day === today.key) history.splice(index, 1);
-                }
-                notice = { id: "ledger-today-" + now, title: "工资记账", body: "今日开支改为 " + money(next) };
+                history.push({ at: now, day: today.key, cents: next - current });
+                typed = plain(next);
+                notice = { id: "ledger2-today-" + now, title: "工资记账", body: "今日开支改为 " + money(next) + "，明细已保留" };
             }
         }
     }
@@ -237,6 +324,7 @@ function computeState(input) {
         }
     }
     const keptHistory = history.filter(item => days[item.day] !== undefined).slice(-40);
+    entries = entries.filter(item => days[item.day] !== undefined).sort((a, b) => a.at - b.at).slice(-KEEP_ENTRIES);
 
     const todayCents = Number(days[today.key] ?? 0);
     const monthCents = Object.keys(days)
@@ -248,20 +336,29 @@ function computeState(input) {
     const dayCount = Object.keys(days).filter(key => key.startsWith(monthPrefix)).length;
     const average = dayCount > 0 ? Math.round(monthCents / dayCount) : 0;
 
+    // 明细只看本月，按时间倒序
+    const monthEntries = entries
+        .filter(item => item.day.startsWith(monthPrefix))
+        .sort((a, b) => b.at - a.at);
+    const billPages = Math.max(1, Math.ceil(monthEntries.length / BILL_PAGE));
+    if (billPage > billPages - 1) billPage = billPages - 1;
+    const billSlice = monthEntries.slice(billPage * BILL_PAGE, billPage * BILL_PAGE + BILL_PAGE);
+    const billSum = monthEntries.reduce((sum, item) => sum + item.cents, 0);
+
     return {
         base, commission, total, todayCents, monthCents, remaining, spentRatio, average,
         monthLabel: MONTH_NAMES[today.month],
         payday: paydayInfo(now, offset, settings.payday, settings.payday_mode),
-        notice,
+        notice, view, billPage, billPages, billSlice, billSum, billCount: 0, entryDraft, billPages, billSlice, billSum, billCount: monthEntries.length, entryDraft,
         storage: {
-            days, history: keptHistory, typed, typedDay,
+            days, history: keptHistory, entries, typed, typedDay, entryDraft,
             baseCents: base, commissionCents: commission,
-            baseSeen, commissionSeen
+            baseSeen, commissionSeen, view, billPage, entriesSeeded: 1
         }
     };
 }
 
-function toCanvas(state, offset, now) {
+function toHome(state, offset, now) {
     const nodes = [];
     const tone = state.remaining >= 0 ? "#58D791" : "#FF6B6B";
 
@@ -273,7 +370,6 @@ function toCanvas(state, offset, now) {
     nodes.push(text("合计工资", 0, 40, 9.5, { fill: "$dim" }));
     nodes.push(text(money(state.total), 0, 70, 27, { weight: 800, max_width: 240, fill: "$text" }));
 
-    // 输入框直接盖在金额本来的位置：基本工资、绩效/提成、今日开支
     nodes.push(text("基本", 0, 100, 9.5, { fill: "$dim" }));
     nodes.push({ id: "field-bg-base", rect: [26, 84, 96, 22], r: 6, fill: "$card", stroke: "$track", width: 1 });
     nodes.push(text("+", 126, 100, 9.5, { fill: "$dim" }));
@@ -293,7 +389,7 @@ function toCanvas(state, offset, now) {
     nodes.push({ line: [0, 112, 388, 112], stroke: "$track", width: 1 });
 
     nodes.push(text("今日开支", 0, 126, 9.5, { fill: "$dim" }));
-    nodes.push({ id: "field-bg-today", rect: [0, 132, 110, 22], r: 6, fill: "$card", stroke: "$track", width: 1 });
+    nodes.push(text(money(state.todayCents), 0, 152, 15, { weight: 700, max_width: 186, fill: "$text" }));
     nodes.push(text("本月开支", 196, 126, 9.5, { fill: "$dim" }));
     nodes.push(text(money(state.monthCents), 196, 152, 15, { weight: 700, max_width: 186, fill: "$text" }));
 
@@ -306,29 +402,100 @@ function toCanvas(state, offset, now) {
         align: "right", fill: state.spentRatio >= 1 ? "#FF6B6B" : "$muted"
     }));
 
-    nodes.push({ rect: [0, 212, 388, 4], r: 2, fill: "$track" });
+    // 记一笔：一个输入框写「午饭 25」，占位提示已在输入框里，不再另画标题避免压住上面的数字
+    nodes.push({ id: "spent-bar-bg", rect: [0, 210, 388, 4], r: 2, fill: "$track" });
     if (state.spentRatio > 0) {
         nodes.push({
-            id: "spent-bar", rect: [0, 212, Math.max(3, Math.min(388, 388 * state.spentRatio)), 4], r: 2,
+            id: "spent-bar", rect: [0, 210, Math.max(3, Math.min(388, 388 * state.spentRatio)), 4], r: 2,
             fill: spentTone(state.spentRatio), animate: FADE
         });
     }
-
-    const buttons = [["+10", "add-10"], ["+50", "add-50"], ["+100", "add-100"], ["撤销", "undo"]];
-    const width = 94;
-    buttons.forEach(([label, id], index) => {
-        const left = index * 98;
-        nodes.push({
-            id: "btn-" + id, rect: [left, 224, width, 24], r: 6,
-            fill: "$card", hover: { fill: "$track" }, animate: { ms: 140 },
-            hit: { action: id }
-        });
-        nodes.push(text(label, left + width / 2, 240, 10.5, {
-            align: "center", fill: index === 3 ? "$muted" : "$text", weight: 600, max_width: width - 6
-        }));
+    nodes.push({ id: "field-bg-entry", rect: [0, 220, 196, 24], r: 6, fill: "$card", stroke: "$track", width: 1 });
+    nodes.push(text("记一笔：先写用途再写金额，如 午餐25", 0, 257, 7.8, { fill: "$dim", max_width: 200 }));
+    nodes.push({
+        id: "btn-add", rect: [204, 220, 52, 24], r: 6, fill: "$card", hover: { fill: "$track" },
+        animate: { ms: 140 }, hit: { action: "add" }
     });
+    nodes.push(text("记上", 230, 236, 9.5, { align: "center", weight: 600, fill: "$text" }));
+    nodes.push({
+        id: "btn-bills", rect: [260, 220, 60, 24], r: 6, fill: "$card", hover: { fill: "$track" },
+        animate: { ms: 140 }, hit: { action: "bills" }
+    });
+    nodes.push(text("明细", 290, 236, 9.5, { align: "center", weight: 600, fill: "$text" }));
+    nodes.push({
+        id: "btn-undo", rect: [324, 220, 64, 24], r: 6, fill: "$card", hover: { fill: "$track" },
+        animate: { ms: 140 }, hit: { action: "undo" }
+    });
+    nodes.push(text("撤销", 356, 236, 9.5, { align: "center", fill: "$muted", weight: 600 }));
 
-    return { height: 256, nodes };
+    return { height: 262, nodes };
+}
+
+function toBills(state, offset) {
+    const nodes = [];
+    nodes.push(text("账单明细", 0, 16, 11.5, { weight: 700, fill: "$text" }));
+    nodes.push(text(state.monthLabel + " · " + state.billCount + " 笔", 388, 16, 9, { align: "right", fill: "$dim" }));
+    nodes.push({ line: [0, 30, 388, 30], stroke: "$track", width: 1 });
+
+    nodes.push(text("本月花掉", 0, 44, 8.8, { fill: "$dim" }));
+    nodes.push(text(money(state.billSum), 0, 64, 20, { weight: 800, max_width: 200, fill: "#FF8A8A" }));
+    nodes.push(text("日均 " + money(state.average), 300, 50, 9, { align: "right", fill: "$dim" }));
+    nodes.push(text("第 " + (state.billPage + 1) + "/" + state.billPages + " 页", 300, 64, 9, { align: "right", fill: "$muted" }));
+
+    // 宿主的两个工资输入框固定浮在 y≈84 这一带，这里补上标签，让它们看着是有意排的
+    nodes.push(text("基本", 0, 100, 9, { fill: "$dim" }));
+    nodes.push(text("+", 126, 100, 9, { fill: "$dim" }));
+    nodes.push(text("绩效/提成", 134, 100, 8.4, { fill: "$dim" }));
+    nodes.push({ line: [0, 112, 388, 112], stroke: "$track", width: 1 });
+
+    if (!state.billSlice.length) {
+        nodes.push(text("本月还没有账单", 194, 150, 12, { align: "center", weight: 700, fill: "$text" }));
+        nodes.push(text("回总览写「午餐25」，点「记上」就记一笔", 194, 170, 9, { align: "center", fill: "$muted" }));
+    } else {
+        state.billSlice.forEach((item, index) => {
+            const y = 118 + index * 24;
+            const globalIndex = state.billPage * BILL_PAGE + index;
+            nodes.push(text(shortDay(item.day) + " " + clock(item.at, offset), 0, y + 8, 8.2, { fill: "$dim" }));
+            nodes.push(text(item.note || "未备注", 68, y + 8, 10, { weight: 600, max_width: 180, fill: "$text" }));
+            nodes.push(text(money(item.cents), 330, y + 8, 10.5, { align: "right", weight: 700, max_width: 96, fill: "$text" }));
+            // 每行右侧的删除键：点一下就删掉这条
+            nodes.push({
+                id: "del-" + globalIndex, rect: [340, y + 1, 26, 18], r: 5, fill: "#00000000", hover: { fill: "#3A2525" },
+                hit: { action: "del-" + globalIndex }
+            });
+            nodes.push(text("删", 353, y + 9, 8.6, { align: "center", weight: 600, fill: "#FF7B7B" }));
+            if (index < state.billSlice.length - 1) {
+                nodes.push({ line: [0, y + 18, 388, y + 18], stroke: "$track", width: 1 });
+            }
+        });
+    }
+
+    nodes.push({ id: "field-bg-entry", rect: [0, 220, 196, 24], r: 6, fill: "$card", stroke: "$track", width: 1 });
+    nodes.push({
+        id: "btn-add", rect: [204, 220, 56, 24], r: 6, fill: "$card", hover: { fill: "$track" },
+        animate: { ms: 140 }, hit: { action: "add" }
+    });
+    nodes.push(text("记上", 232, 236, 9.5, { align: "center", weight: 600, fill: "$text" }));
+    nodes.push({
+        id: "btn-back", rect: [264, 220, 56, 24], r: 6, fill: "$card", hover: { fill: "$track" },
+        animate: { ms: 140 }, hit: { action: "home" }
+    });
+    nodes.push(text("返回", 292, 236, 9.5, { align: "center", weight: 600, fill: "$text" }));
+    if (state.billPages > 1) {
+        nodes.push({
+            id: "btn-next", rect: [324, 220, 64, 24], r: 6, fill: "$card", hover: { fill: "$track" },
+            animate: { ms: 140 }, hit: { action: state.billPage + 1 >= state.billPages ? "bill-prev" : "bill-next" }
+        });
+        nodes.push(text(
+            state.billPage + 1 >= state.billPages ? "回到首" : "下一页",
+            356, 236, 9.5, { align: "center", weight: 600, fill: "$text" }
+        ));
+    } else {
+        // 只有一页时不画翻页按钮，避免点着没反应
+        nodes.push(text("共 1 页", 356, 236, 9, { align: "center", fill: "$muted" }));
+    }
+
+    return { height: 262, nodes };
 }
 
 function toPinned(state) {
@@ -351,6 +518,7 @@ function toPinned(state) {
 function refresh(input) {
     const state = computeState(input);
     const offset = input.tz?.offset_minutes ?? 0;
+    const canvas = state.view === "bills" ? toBills(state, offset) : toHome(state, offset, input.now);
     return {
         status: {
             state: "succeeded",
@@ -359,15 +527,16 @@ function refresh(input) {
             fields: [
                 { key: "base", label: "基本工资", value: plain(state.base), max: 12 },
                 { key: "commission", label: "当月绩效/提成", value: plain(state.commission), max: 12 },
-                { key: "today", label: "今日开支", value: plain(state.todayCents), max: 12 }
+                { key: "entry", label: "记一笔金额", value: String(state.entryDraft ?? ""), max: 12 }
             ],
             actions: [
                 { id: "save-base", label: "保存" },
                 { id: "save-commission", label: "保存" },
-                { id: "save-today", label: "保存" }
+                { id: "save-entry", label: "记上" },
+
             ]
         },
-        canvas: toCanvas(state, offset, input.now),
+        canvas,
         pinned: toPinned(state),
         notice: state.notice,
         storage: state.storage
