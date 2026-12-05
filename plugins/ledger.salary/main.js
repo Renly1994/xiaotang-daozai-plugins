@@ -10,6 +10,29 @@ function pad(value) {
     return String(value).padStart(2, "0");
 }
 
+// 本月已记多少笔（上限按本月算，旧月份不占本月名额）
+function monthEntryCount(list, monthPrefix) {
+    return list.filter(item => String(item.day ?? "").startsWith(monthPrefix)).length;
+}
+
+// 上月及更早的逐笔合并成「每个日期一条」的历史明细：金额和历史合计都保留，本月的仍逐笔
+function archivePastEntries(list, monthPrefix) {
+    const byDay = new Map();
+    const current = [];
+    for (const item of list) {
+        if (String(item.day ?? "").startsWith(monthPrefix)) { current.push(item); continue; }
+        const slot = byDay.get(item.day) ?? {
+            id: "x" + item.day, at: item.at, day: item.day, note: "历史明细",
+            cents: 0, archived: true, count: 0
+        };
+        slot.cents += item.cents;
+        slot.count += item.archived ? Number(item.count ?? 1) : 1;
+        slot.at = Math.min(slot.at, item.at);
+        byDay.set(item.day, slot);
+    }
+    return [...byDay.values(), ...current];
+}
+
 function localDate(ms, offset) {
     const date = new Date(ms + offset * 60 * 1000);
     return {
@@ -174,7 +197,14 @@ function computeState(input) {
     if (!typedDay) {
         typedDay = today.key;
         typed = settingValue;
-        if (days[today.key] === undefined) days[today.key] = settingCents === null ? 0 : settingCents;
+        if (days[today.key] === undefined) {
+            // 空账本首次打开：设置里已有的今日开支要同时落一条明细，避免合计有数、明细为 0
+            const seed = settingCents === null ? 0 : Math.max(0, settingCents);
+            days[today.key] = seed;
+            if (seed > 0) {
+                entries.push({ id: "s" + now, at: now, day: today.key, note: "今日开支（设置）", cents: seed });
+            }
+        }
     } else if (typedDay !== today.key) {
         typedDay = today.key;
         typed = settingValue;
@@ -213,11 +243,11 @@ function computeState(input) {
             };
         } else if (cents <= 0) {
             notice = { id: "ledger2-zero-" + now, title: "工资记账", body: "金额要大于 0" };
-        } else if (entries.length >= KEEP_ENTRIES) {
-            // 到明细上限就明确拒绝写入，不再悄悄挤掉旧账
+        } else if (monthEntryCount(entries, monthPrefix) >= KEEP_ENTRIES) {
+            // 上限按「本月」算：本月到顶就明确拒绝写入，上月旧账不占本月的名额，也不再悄悄挤掉
             notice = {
                 id: "ledger2-full-" + now, title: "工资记账",
-                body: "明细已满 " + KEEP_ENTRIES + " 笔，先删几条旧记录再记"
+                body: "本月明细已满 " + KEEP_ENTRIES + " 笔，先删几条本月记录再记"
             };
         } else {
             const value = Math.min(cents, Math.round(TODAY_MAX * 100));
@@ -265,16 +295,25 @@ function computeState(input) {
         const list = entries.filter(item => item.day.startsWith(monthPrefix)).sort((a, b) => b.at - a.at);
         const target = Number.isInteger(index) && index >= 0 && index < list.length ? list[index] : null;
         if (target) {
-            const position = entries.findIndex(item => item.id === target.id && item.at === target.at);
-            if (position >= 0) entries.splice(position, 1);
-            days[target.day] = Math.max(0, Number(days[target.day] ?? 0) - target.cents);
-            for (let cursor = history.length - 1; cursor >= 0; cursor -= 1) {
-                if (history[cursor].day === target.day && history[cursor].cents === target.cents) { history.splice(cursor, 1); break; }
+            const dayBefore = Number(days[target.day] ?? 0);
+            if (dayBefore - target.cents < 0) {
+                // 删掉这笔会让当天合计变负（例如先改小今日开支再删原记录）：直接拒绝，总额与明细保持对得上
+                notice = {
+                    id: "ledger2-del-over-" + now, title: "工资记账",
+                    body: "删掉「" + (target.note || "未备注") + "」会让当天合计变负，先把今日开支调高再删"
+                };
+            } else {
+                const position = entries.findIndex(item => item.id === target.id && item.at === target.at);
+                if (position >= 0) entries.splice(position, 1);
+                days[target.day] = dayBefore - target.cents;
+                for (let cursor = history.length - 1; cursor >= 0; cursor -= 1) {
+                    if (history[cursor].day === target.day && history[cursor].cents === target.cents) { history.splice(cursor, 1); break; }
+                }
+                notice = {
+                    id: "ledger2-del-" + now, title: "工资记账",
+                    body: "已删除 " + (target.note || "未备注") + " " + money(target.cents)
+                };
             }
-            notice = {
-                id: "ledger2-del-" + now, title: "工资记账",
-                body: "已删除 " + (target.note || "未备注") + " " + money(target.cents)
-            };
         }
     } else if (control === "bills") {
         view = "bills";
@@ -330,8 +369,9 @@ function computeState(input) {
         }
     }
     const keptHistory = history.filter(item => days[item.day] !== undefined).slice(-40);
-    // 不在这里截断明细：超过上限时由「记一笔」明确拒绝写入，已有的旧账一律保留
-    entries = entries.filter(item => days[item.day] !== undefined).sort((a, b) => a.at - b.at);
+    // 不在这里截断明细：本月满了由「记一笔」明确拒绝写入；上月及更早按天归档，金额和历史合计都保留
+    entries = archivePastEntries(entries.filter(item => days[item.day] !== undefined), monthPrefix)
+        .sort((a, b) => a.at - b.at);
 
     const todayCents = Number(days[today.key] ?? 0);
     const monthCents = Object.keys(days)
