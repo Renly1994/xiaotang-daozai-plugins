@@ -3,7 +3,7 @@
   "name": "工资记账",
   "titleAccent": "记账",
   "author": "sujian159",
-  "version": "1.4.2",
+  "version": "1.4.3",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",
@@ -123,9 +123,9 @@
     ],
     "style": {
       "icon": "chart",
-      "emphasis": "normal",
-      "density": "comfortable",
       "accent": "#58D791",
+      "density": "comfortable",
+      "emphasis": "normal",
       "surface": "card"
     }
   },

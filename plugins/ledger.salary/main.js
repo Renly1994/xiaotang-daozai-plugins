@@ -168,7 +168,7 @@ function computeState(input) {
     const commissionSeen = commissionResolved.seen;
 
     const days = { ...(storage.days ?? {}) };
-    const history = [...(storage.history ?? [])];
+    let history = [...(storage.history ?? [])];
     let entries = Array.isArray(storage.entries) ? storage.entries.map(item => ({
         id: String(item.id ?? ""), at: Number(item.at) || 0, day: String(item.day ?? ""),
         note: String(item.note ?? ""), cents: Math.round(Number(item.cents) || 0)
@@ -232,11 +232,24 @@ function computeState(input) {
         // 记一笔：输入框里先写用途再写金额，如「午餐25」
         const rawEntry = String(form.entry !== undefined && form.entry !== null && form.entry !== "" ? form.entry : entryDraft).trim();
         const typedEntry = rawEntry;
-        const matched = typedEntry.match(/^(.*?)[\s,，:：¥￥]*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)\s*(?:元|块)?$/);
-        const cents = matched ? parseAmount(matched[2]) : null;
-        const typedNote = (matched ? matched[1] : "").trim().replace(/\s+/g, " ").slice(0, 16);
+        // 金额必须写完整：负数、「午餐12.345」这种被截掉尾巴的写法一律拒绝，不猜金额
+        const matched = typedEntry.match(/^(.*?)((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:元|块)?$/);
+        const prefixRaw = matched ? matched[1] : "";
+        const amountRaw = matched ? matched[2] : "";
+        const decimals = amountRaw.includes(".") ? amountRaw.split(".")[1].length : 0;
+        const negativeTyped = /[-−]\s*$/.test(prefixRaw);
+        const tailCut = /[0-9]|\./.test(prefixRaw.slice(-1)) || /[.,]\s*$/.test(prefixRaw);
+        const cents = matched ? parseAmount(amountRaw) : null;
+        const typedNote = prefixRaw.replace(/[\s,，:：¥￥]+$/, "").trim().replace(/\s+/g, " ").slice(0, 16);
         const note = typedNote || "未备注";
-        if (cents === null) {
+        if (negativeTyped) {
+            notice = { id: "ledger2-negative-" + now, title: "工资记账", body: "金额不能是负数" };
+        } else if (tailCut || decimals > 2) {
+            notice = {
+                id: "ledger2-decimal-" + now, title: "工资记账",
+                body: "金额要写完整，最多两位小数，例如 午餐12.5"
+            };
+        } else if (cents === null) {
             notice = {
                 id: "ledger2-invalid-" + now, title: "工资记账",
                 body: "写成「午餐25」这样：先写用途，再写金额"
@@ -324,8 +337,10 @@ function computeState(input) {
         const delta = argument === "prev" ? -1 : 1;
         billPage = Math.max(0, billPage + delta);
     } else if (control === "clear") {
+        // 清零是一组操作：当天的明细和当天的撤销记录一起清掉，避免撤销只把金额加回来、明细却是空的
         days[today.key] = 0;
         entries = entries.filter(item => item.day !== today.key);
+        history = history.filter(item => item.day !== today.key);
         notice = { id: "ledger2-clear-" + now, title: "工资记账", body: "今日开支已清零" };
     } else if (control === "save") {
         // 输入框先校验再写入：空白/非法格式一律不落库，保留原金额与记录
