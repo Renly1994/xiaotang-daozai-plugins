@@ -213,6 +213,12 @@ function computeState(input) {
             };
         } else if (cents <= 0) {
             notice = { id: "ledger2-zero-" + now, title: "工资记账", body: "金额要大于 0" };
+        } else if (entries.length >= KEEP_ENTRIES) {
+            // 到明细上限就明确拒绝写入，不再悄悄挤掉旧账
+            notice = {
+                id: "ledger2-full-" + now, title: "工资记账",
+                body: "明细已满 " + KEEP_ENTRIES + " 笔，先删几条旧记录再记"
+            };
         } else {
             const value = Math.min(cents, Math.round(TODAY_MAX * 100));
             entries.push({ id: "e" + now + "-" + entries.length, at: now, day: today.key, note: note || "未备注", cents: value });
@@ -324,7 +330,8 @@ function computeState(input) {
         }
     }
     const keptHistory = history.filter(item => days[item.day] !== undefined).slice(-40);
-    entries = entries.filter(item => days[item.day] !== undefined).sort((a, b) => a.at - b.at).slice(-KEEP_ENTRIES);
+    // 不在这里截断明细：超过上限时由「记一笔」明确拒绝写入，已有的旧账一律保留
+    entries = entries.filter(item => days[item.day] !== undefined).sort((a, b) => a.at - b.at);
 
     const todayCents = Number(days[today.key] ?? 0);
     const monthCents = Object.keys(days)
