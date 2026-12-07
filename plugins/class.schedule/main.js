@@ -519,7 +519,19 @@ function matchCourseName(name, keyword) {
     return left.indexOf(right) >= 0 || right.indexOf(left) >= 0;
 }
 
-function findCourseDef(courses, keyword) {
+function findCourseDef(courses, keyword, dateIso, totalWeeks, termStartIso) {
+    if (dateIso && termStartIso) {
+        const weekday = isoWeekday(dateIso);
+        const week = weekIndexOfIso(dateIso, termStartIso);
+        for (let i = 0; i < courses.length; i++) {
+            const course = courses[i];
+            if (matchCourseName(course.name, keyword)
+                && course.weekday === weekday
+                && inWeeks(course.weeks, week, totalWeeks)) {
+                return course;
+            }
+        }
+    }
     for (let i = 0; i < courses.length; i++) {
         if (matchCourseName(courses[i].name, keyword)) return courses[i];
     }
@@ -530,8 +542,7 @@ function coursesForDate(iso, courses, adjustments, totalWeeks, week, termStartIs
     let list = coursesOn(courses, isoWeekday(iso), week, totalWeeks).map(function (course) {
         return Object.assign({}, course);
     });
-    if (!adjustments || !adjustments.length) return list;
-
+    adjustments = adjustments || [];
     for (let i = 0; i < adjustments.length; i++) {
         const adj = adjustments[i];
         if (adj.date === iso) {
@@ -566,7 +577,7 @@ function coursesForDate(iso, courses, adjustments, totalWeeks, week, termStartIs
         const movingIn = adj.action === "move" && adj.target === iso;
         const addingIn = adj.action === "add" && adj.date === iso;
         if (movingIn || addingIn) {
-            const source = findCourseDef(courses, adj.course);
+            const source = findCourseDef(courses, adj.course, adj.date, totalWeeks, termStartIso);
             if (!source) continue;
             const item = Object.assign({}, source);
             if (adj.action === "add" && adj.start !== undefined) {
@@ -580,7 +591,15 @@ function coursesForDate(iso, courses, adjustments, totalWeeks, week, termStartIs
             if (!duplicated) list.push(item);
         }
     }
-    return list.sort(function (left, right) { return left.start - right.start; });
+    const byKey = {};
+    list.forEach(function (course) {
+        const key = [course.name, course.start, course.end].join("|");
+        const prev = byKey[key];
+        if (!prev || (course.src === "ics" && prev.src !== "ics")) byKey[key] = course;
+    });
+    const deduped = [];
+    Object.keys(byKey).forEach(function (key) { deduped.push(byKey[key]); });
+    return deduped.sort(function (left, right) { return left.start - right.start; });
 }
 
 function findNextStudyDay(courses, fromIso, fromWeekday, week, totalWeeks, termEndIso, includeToday,
@@ -911,6 +930,8 @@ function refresh(input) {
     let courses = icsParsed.courses.slice();
     const fromIcs = icsReady;
     const listCourses = readCourses(settings, overrides);
+    courses.forEach(function (course) { course.src = "ics"; });
+    listCourses.forEach(function (course) { course.src = "list"; });
     if (!icsReady) {
         courses = listCourses;
     } else if (courses.length && listCourses.length) {
@@ -919,10 +940,10 @@ function refresh(input) {
         });
         const seen = {};
         courses.forEach(function (course) {
-            seen[[course.name, course.weekday, course.start, course.end].join("|")] = true;
+            seen[[course.name, course.weekday, course.start, course.end, course.weeks].join("|")] = true;
         });
         listCourses.forEach(function (course) {
-            const key = [course.name, course.weekday, course.start, course.end].join("|");
+            const key = [course.name, course.weekday, course.start, course.end, course.weeks].join("|");
             if (!seen[key]) {
                 seen[key] = true;
                 courses.push(course);
