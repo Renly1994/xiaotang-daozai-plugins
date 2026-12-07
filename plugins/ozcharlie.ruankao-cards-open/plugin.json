@@ -23,10 +23,7 @@
   "network": {
     "hosts": ["ruankao.ozranger.top"],
     "sources": [
-      { "key": "pack", "url": "https://ruankao.ozranger.top/pack/cards-v1.json", "credential": "packtoken" }
-    ],
-    "credentials": [
-      { "id": "packtoken", "label": "卡包下载令牌", "header": "X-Pack-Token", "prefix": "" }
+      { "key": "pack", "url": "https://ruankao.ozranger.top/pack/cards-v1.json" }
     ]
   },
   "data": ["cards-sample.json"],
