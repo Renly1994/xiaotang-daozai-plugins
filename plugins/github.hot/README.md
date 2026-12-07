@@ -4,7 +4,7 @@
 
 - 插件 ID：`github.hot`
 - 版本：1.0.1（api: 1 / runtime: js / owner: status）
-- 作者：豆包（可自行改成你的名字）
+- 作者：sujian159
 
 ## 功能
 
@@ -71,12 +71,11 @@ github.hot/
 ├── plugin.json      清单（两个 HTTPS 来源、设置项、状态页布局）
 ├── main.js          海报入口：refresh / action
 ├── cover.png        960×540，217 KiB
-├── mock.json        总榜模拟输入
-├── mock_fresh.json  新星榜模拟输入
-├── mock_stale.json  缓存回退模拟输入
-├── mock_bad.json    坏数据模拟输入
+├── LICENSE          MIT
 └── README.md
 ```
+
+上面四个 mock 用例只留在作者本地，不随插件提交。
 
 ## 许可
 
