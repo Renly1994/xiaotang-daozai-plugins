@@ -363,7 +363,8 @@ function toCanvas(state) {
         nodes.push(
             { text: "还没有站点", at: [16, 30], size: 15, weight: 600, fill: "#F2F5FA" },
             { text: "打开插件设置，添加名字和网址（最多 80 个字符）", at: [16, 50], size: 10, fill: "#7C8798", max_width: 350 },
-            { text: "收藏日期留默认就行，天数从第一次保存那天算", at: [16, 66], size: 9, fill: "#5B6472", max_width: 350 }        );
+            { text: "收藏日期留默认就行，天数从第一次保存那天算", at: [16, 66], size: 9, fill: "#5B6472", max_width: 350 }
+        );
         return { height: height, nodes: nodes };
     }
 
