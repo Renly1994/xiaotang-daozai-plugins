@@ -1,0 +1,46 @@
+{
+  "id": "ozcharlie.ruankao-cards-open",
+  "name": "高项记忆卡·开源版",
+  "author": "OzCharlie",
+  "version": "0.1.0",
+  "api": 1,
+  "runtime": "js",
+  "refreshSeconds": 3600,
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "status",
+  "capabilities": [
+    "status.page",
+    "status.canvas",
+    "action",
+    "island.pinned",
+    "storage",
+    "timer"
+  ],
+  "settings": [],
+  "dataVersion": 1,
+  "permissions": { "source.read": "https" },
+  "network": {
+    "hosts": ["ruankao.ozranger.top"],
+    "sources": [
+      { "key": "pack", "url": "https://ruankao.ozranger.top/pack/cards-v1.json", "credential": "packtoken" }
+    ],
+    "credentials": [
+      { "id": "packtoken", "label": "卡包下载令牌", "header": "X-Pack-Token", "prefix": "" }
+    ]
+  },
+  "data": ["cards-sample.json"],
+  "navigationIcon": {
+    "path": "M4 5H20V19H4Z M4 9H20 M9 9V19",
+    "background": "#0F766E"
+  },
+  "statusLayout": {
+    "components": [
+      { "type": "canvas" },
+      { "type": "metrics", "columns": 2 },
+      { "type": "text" },
+      { "type": "actions" }
+    ],
+    "style": { "accent": "#0F766E", "density": "compact" }
+  }
+}
