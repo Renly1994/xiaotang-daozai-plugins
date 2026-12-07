@@ -1,0 +1,109 @@
+{
+  "id": "xiaofeng.otp-2fa",
+  "name": "两步验证",
+  "author": "xiaofeng",
+  "version": "1.0.0",
+  "api": 1,
+  "runtime": "js",
+  "refreshSeconds": 60,
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "status",
+  "capabilities": [
+    "status.page",
+    "status.canvas",
+    "action",
+    "island.pinned",
+    "settings",
+    "timer"
+  ],
+  "statusLayout": {
+    "components": [
+      {
+        "type": "canvas"
+      }
+    ],
+    "style": {
+      "density": "comfortable",
+      "surface": "plain",
+      "emphasis": "normal"
+    }
+  },
+  "dataVersion": 1,
+  "permissions": {},
+  "settings": [
+    {
+      "key": "accounts",
+      "label": "验证码账户（不填密钥则不显示）",
+      "type": "list",
+      "maxItems": 8,
+      "item": [
+        {
+          "key": "name",
+          "label": "名称",
+          "type": "text",
+          "default": "账户"
+        },
+        {
+          "key": "secret",
+          "label": "Base32 密钥 / otpauth 链接",
+          "type": "text",
+          "default": "在此粘贴密钥"
+        },
+        {
+          "key": "algorithm",
+          "label": "算法",
+          "type": "choice",
+          "default": "SHA1",
+          "choices": [
+            {
+              "value": "SHA1",
+              "label": "SHA1"
+            },
+            {
+              "value": "SHA256",
+              "label": "SHA256"
+            },
+            {
+              "value": "SHA512",
+              "label": "SHA512"
+            }
+          ]
+        },
+        {
+          "key": "digits",
+          "label": "位数",
+          "type": "choice",
+          "default": "6",
+          "choices": [
+            {
+              "value": "6",
+              "label": "6 位"
+            },
+            {
+              "value": "8",
+              "label": "8 位"
+            }
+          ]
+        },
+        {
+          "key": "period",
+          "label": "周期",
+          "type": "choice",
+          "default": "30",
+          "choices": [
+            {
+              "value": "30",
+              "label": "30 秒"
+            },
+            {
+              "value": "60",
+              "label": "60 秒"
+            }
+          ]
+        }
+      ],
+      "default": "[]"
+    }
+  ]
+}
