@@ -421,30 +421,38 @@ function parseAdjustmentLine(rawLine, todayIso) {
             inlineValue = token.slice(prefix.length);
             break;
         }
-        if (/^\d{1,2}:\d{2}(-\d{1,2}:\d{2})?$/.test(token)) {
-            actionIdx = i;
-            action = "time";
-            break;
+    }
+
+    if (actionIdx < 0) {
+        const last = tokens[tokens.length - 1];
+        if (tokens.length >= 3 && /^\d{1,2}:\d{2}(-\d{1,2}:\d{2})?$/.test(last)) {
+            const span = parseAdjTime(last);
+            if (!span) return { bad: line };
+            return {
+                date: date, course: tokens.slice(1, tokens.length - 1).join(" "),
+                action: "time", start: span.start, end: span.end, raw: line
+            };
+        }
+        return null;
+    }
+
+    let timeHint;
+    let courseEnd = actionIdx;
+    if (actionIdx > 1 && /^\d{1,2}:\d{2}(-\d{1,2}:\d{2})?$/.test(tokens[actionIdx - 1])) {
+        const span = parseAdjTime(tokens[actionIdx - 1]);
+        if (span) {
+            timeHint = span.start;
+            courseEnd = actionIdx - 1;
         }
     }
 
-    let courseTokens = [];
-    let value = "";
-    if (actionIdx < 0) {
-        return null;
-    }
-    courseTokens = tokens.slice(1, actionIdx);
-    if (action === "time") {
-        value = tokens[actionIdx] + (tokens[actionIdx + 1] || "");
-    } else if (inlineValue) {
-        value = (inlineValue + " " + tokens.slice(actionIdx + 1).join(" ")).trim();
-    } else {
-        value = tokens.slice(actionIdx + 1).join(" ").trim();
-    }
-    const course = courseTokens.join(" ").trim();
+    const course = tokens.slice(1, courseEnd).join(" ").trim();
     if (!course) return null;
+    const value = (inlineValue + " " + tokens.slice(actionIdx + 1).join(" ")).trim();
 
     const item = { date: date, course: course, raw: line };
+    if (timeHint !== undefined) item.start = timeHint;
+
     if (action === "time" || ADJ_TIME.indexOf(action) >= 0) {
         const span = parseAdjTime(value);
         if (!span) return { bad: line };
@@ -461,7 +469,7 @@ function parseAdjustmentLine(rawLine, todayIso) {
     }
     if (ADJ_MOVE.indexOf(action) >= 0) {
         const span = parseAdjTime(value);
-        if (span) {
+        if (span && item.start === undefined) {
             item.action = "time";
             item.start = span.start;
             item.end = span.end;
@@ -519,23 +527,43 @@ function matchCourseName(name, keyword) {
     return left.indexOf(right) >= 0 || right.indexOf(left) >= 0;
 }
 
-function findCourseDef(courses, keyword, dateIso, totalWeeks, termStartIso) {
-    if (dateIso && termStartIso) {
-        const weekday = isoWeekday(dateIso);
-        const week = weekIndexOfIso(dateIso, termStartIso);
-        for (let i = 0; i < courses.length; i++) {
-            const course = courses[i];
-            if (matchCourseName(course.name, keyword)
-                && course.weekday === weekday
-                && inWeeks(course.weeks, week, totalWeeks)) {
-                return course;
-            }
-        }
+function matchCoursesOnDate(courses, keyword, dateIso, totalWeeks, termStartIso, timeHint) {
+    const found = [];
+    if (!dateIso || !termStartIso) return found;
+    const weekday = isoWeekday(dateIso);
+    const week = weekIndexOfIso(dateIso, termStartIso);
+    for (let i = 0; i < courses.length; i++) {
+        const course = courses[i];
+        if (!matchCourseName(course.name, keyword)) continue;
+        if (course.weekday !== weekday) continue;
+        if (!inWeeks(course.weeks, week, totalWeeks)) continue;
+        if (timeHint !== undefined && course.start !== timeHint) continue;
+        found.push(course);
     }
+    return found;
+}
+
+function findCourseDef(courses, keyword, dateIso, totalWeeks, termStartIso, strict, timeHint) {
+    const found = matchCoursesOnDate(courses, keyword, dateIso, totalWeeks, termStartIso, timeHint);
+    if (strict) {
+        return found.length === 1 ? found[0] : null;
+    }
+    if (found.length) return found[0];
     for (let i = 0; i < courses.length; i++) {
         if (matchCourseName(courses[i].name, keyword)) return courses[i];
     }
     return null;
+}
+
+function countUnmatchedMoves(courses, adjustments, totalWeeks, termStartIso) {
+    let count = 0;
+    for (let i = 0; i < adjustments.length; i++) {
+        const adj = adjustments[i];
+        if (adj.action !== "move") continue;
+        const found = matchCoursesOnDate(courses, adj.course, adj.date, totalWeeks, termStartIso, adj.start);
+        if (found.length !== 1) count++;
+    }
+    return count;
 }
 
 function coursesForDate(iso, courses, adjustments, totalWeeks, week, termStartIso) {
@@ -554,9 +582,14 @@ function coursesForDate(iso, courses, adjustments, totalWeeks, week, termStartIs
                     }
                 });
             } else if (adj.action === "move") {
-                list = list.filter(function (course) {
-                    return !matchCourseName(course.name, adj.course);
-                });
+                const leaving = findCourseDef(courses, adj.course, adj.date, totalWeeks,
+                    termStartIso, true, adj.start);
+                if (leaving) {
+                    list = list.filter(function (course) {
+                        return !(course.name === leaving.name && course.start === leaving.start
+                            && course.end === leaving.end);
+                    });
+                }
             } else if (adj.action === "time") {
                 list.forEach(function (course) {
                     if (matchCourseName(course.name, adj.course)) {
@@ -577,7 +610,9 @@ function coursesForDate(iso, courses, adjustments, totalWeeks, week, termStartIs
         const movingIn = adj.action === "move" && adj.target === iso;
         const addingIn = adj.action === "add" && adj.date === iso;
         if (movingIn || addingIn) {
-            const source = findCourseDef(courses, adj.course, adj.date, totalWeeks, termStartIso);
+            const source = adj.action === "move"
+                ? findCourseDef(courses, adj.course, adj.date, totalWeeks, termStartIso, true, adj.start)
+                : findCourseDef(courses, adj.course, adj.date, totalWeeks, termStartIso, false, adj.start);
             if (!source) continue;
             const item = Object.assign({}, source);
             if (adj.action === "add" && adj.start !== undefined) {
@@ -923,10 +958,7 @@ function refresh(input) {
     const icsReady = icsText !== "";
     const adjParsed = parseAdjustments(settings.adjustments, todayIso);
     const adjustments = adjParsed.list;
-    if (adjParsed.bad.length) {
-        const note = adjParsed.bad.length + " 条调整未识别";
-        sourceNotice = sourceNotice ? sourceNotice + " · " + note : note;
-    }
+
     let courses = icsParsed.courses.slice();
     const fromIcs = icsReady;
     const listCourses = readCourses(settings, overrides);
@@ -951,6 +983,12 @@ function refresh(input) {
         });
     }
     if (icsReady && !courses.length) icsWarnings.push("课表文件中没有本学期课程");
+    const unmatched = countUnmatchedMoves(courses, adjustments, totalWeeks, termStartIso);
+    const problemCount = adjParsed.bad.length + unmatched;
+    if (problemCount) {
+        const note = problemCount + " 条调整未生效";
+        sourceNotice = sourceNotice ? sourceNotice + " · " + note : note;
+    }
     const sourceUnconfigured = !!(src && src.status === "unconfigured");
 
     if (!courses.length) {
