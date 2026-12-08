@@ -989,35 +989,18 @@ function pushArchivePromptBanner(rows, y, prompt) {
   return y + boxH + 8;
 }
 
-function pushEmptyCard(rows, context, authorized) {
+function pushEmptyCard(rows, context, authorized, topY) {
+  const y0 = typeof topY === "number" ? topY : 4;
   if (!authorized) {
     rows.push(
-      { rect: [8, 4, WIDTH - 16, 162], r: 14, fill: "$card" },
-      { circle: [24, 21, 5], fill: "$accent" },
-      { text: "首次连接：完成 HTTPS 授权", at: [35, 25], size: 13, weight: 700, max_width: 320, fill: "$text" },
-      { text: "1. 点「复制地址」，粘贴到授权窗口的地址栏：", at: [18, 44], size: 10, max_width: 348, fill: "$muted" },
-      {
-        rect: [18, 51, WIDTH - 36, 25],
-        r: 8,
-        fill: "$track",
-        stroke: "$accent",
-        width: 1.4,
-        hit: { copy: DEFAULT_API_URL },
-        hover: { opacity: 0.9, lift: 1, hint: "点击复制 DeepSeek 接口地址" }
-      },
-      { text: DEFAULT_API_URL, at: [26, 68], size: 9, weight: 700, max_width: WIDTH - 56, fill: "$text" },
-      {
-        rect: [18, 80, WIDTH - 36, 26],
-        r: 8,
-        fill: PRIMARY_BLUE,
-        hit: { copy: DEFAULT_API_URL },
-        hover: { fill: PRIMARY_BLUE_HOVER, hint: "复制接口地址" }
-      },
-      { text: "复制 DeepSeek 接口地址", at: [WIDTH / 2, 97.5], size: 10.5, weight: 700, align: "center", max_width: WIDTH - 60, fill: "#FFFFFF" },
-      { text: "2. API Key 只填纯 sk-...，勿加 Bearer 和空格", at: [18, 121], size: 10, max_width: 348, fill: "$muted" },
-      { text: "3. 发送携带：提问、近期历史与系统提示词", at: [18, 137], size: 10, max_width: 348, fill: "$muted" },
-      { line: [18, 145, WIDTH - 18, 145], stroke: "$track", width: 1 },
-      { text: "当前模型 " + context.modelBadge + (context.webSearchActive ? "（默认联网）" : "") + " · 换地址需重授权，旧会话保留", at: [18, 160], size: 9.5, weight: 650, max_width: 348, fill: "$accent" }
+      { rect: [8, y0, WIDTH - 16, 132], r: 14, fill: "$card" },
+      { circle: [24, y0 + 17, 5], fill: "$accent" },
+      { text: "首次连接：完成 HTTPS 授权", at: [35, y0 + 21], size: 13, weight: 700, max_width: 320, fill: "$text" },
+      { text: "1. 点上方的「复制地址」，粘贴到授权窗口", at: [18, y0 + 44], size: 10, max_width: 348, fill: "$muted" },
+      { text: "2. API Key 只填纯 sk-...，勿加 Bearer 和空格", at: [18, y0 + 61], size: 10, max_width: 348, fill: "$muted" },
+      { text: "3. 授权后即可直接提问，会话保存在本机", at: [18, y0 + 78], size: 10, max_width: 348, fill: "$muted" },
+      { line: [18, y0 + 91, WIDTH - 18, y0 + 91], stroke: "$track", width: 1 },
+      { text: "当前模型 " + context.modelBadge + (context.webSearchActive ? "（默认联网）" : "") + " · 换地址需重授权，旧会话保留", at: [18, y0 + 111], size: 9.5, weight: 650, max_width: 348, fill: "$accent" }
     );
     return;
   }
@@ -1081,10 +1064,13 @@ function computeBubbleWidth(lines, maxBoxW) {
 }
 
 function pushPendingBubble(rows, y) {
-  rows.push({ circle: [20, y + 14, 10], fill: "$track" });
-  rows.push({ circle: [20, y + 14, 4.5], fill: "$accent" });
-  rows.push({ rect: [36, y, 128, 30], r: 12, fill: "$track" });
-  rows.push({ text: "正在生成回答…", at: [47, y + 19], size: 11.5, max_width: 108, fill: "$accent" });
+  const boxW = 106;
+  const boxH = 30;
+  const dotBase = [20, y + 14];
+  rows.push({ circle: [dotBase[0], dotBase[1], 10], fill: "$track" });
+  rows.push({ circle: [dotBase[0], dotBase[1], 4.5], fill: "$accent", loop: { kind: "pulse", period_ms: 1400 } });
+  rows.push({ rect: [36, y, boxW, boxH], r: 12, fill: "$track" });
+  rows.push({ text: "思考中…", at: [46, y + 19], size: 11.5, max_width: boxW - 20, fill: "$accent" });
   return y + 38;
 }
 
@@ -1460,6 +1446,46 @@ function groupIndexedTurnsNewestFirst(messages) {
   return turns.reverse();
 }
 
+function pushAddressBar(rows, y) {
+  const barH = 24;
+  const btnW = 64;
+  const chipW = WIDTH - 20 - btnW - 8;
+  rows.push({
+    rect: [10, y, chipW, barH],
+    r: 8,
+    fill: "$track",
+    stroke: "$accent",
+    width: 1.3,
+    hit: { copy: DEFAULT_API_URL },
+    hover: { opacity: 0.9, hint: "点击复制 DeepSeek 接口地址" }
+  });
+  rows.push({ text: "接口地址", at: [17, y + 15.5], size: 9, weight: 700, max_width: 40, fill: "$accent" });
+  rows.push({
+    text: DEFAULT_API_URL.replace("https://", ""),
+    at: [53, y + 15.5],
+    size: 8.5,
+    max_width: chipW - 48,
+    fill: "$text"
+  });
+  rows.push({
+    rect: [10 + chipW + 8, y, btnW, barH],
+    r: 8,
+    fill: PRIMARY_BLUE,
+    hit: { copy: DEFAULT_API_URL },
+    hover: { fill: PRIMARY_BLUE_HOVER, hint: "复制接口地址" }
+  });
+  rows.push({
+    text: "复制地址",
+    at: [10 + chipW + 8 + btnW / 2, y + 15.5],
+    size: 9.5,
+    weight: 700,
+    align: "center",
+    max_width: btnW - 8,
+    fill: "#FFFFFF"
+  });
+  return y + barH + 8;
+}
+
 function buildChatCanvas(state, context, authorized, nodes, nowSec) {
   const rows = [];
   const binds = {};
@@ -1475,7 +1501,8 @@ function buildChatCanvas(state, context, authorized, nodes, nowSec) {
 
   if (state.messages.length === 0) {
     if (!authorized) {
-      pushEmptyCard(rows, context, false);
+      const barEnd = pushAddressBar(rows, y);
+      pushEmptyCard(rows, context, false, barEnd);
     } else if (state.error && isSoftErrorKind(state.errorKind)) {
       pushEmptyCard(rows, context, true);
       y = pushSoftHint(rows, y, state);
@@ -1486,6 +1513,9 @@ function buildChatCanvas(state, context, authorized, nodes, nowSec) {
     }
     if (state.pending) y = pushPendingBubble(rows, y);
   } else {
+    if (!authorized) {
+      y = pushAddressBar(rows, y);
+    }
     if (state.error) {
       y = isSoftErrorKind(state.errorKind) ? pushSoftHint(rows, y, state) : pushErrorBanner(rows, y, state);
     }
@@ -1534,7 +1564,7 @@ function buildChatCanvas(state, context, authorized, nodes, nowSec) {
             cachedFullWrap = wrap(message.content, MAX_AI_BUBBLE_W - BUBBLE_PAD_X, 11.5, MAX_BUBBLE_LINES);
             willBePartial = cachedFullWrap.truncated;
           }
-          toggleLabel = isExpanded ? "收起" : (willBePartial ? "展开保留部分" : "显示全文");
+          toggleLabel = isExpanded ? "收起" : "展开即可";
         }
 
         const overhead = hint.length + toggleLabel.length;
@@ -1648,7 +1678,8 @@ function buildChatCanvas(state, context, authorized, nodes, nowSec) {
           }
           y += boxH;
           if (item.isLong) {
-            const toggleW = item.isExpanded ? 46 : (charLength(item.toggleLabel) > 4 ? 80 : 64);
+            const labelChars = charLength(item.toggleLabel);
+            const toggleW = Math.max(46, Math.min(96, Math.ceil(labelChars * 9.5) + 20));
             rows.push({
               rect: [boxX, y + 4, toggleW, 20],
               r: 8,
@@ -2230,9 +2261,10 @@ function action(input) {
   if (actId === "ask") {
     const form = act.form || {};
     const prompt = text(form.prompt, 200);
-    // 上一次请求仍在进行中：不并发提交，也不清掉正在等待的消息。
+    // 上一次请求仍在进行中：不并发提交。
+    // 注意：这里绝不能把 prompt 回填到 state.draft。宿主 form 草稿被丢弃后会回退到
+    // status.fields[].value，而该值正是 state.draft，一旦回填就会让输入框重现刚发出去的文字。
     if (state.pending) {
-      if (prompt && !state.draft) state.draft = prompt;
       state.error = "上一条回答还在生成，请稍候再发送";
       state.errorKind = "busy";
       return render(state, context, authorized, nowSec);
