@@ -1,15 +1,16 @@
 # GitHub 热榜 · 岛仔插件
 
-在岛仔的「状态详情」页里看 GitHub 上正在变热的开源项目：总榜看全站 star 最高的仓库，今日榜看今天新建的仓库，本月榜看本月新建的仓库。点任意一行直接在浏览器打开仓库。
+在岛仔的「状态详情」页里看 GitHub 上正在变热的开源项目：总榜看全站 star 最高的仓库，今日榜看今天新建的仓库，近 7 天榜看最近一周新建的仓库，本月榜看本月新建的仓库。点任意一行直接在浏览器打开仓库。
 
 - 插件 ID：`github.hot`
-- 版本：1.1.0（api: 1 / runtime: js / owner: status）
+- 版本：1.2.0（api: 1 / runtime: js / owner: status）
 - 作者：sujian159
 
 ## 功能
 
 - **总榜**：全站 star 前 15 的仓库（`stars:>30000`，按 star 降序）。
 - **今日榜**：当天 00:00（UTC）之后创建的仓库，按 star 降序。
+- **近 7 天榜**：创建时间在最近 7 天内的仓库，按 star 降序；窗口按每次刷新时刻滚动，过一天自动往前滑一天。
 - **本月榜**：当月 1 日 00:00（UTC）之后创建的仓库，按 star 降序。
 - 每行显示排名、`owner/repo`、语言 + 一句简介、star 数；第一名用 GitHub 绿标出来。
 - 岛上常驻位显示第一名仓库名（可在设置里关掉）。
@@ -22,22 +23,33 @@
 ```
 https://api.github.com/search/repositories?q=stars:%3E30000&sort=stars&order=desc&per_page=15
 https://api.github.com/search/repositories?q=created:%3E%3D{time.dayStartIso}&sort=stars&order=desc&per_page=15
-https://api.github.com/search/repositories?q=created:%3E%3D{time.monthStartIso}&sort=stars&order=desc&per_page=15
+https://api.github.com/search/repositories?q=created:%3E%3D{time.monthStartIso}&sort=stars&order=desc&per_page=40
 ```
 
 - 后两条地址里的 `{time.dayStartIso}`、`{time.monthStartIso}` 由宿主在每轮取数时展开成「当天 00:00 UTC」「当月 1 日 00:00 UTC」，所以过了零点、跨月都自动往后走，不用改版本。
 - 不读任何私有数据，不需要令牌，也不读你的 GitHub 账号。
 - 未登录的 GitHub Search API 限流约每分钟 10 次、每小时 60 次；插件按 30 分钟一轮取数，远低于上限。真被限流时底注会显示缓存时间，下一轮自动恢复。
 
+### 「近 7 天」为什么不是第四条来源
+
+宿主目前只提供 `{time.dayStartIso}`、`{time.monthStartIso}`、`{time.nowIso}`（含 Unix 形式）三种时间占位符，**没有「一周起点」，也不支持日期算术**，而 `network.sources` 最多三条。
+
+所以近 7 天榜没有单独开来源，而是：
+
+1. 「本月」来源取 `per_page=40`，拿到本月新建仓库的池子；
+2. 插件里按每条仓库的 `created_at` 现算 `刷新时刻 − 7 天` 过滤，再按 star 排序。
+
+这样窗口是真滚动的，过了零点和跨月都不需要改版本。已知边界：每月 1–7 日「本月池」本身就是 7 天内，结果与真实近 7 天完全一致；月中之后只在「本月 star 前 40」里筛，极少数 7 天内新建但没挤进本月前 40 的仓库会漏掉。
+
 ## 设置项
 
 | 设置 | 说明 | 默认 |
 | --- | --- | --- |
-| 默认榜单 | 总榜 / 今日榜 / 本月榜 | 总榜 |
+| 默认榜单 | 总榜 / 今日榜 / 近 7 天榜 / 本月榜 | 总榜 |
 | 列表显示条数 | 3 到 7 条（画布高度按条数自适应） | 7 |
 | 在岛上常驻显示第一名 | 关闭后岛上不显示常驻位 | 开 |
 
-详情页顶部的「总榜 / 今日 / 本月」三个小标签也能直接切换，切换结果会记住。
+详情页顶部的「总榜 / 今日 / 近7天 / 本月」四个小标签也能直接切换，切换结果会记住。
 
 ## 安装与试装
 
@@ -51,13 +63,14 @@ https://api.github.com/search/repositories?q=created:%3E%3D{time.monthStartIso}&
 
 ## 校验结果
 
-命令行校验（`daozai.exe --plugin-test`），五个用例返回码均为 `0`：
+命令行校验（`daozai.exe --plugin-test`），七个用例返回码均为 `0`：
 
 | 用例 | 输入 | 结果 |
 | --- | --- | --- |
 | 未授权 | 默认空输入 | `idle`，提示去授权数据源 |
 | 正常总榜 | `mock.json`（真实 Search API 返回，7 条） | `succeeded`，#1 `codecrafters-io/build-your-own-x ★56.8万` |
 | 今日榜 | `mock_day.json` | `succeeded`，标签「GitHub 今日榜」，底注「今天新建的仓库」 |
+| 近 7 天榜 | `mock_week.json`（本月池里混入 8 天前、16 天前的仓库） | `succeeded`，标签「GitHub 近 7 天榜」，只留 7 天内的仓库 |
 | 本月榜 | `mock_month.json` | `succeeded`，标签「GitHub 本月榜」，底注「本月新建的仓库」 |
 | 取数失败 + 有缓存 | `mock_stale.json` | `succeeded`，底注「显示 … 的缓存」，列表按 star 重排 |
 | 返回不是 JSON | `mock_bad.json` | `offline`，底注「接口返回的内容不是 JSON…」 |
@@ -66,6 +79,8 @@ https://api.github.com/search/repositories?q=created:%3E%3D{time.monthStartIso}&
 C:\Users\Admin\AppData\Local\Programs\Daozai\daozai.exe --plugin-test <本目录>\plugin.json
 C:\Users\Admin\AppData\Local\Programs\Daozai\daozai.exe --plugin-test <本目录>\plugin.json --input <本目录>\mock.json
 ```
+
+另外用宿主实机抓到的一轮真实数据（本月 40 条）跑过近 7 天用例，能正确剔除 7 天前的仓库并排出前 7 名。
 
 ## 文件
 

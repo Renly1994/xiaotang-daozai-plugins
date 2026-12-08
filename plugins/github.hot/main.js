@@ -2,13 +2,16 @@
 // 三路只读来源都由宿主授权取数，插件不自己发请求：
 //   top   —— 全站总榜（stars:>30000，按 star 降序，前 15）
 //   day   —— 今日榜（created:>={time.dayStartIso}，宿主按当天 00:00 UTC 展开）
-//   month —— 本月榜（created:>={time.monthStartIso}，宿主按当月 1 日 00:00 UTC 展开）
+//   month —— 本月新建（created:>={time.monthStartIso}，宿主按当月 1 日 00:00 UTC 展开，取前 40 条）
+// 宿主只有「当天 / 当月 / 此刻」三种时间占位符，没有「一周起点」，也不支持日期算术，
+// 所以「近 7 天」由本月这批新仓在本地按 created_at 过滤出来，滚动窗口跟着每次刷新走。
 // 每次调用从头运行，需要留住的数据写进返回的 storage；取数失败时回退到上一次的缓存。
 
 const W = 387;
-const CACHE_VERSION = 2;
+const CACHE_VERSION = 3;
 const ACCENT = "#2DA44E";
 const RED = "#E05B4F";
+const WEEK_MS = 7 * 86400000;
 
 // ── 画布尺寸（4 的倍数，左右留白 12）：7 行时总高 330，在宿主 360 上限内 ──
 // 宿主已经在页面顶部画了「GitHub 热榜」大标题，画布不再重复，直接从榜单切换开始排
@@ -25,11 +28,12 @@ const T_NAME = 12;
 const T_META = 10;
 const T_RANK = 11;
 
-// 三个榜单依次对应三条只读来源；时间窗口写在来源地址里，由宿主在每次取数时展开，
-// 插件本身不拼日期，所以过了零点、跨月都自动跟着走，不需要提版本
+// 四个榜单：总榜、今日、近 7 天、本月。前三个窗口都能从三条来源推出来，
+// 时间窗口写在来源地址里由宿主展开，插件本身不拼日期，过了零点、跨月都自动跟着走
 const RANKS = [
   { key: "top", tab: "tab-top", label: "总榜", title: "GitHub 总榜", foot: "点任意一行在浏览器打开仓库" },
   { key: "day", tab: "tab-day", label: "今日", title: "GitHub 今日榜", foot: "今天新建的仓库，按 star 排序" },
+  { key: "week", tab: "tab-week", label: "近7天", title: "GitHub 近 7 天榜", foot: "近 7 天新建的明星仓库，按 star 排序" },
   { key: "month", tab: "tab-month", label: "本月", title: "GitHub 本月榜", foot: "本月新建的仓库，按 star 排序" }
 ];
 
@@ -91,6 +95,11 @@ function hhmm(ms, offMin) {
   return (h < 10 ? "0" : "") + h + ":" + (m < 10 ? "0" : "") + m;
 }
 
+function msOf(v) {
+  const t = Date.parse(String(v || ""));
+  return isFinite(t) ? t : 0;
+}
+
 // ── 画布图元小工具 ──
 function text(value, x, y, size, options) {
   return Object.assign({ text: String(value), at: [x, y], size: size }, options || {});
@@ -109,7 +118,7 @@ function repoUrl(raw, full) {
   return "https://github.com/" + full;
 }
 
-function normalize(list) {
+function normalize(list, cap) {
   const out = [];
   for (let i = 0; i < list.length; i++) {
     const it = list[i] || {};
@@ -121,34 +130,50 @@ function normalize(list) {
       stars: Math.max(0, Number(it.stargazers_count) || 0),
       lang: clip(oneLine(it.language || ""), 10),
       desc: clip(oneLine(it.description || ""), 30),
-      url: repoUrl(it.html_url, full)
+      url: repoUrl(it.html_url, full),
+      // 近 7 天榜要按创建时间再筛一次，这条得留着
+      created: msOf(it.created_at || it.createdAt)
     });
   }
   out.sort(function (a, b) { return b.stars - a.stars; });
-  return out.slice(0, 12);
+  return out.slice(0, cap || 12);
 }
 
-function readSource(src) {
-  if (!src || typeof src !== "object") return { items: [], error: "unconfigured" };
-  if (src.status === "unconfigured") return { items: [], error: "unconfigured" };
+function readSource(src, cap) {
+  if (!src || typeof src !== "object") return { items: [], error: "unconfigured", ok: false };
+  if (src.status === "unconfigured") return { items: [], error: "unconfigured", ok: false };
   const body = typeof src.text === "string" ? src.text : "";
   if (src.status === "ready" && body.trim()) {
     let parsed = null;
     try {
       parsed = JSON.parse(body);
     } catch (e) {
-      return { items: [], error: "接口返回的内容不是 JSON，可能被网络劫持或代理改写" };
+      return { items: [], error: "接口返回的内容不是 JSON，可能被网络劫持或代理改写", ok: false };
     }
     const raw = parsed && parsed.items ? parsed.items : (Array.isArray(parsed) ? parsed : null);
     if (!raw) {
       const msg = oneLine(parsed && parsed.message);
-      return { items: [], error: msg ? clip("接口返回：" + msg, 60) : "接口返回格式不对" };
+      return { items: [], error: msg ? clip("接口返回：" + msg, 60) : "接口返回格式不对", ok: false };
     }
-    const items = normalize(raw);
-    return { items: items, error: items.length ? "" : "接口没有返回可用的仓库" };
+    const items = normalize(raw, cap);
+    return { items: items, error: items.length ? "" : "接口没有返回可用的仓库", ok: true };
   }
   const msg = oneLine(src.message);
-  return { items: [], error: msg ? clip("接口返回：" + msg, 60) : "数据源暂不可用，宿主会自动重试" };
+  return { items: [], error: msg ? clip("接口返回：" + msg, 60) : "数据源暂不可用，宿主会自动重试", ok: false };
+}
+
+// 近 7 天：从本月这批新仓里，留下创建时间在最近 7 天内的，再按 star 排序
+function weekOf(items, refMs) {
+  const ref = Number(refMs) || 0;
+  if (!ref) return items.slice(0, 12);
+  const cut = ref - WEEK_MS;
+  const out = [];
+  for (let i = 0; i < items.length; i++) {
+    const t = Number(items[i].created) || 0;
+    if (t && t >= cut && t <= ref + WEEK_MS) out.push(items[i]);
+  }
+  out.sort(function (a, b) { return (Number(b.stars) || 0) - (Number(a.stars) || 0); });
+  return out.slice(0, 12);
 }
 
 function cacheOf(v) {
@@ -173,7 +198,7 @@ function buildCanvas(state) {
   for (let i = 0; i < tabs.length; i++) {
     const t = tabs[i];
     const on = state.rank === t.key;
-    const tabW = 52;
+    const tabW = 48;
     nodes.push(rect(tx, TAB_Y, tabW, TAB_H, 6, on ? ACCENT : "$track",
       { hover: { fill: on ? ACCENT : "$card" }, hit: { action: t.tab } }));
     nodes.push(text(t.label, tx + tabW / 2, TAB_Y + 13, T_META,
@@ -240,11 +265,35 @@ function refresh(input) {
   const rawCount = Number(settings.count);
   const count = Math.min(MAX_ROWS, Math.max(MIN_ROWS, Math.round(isFinite(rawCount) && rawCount > 0 ? rawCount : MAX_ROWS)));
 
-  const cur = readSource(sources[rank]);
+  const srcTop = readSource(sources.top, 12);
+  const srcDay = readSource(sources.day, 12);
+  const srcMonth = readSource(sources.month, 40);
+  const weekItems = weekOf(srcMonth.items, now);
 
-  // 缓存按榜单分开存：切到另一榜时不会拿上一榜的数据冒充
-  const cacheKey = rank;
-  const oldCache = cacheOf(storage[cacheKey]);
+  const live = {
+    top: { items: srcTop.items, error: srcTop.error, ok: srcTop.ok },
+    day: { items: srcDay.items, error: srcDay.error, ok: srcDay.ok },
+    month: { items: srcMonth.items, error: srcMonth.error, ok: srcMonth.ok },
+    week: {
+      items: weekItems,
+      error: weekItems.length ? "" : (srcMonth.ok ? "近 7 天还没有排进本月前列的新仓" : srcMonth.error),
+      ok: srcMonth.ok
+    }
+  };
+
+  // 缓存：top / day / month 各存一份原始来源；week 不单独存，读缓存时按月缓存那一刻重算
+  const oldTop = cacheOf(storage.top);
+  const oldDay = cacheOf(storage.day);
+  const oldMonth = cacheOf(storage.month);
+  const cached = {
+    top: oldTop,
+    day: oldDay,
+    month: oldMonth,
+    week: oldMonth ? { at: oldMonth.at, items: weekOf(oldMonth.items, oldMonth.at || now) } : null
+  };
+
+  const cur = live[rank] || { items: [], error: "", ok: false };
+  const oldCache = cached[rank];
 
   let items = cur.items;
   let at = 0;
@@ -253,18 +302,21 @@ function refresh(input) {
 
   if (items.length) {
     at = advancing ? now : (oldCache ? oldCache.at : now);
-  } else if (oldCache && error !== "unconfigured") {
+  } else if (oldCache && !cur.ok && error !== "unconfigured") {
+    // 只有这一路真的取数失败才回退缓存；取到但结果为空是正常的，别拿旧数据冒充
     items = oldCache.items;
     at = oldCache.at;
     stale = true;
+    error = "";
   }
 
-  const nextCache = { at: at, items: items };
-  const store = {};
-  for (let i = 0; i < RANKS.length; i++) {
-    const k = RANKS[i].key;
-    const c = k === rank ? nextCache : cacheOf(storage[k]);
-    store[k] = c || { at: 0, items: [] };
+  function bucketOf(key) {
+    const liveOne = live[key];
+    if (liveOne.ok && liveOne.items.length) {
+      return { at: advancing ? now : (cached[key] ? cached[key].at : now), items: liveOne.items };
+    }
+    if (cached[key]) return cached[key];
+    return { at: 0, items: [] };
   }
 
   // 没授权时用 idle：那是「还没配」，不是「连不上」
@@ -313,9 +365,9 @@ function refresh(input) {
       v: CACHE_VERSION,
       rank: rank,
       rankSetting: settingRank,
-      top: store.top,
-      day: store.day,
-      month: store.month
+      top: bucketOf("top"),
+      day: bucketOf("day"),
+      month: bucketOf("month")
     }
   };
 }
