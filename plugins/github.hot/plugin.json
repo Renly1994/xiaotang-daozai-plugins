@@ -2,7 +2,7 @@
   "id": "github.hot",
   "name": "GitHub 热榜",
   "author": "sujian159",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",
@@ -63,11 +63,15 @@
         },
         {
           "value": "week",
-          "label": "近 7 天榜（近 7 天新建）"
+          "label": "近 7 天榜（本月候选里的近 7 天新建）"
         },
         {
           "value": "month",
           "label": "本月榜（本月新建）"
+        },
+        {
+          "value": "fresh",
+          "label": "新星榜（1.0.x 旧选项，现对应本月榜）"
         }
       ]
     },

@@ -8,7 +8,7 @@
 // 每次调用从头运行，需要留住的数据写进返回的 storage；取数失败时回退到上一次的缓存。
 
 const W = 387;
-const CACHE_VERSION = 3;
+const CACHE_VERSION = 4;
 const ACCENT = "#2DA44E";
 const RED = "#E05B4F";
 const WEEK_MS = 7 * 86400000;
@@ -33,9 +33,14 @@ const T_RANK = 11;
 const RANKS = [
   { key: "top", tab: "tab-top", label: "总榜", title: "GitHub 总榜", foot: "点任意一行在浏览器打开仓库" },
   { key: "day", tab: "tab-day", label: "今日", title: "GitHub 今日榜", foot: "今天新建的仓库，按 star 排序" },
-  { key: "week", tab: "tab-week", label: "近7天", title: "GitHub 近 7 天榜", foot: "近 7 天新建的明星仓库，按 star 排序" },
+  { key: "week", tab: "tab-week", label: "近7天", title: "GitHub 近 7 天榜", foot: "近 7 天新建的仓库，按 star 排序" },
   { key: "month", tab: "tab-month", label: "本月", title: "GitHub 本月榜", foot: "本月新建的仓库，按 star 排序" }
 ];
+
+// 1.0.1 有「新星榜」（2026 年新建的高星仓库，rank=fresh），新版没有这条路了。
+// 但设置值必须继续认，否则宿主校验已存设置时会判成「设置被改动」而拒绝原地升级。
+// 语义上最接近的是本月榜，所以渲染、常驻位、缓存都按月榜走，界面上不再单独暴露 fresh 之外的旧路。
+const LEGACY_RANK = { fresh: "month" };
 
 function rankMeta(key) {
   for (let i = 0; i < RANKS.length; i++) {
@@ -45,8 +50,9 @@ function rankMeta(key) {
 }
 
 function validRank(key) {
+  const k = LEGACY_RANK[key] || key;
   for (let i = 0; i < RANKS.length; i++) {
-    if (RANKS[i].key === key) return key;
+    if (RANKS[i].key === k) return k;
   }
   return "top";
 }
@@ -176,6 +182,13 @@ function weekOf(items, refMs) {
   return out.slice(0, 12);
 }
 
+// 本月 1 日 00:00 UTC。月初的头 7 天里，「本月」池本身就在 7 天窗口内，候选范围是完整的；
+// 过了这几天，候选只覆盖「本月 star 前 40」，界面上必须说清楚这是本月候选里的近 7 天
+function monthStartMs(ms) {
+  const d = new Date(Number(ms) || 0);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1);
+}
+
 function cacheOf(v) {
   if (!v || typeof v !== "object" || !Array.isArray(v.items)) return null;
   const items = v.items.filter(function (it) {
@@ -235,6 +248,10 @@ function buildCanvas(state) {
   }
 
   let foot = state.note ? clip(state.note, 30) : rankMeta(state.rank).foot;
+  // 近 7 天榜在月中之后只覆盖「本月 star 前 40」，底注要写明候选范围，别让人以为是全站近 7 天
+  if (!state.note && state.rank === "week" && !state.weekExact) {
+    foot = "本月 star 前 40 里的近 7 天新仓";
+  }
   nodes.push(text(foot, GUTTER, footY + 14, T_META,
     { fill: state.note && state.stale ? "#E8A15C" : "$muted", max_width: W - GUTTER * 2 }));
 
@@ -269,6 +286,7 @@ function refresh(input) {
   const srcDay = readSource(sources.day, 12);
   const srcMonth = readSource(sources.month, 40);
   const weekItems = weekOf(srcMonth.items, now);
+  const weekExact = now ? monthStartMs(now) >= now - WEEK_MS : true;
 
   const live = {
     top: { items: srcTop.items, error: srcTop.error, ok: srcTop.ok },
@@ -276,7 +294,7 @@ function refresh(input) {
     month: { items: srcMonth.items, error: srcMonth.error, ok: srcMonth.ok },
     week: {
       items: weekItems,
-      error: weekItems.length ? "" : (srcMonth.ok ? "近 7 天还没有排进本月前列的新仓" : srcMonth.error),
+      error: weekItems.length ? "" : (srcMonth.ok ? "本月候选（star 前 40）里没有近 7 天的新仓" : srcMonth.error),
       ok: srcMonth.ok
     }
   };
@@ -319,10 +337,11 @@ function refresh(input) {
     return { at: 0, items: [] };
   }
 
-  // 没授权时用 idle：那是「还没配」，不是「连不上」
+  // 没授权时用 idle：那是「还没配」，不是「连不上」；
+  // 来源健康、只是这一格暂时没内容（比如近 7 天确实没有新仓）算 succeeded，别误报成 offline
   let stateName = "succeeded";
   if (!items.length) {
-    stateName = error === "unconfigured" ? "idle" : "offline";
+    stateName = error === "unconfigured" ? "idle" : (cur.ok ? "succeeded" : "offline");
   }
 
   let note = "";
@@ -340,7 +359,7 @@ function refresh(input) {
   else if (first) summary = "#1 " + first.full + " ★" + fmtNum(first.stars);
   else summary = error === "unconfigured" ? "待授权数据源" : (error ? clip(error, 30) : "暂无数据");
 
-  const label = rankMeta(rank).title;
+  const label = rank === "week" && !weekExact ? "GitHub 近 7 天榜（本月候选）" : rankMeta(rank).title;
   const showPin = String(settings.pin_first === undefined ? "true" : settings.pin_first) !== "false";
 
   return {
@@ -358,6 +377,7 @@ function refresh(input) {
       error: error,
       note: note,
       stale: stale,
+      weekExact: weekExact,
       tzOff: tzOff
     }),
     pinned: showPin && first ? { text: "GitHub 热榜", value: clip(first.name, 24) } : null,
