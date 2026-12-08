@@ -1,11 +1,12 @@
 // GitHub 热榜 · 岛仔插件（api: 1 / runtime: js / owner: status）
-// 两路只读来源都由宿主授权取数，插件不自己发请求：
-//   top   —— 全站 star 总榜（stars:>30000，按 star 降序，前 12）
-//   fresh —— 新星榜（2026-06-01 之后创建、star>200，按 star 降序，前 12）
+// 三路只读来源都由宿主授权取数，插件不自己发请求：
+//   top   —— 全站总榜（stars:>30000，按 star 降序，前 15）
+//   day   —— 今日榜（created:>={time.dayStartIso}，宿主按当天 00:00 UTC 展开）
+//   month —— 本月榜（created:>={time.monthStartIso}，宿主按当月 1 日 00:00 UTC 展开）
 // 每次调用从头运行，需要留住的数据写进返回的 storage；取数失败时回退到上一次的缓存。
 
 const W = 387;
-const CACHE_VERSION = 1;
+const CACHE_VERSION = 2;
 const ACCENT = "#2DA44E";
 const RED = "#E05B4F";
 
@@ -24,7 +25,27 @@ const T_NAME = 12;
 const T_META = 10;
 const T_RANK = 11;
 
-const FRESH_WINDOW = "2026-06-01";
+// 三个榜单依次对应三条只读来源；时间窗口写在来源地址里，由宿主在每次取数时展开，
+// 插件本身不拼日期，所以过了零点、跨月都自动跟着走，不需要提版本
+const RANKS = [
+  { key: "top", tab: "tab-top", label: "总榜", title: "GitHub 总榜", foot: "点任意一行在浏览器打开仓库" },
+  { key: "day", tab: "tab-day", label: "今日", title: "GitHub 今日榜", foot: "今天新建的仓库，按 star 排序" },
+  { key: "month", tab: "tab-month", label: "本月", title: "GitHub 本月榜", foot: "本月新建的仓库，按 star 排序" }
+];
+
+function rankMeta(key) {
+  for (let i = 0; i < RANKS.length; i++) {
+    if (RANKS[i].key === key) return RANKS[i];
+  }
+  return RANKS[0];
+}
+
+function validRank(key) {
+  for (let i = 0; i < RANKS.length; i++) {
+    if (RANKS[i].key === key) return key;
+  }
+  return "top";
+}
 const SOURCE_LABEL = "api.github.com";
 // QuickJS 里 Date 拿不到本机时区，靠宿主给的 input.tz 补；再不行按东八区算
 const FALLBACK_TZ_MIN = 480;
@@ -147,17 +168,14 @@ function buildCanvas(state) {
   const rows = state.items.slice(0, state.count);
   const footY = LIST_TOP + state.count * ROW + FOOT_GAP;
 
-  const tabs = [
-    { id: "tab-top", key: "top", label: "总榜" },
-    { id: "tab-fresh", key: "fresh", label: "新星" }
-  ];
+  const tabs = RANKS;
   let tx = GUTTER;
   for (let i = 0; i < tabs.length; i++) {
     const t = tabs[i];
     const on = state.rank === t.key;
     const tabW = 52;
     nodes.push(rect(tx, TAB_Y, tabW, TAB_H, 6, on ? ACCENT : "$track",
-      { hover: { fill: on ? ACCENT : "$card" }, hit: { action: t.id } }));
+      { hover: { fill: on ? ACCENT : "$card" }, hit: { action: t.tab } }));
     nodes.push(text(t.label, tx + tabW / 2, TAB_Y + 13, T_META,
       { align: "center", weight: on ? 700 : 500, fill: on ? "#FFFFFF" : "$muted" }));
     tx += tabW + 6;
@@ -191,8 +209,7 @@ function buildCanvas(state) {
       { fill: "$muted", max_width: W - 32 - GUTTER - 76 }));
   }
 
-  let foot = state.note ? clip(state.note, 30)
-    : (state.rank === "fresh" ? "创建于 " + FRESH_WINDOW + " 之后的仓库" : "点任意一行在浏览器打开仓库");
+  let foot = state.note ? clip(state.note, 30) : rankMeta(state.rank).foot;
   nodes.push(text(foot, GUTTER, footY + 14, T_META,
     { fill: state.note && state.stale ? "#E8A15C" : "$muted", max_width: W - GUTTER * 2 }));
 
@@ -211,23 +228,22 @@ function refresh(input) {
   const advancing = !actionId || actionId === "refresh";
 
   // 设置改了就以设置为准；没改过才沿用用户上次点的榜单
-  const settingRank = settings.rank === "fresh" ? "fresh" : "top";
+  const settingRank = validRank(settings.rank);
   let rank = settingRank;
-  if (storage.rankSetting === settingRank && (storage.rank === "top" || storage.rank === "fresh")) {
-    rank = storage.rank;
+  if (storage.rankSetting === settingRank && validRank(storage.rank)) {
+    rank = validRank(storage.rank);
   }
-  if (actionId === "tab-top") rank = "top";
-  if (actionId === "tab-fresh") rank = "fresh";
+  for (let i = 0; i < RANKS.length; i++) {
+    if (actionId === RANKS[i].tab) rank = RANKS[i].key;
+  }
 
   const rawCount = Number(settings.count);
   const count = Math.min(MAX_ROWS, Math.max(MIN_ROWS, Math.round(isFinite(rawCount) && rawCount > 0 ? rawCount : MAX_ROWS)));
 
-  const topSrc = readSource(sources.top);
-  const freshSrc = readSource(sources.fresh);
-  const cur = rank === "fresh" ? freshSrc : topSrc;
+  const cur = readSource(sources[rank]);
 
   // 缓存按榜单分开存：切到另一榜时不会拿上一榜的数据冒充
-  const cacheKey = rank === "fresh" ? "fresh" : "top";
+  const cacheKey = rank;
   const oldCache = cacheOf(storage[cacheKey]);
 
   let items = cur.items;
@@ -244,8 +260,12 @@ function refresh(input) {
   }
 
   const nextCache = { at: at, items: items };
-  const nextTop = rank === "top" ? nextCache : cacheOf(storage.top);
-  const nextFresh = rank === "fresh" ? nextCache : cacheOf(storage.fresh);
+  const store = {};
+  for (let i = 0; i < RANKS.length; i++) {
+    const k = RANKS[i].key;
+    const c = k === rank ? nextCache : cacheOf(storage[k]);
+    store[k] = c || { at: 0, items: [] };
+  }
 
   // 没授权时用 idle：那是「还没配」，不是「连不上」
   let stateName = "succeeded";
@@ -268,7 +288,7 @@ function refresh(input) {
   else if (first) summary = "#1 " + first.full + " ★" + fmtNum(first.stars);
   else summary = error === "unconfigured" ? "待授权数据源" : (error ? clip(error, 30) : "暂无数据");
 
-  const label = rank === "fresh" ? "GitHub 新星榜" : "GitHub 总榜";
+  const label = rankMeta(rank).title;
   const showPin = String(settings.pin_first === undefined ? "true" : settings.pin_first) !== "false";
 
   return {
@@ -293,8 +313,9 @@ function refresh(input) {
       v: CACHE_VERSION,
       rank: rank,
       rankSetting: settingRank,
-      top: nextTop || { at: 0, items: [] },
-      fresh: nextFresh || { at: 0, items: [] }
+      top: store.top,
+      day: store.day,
+      month: store.month
     }
   };
 }
