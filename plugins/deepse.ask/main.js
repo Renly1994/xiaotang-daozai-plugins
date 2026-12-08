@@ -1564,7 +1564,7 @@ function buildChatCanvas(state, context, authorized, nodes, nowSec) {
             cachedFullWrap = wrap(message.content, MAX_AI_BUBBLE_W - BUBBLE_PAD_X, 11.5, MAX_BUBBLE_LINES);
             willBePartial = cachedFullWrap.truncated;
           }
-          toggleLabel = isExpanded ? "收起" : "展开即可";
+          toggleLabel = isExpanded ? "收起" : "展开";
         }
 
         const overhead = hint.length + toggleLabel.length;

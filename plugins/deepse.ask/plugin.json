@@ -2,7 +2,7 @@
   "id": "deepse.ask",
   "name": "为什么不问一问神奇deepseek",
   "author": "布拉德狗蛋",
-  "version": "1.0.10",
+  "version": "1.0.11",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",
