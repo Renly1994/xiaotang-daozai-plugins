@@ -1,5 +1,6 @@
-// 岛仔插件：两步验证码（TOTP）。纯 JavaScript 实现 SHA1/SHA256/SHA512 + HMAC，
-// 不依赖宿主加密接口，密钥只留在本机插件设置里。
+// 岛仔插件：两步验证码（TOTP）。纯 JavaScript 实现 SHA1/SHA256/SHA512 + HMAC + PBKDF2，
+// 密钥（Base32 明文）经密钥文件派生加密后只以密文形式存在插件 storage 里。
+// 派生用的密钥由用户在「授权数据源」指定的本地密钥文件提供，不写进插件数据。
 
 const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 const K512 = [
@@ -303,6 +304,278 @@ function hotp(algorithm, key, counter, digits) {
     return String(code).padStart(digits, "0");
 }
 
+// —— 插件侧加密层 ——
+// 宿主不提供 crypto、随机数、密码类设置项，也没有凭据通道，所以这里全部用纯 JS 实现：
+//   密钥：不落盘，由用户在「授权数据源」里指定的本地密钥文件提供（source.read: file）
+//   派生：PBKDF2-HMAC-SHA256 单轮 + 随机盐（输出 32 字节，再拆成加密键与校验键）
+//   加密：HMAC-SHA256 计数器密钥流与明文异或
+//   完整性：HMAC-SHA256 标签，密钥文件写错或换了文件都会被识别出来
+// 密文写进插件 storage，设置文件里只剩名称，不再出现 Base32 密钥。
+//
+// 单轮的原因：宿主给插件的单次计算预算只有几十毫秒（实测 50 次 HMAC 约 20 ms，
+// 200 次就判超时），迭代到 10 万级在一轮刷新里算不完，分批跨刷新又要顶上几十小时。
+// 所以抗暴力只能靠密钥本身的高熵：密钥文件里放 32 位以上的随机串，不要用短口令。
+
+const VAULT_VERSION = 1;
+const KDF_ITERATIONS = 1;
+const MIN_KEY_LENGTH = 24;
+const PENDING_DELETE_MS = 6000;
+const MAX_ROWS = 5;
+const CARD_WIDTH = 387;
+const ROW_HEIGHT = 48;
+
+// 派生过的键留在模块里，避免每 60 秒都重算一遍 PBKDF2。
+let KEY_CACHE = null;
+
+function toHex(bytes) {
+    let text = "";
+    for (let i = 0; i < bytes.length; i++) {
+        const byte = bytes[i] & 0xff;
+        text += (byte < 16 ? "0" : "") + byte.toString(16);
+    }
+    return text;
+}
+
+function fromHex(hex) {
+    const text = String(hex || "");
+    const out = new Uint8Array(Math.floor(text.length / 2));
+    for (let i = 0; i < out.length; i++) {
+        const byte = parseInt(text.slice(i * 2, i * 2 + 2), 16);
+        if (isNaN(byte)) return null;
+        out[i] = byte;
+    }
+    return out;
+}
+
+// 宿主没有 TextEncoder，这里手写 UTF-8 编解码，名称里带中文也能正确加解密。
+function utf8Encode(text) {
+    const value = String(text == null ? "" : text);
+    const out = [];
+    for (let i = 0; i < value.length; i++) {
+        let code = value.charCodeAt(i);
+        if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+            const low = value.charCodeAt(i + 1);
+            if (low >= 0xdc00 && low <= 0xdfff) {
+                code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+                i++;
+            }
+        }
+        if (code < 0x80) {
+            out.push(code);
+        } else if (code < 0x800) {
+            out.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
+        } else if (code < 0x10000) {
+            out.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
+        } else {
+            out.push(0xf0 | (code >> 18), 0x80 | ((code >> 12) & 0x3f),
+                0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
+        }
+    }
+    return new Uint8Array(out);
+}
+
+function utf8Decode(bytes) {
+    let text = "";
+    let i = 0;
+    while (i < bytes.length) {
+        const first = bytes[i];
+        let code = 0;
+        let width = 1;
+        if (first < 0x80) {
+            code = first;
+        } else if (first >= 0xf0) {
+            code = first & 0x07;
+            width = 4;
+        } else if (first >= 0xe0) {
+            code = first & 0x0f;
+            width = 3;
+        } else if (first >= 0xc0) {
+            code = first & 0x1f;
+            width = 2;
+        } else {
+            i++;
+            continue;
+        }
+        if (i + width > bytes.length) break;
+        for (let k = 1; k < width; k++) code = (code << 6) | (bytes[i + k] & 0x3f);
+        i += width;
+        if (code > 0xffff) {
+            code -= 0x10000;
+            text += String.fromCharCode(0xd800 + (code >> 10), 0xdc00 + (code & 0x3ff));
+        } else {
+            text += String.fromCharCode(code);
+        }
+    }
+    return text;
+}
+
+// PBKDF2-HMAC-SHA256，只取一个 32 字节的块，够派生两把键。
+function pbkdf2Sha256(passwordBytes, saltBytes, iterations, outLength) {
+    const blocks = Math.ceil(outLength / 32);
+    const out = new Uint8Array(blocks * 32);
+    for (let block = 1; block <= blocks; block++) {
+        const index = new Uint8Array([(block >>> 24) & 0xff, (block >>> 16) & 0xff, (block >>> 8) & 0xff, block & 0xff]);
+        let u = hmac("SHA256", passwordBytes, concatBytes(saltBytes, index));
+        const acc = new Uint8Array(u);
+        for (let round = 1; round < iterations; round++) {
+            u = hmac("SHA256", passwordBytes, u);
+            for (let k = 0; k < 32; k++) acc[k] ^= u[k];
+        }
+        out.set(acc, (block - 1) * 32);
+    }
+    return out.length === outLength ? out : out.subarray(0, outLength);
+}
+
+function deriveKeys(passphrase, saltHex, iterations) {
+    const source = String(passphrase || "");
+    const salt = String(saltHex || "");
+    const rounds = iterations > 0 ? iterations : KDF_ITERATIONS;
+    if (KEY_CACHE && KEY_CACHE.pass === source && KEY_CACHE.salt === salt && KEY_CACHE.rounds === rounds) {
+        return KEY_CACHE.keys;
+    }
+    const saltBytes = fromHex(salt) || utf8Encode(salt);
+    const base = pbkdf2Sha256(utf8Encode(source), saltBytes, rounds, 32);
+    const keys = {
+        enc: hmac("SHA256", base, utf8Encode("otp-vault/enc")),
+        mac: hmac("SHA256", base, utf8Encode("otp-vault/mac"))
+    };
+    KEY_CACHE = { pass: source, salt: salt, rounds: rounds, keys: keys };
+    return keys;
+}
+
+// 计数器密钥流：每 32 字节用 HMAC 生成一段，直接与明文异或。
+function keyStream(key, ivHex, counter, length) {
+    const out = new Uint8Array(length);
+    let filled = 0;
+    let block = 0;
+    while (filled < length) {
+        const digest = hmac("SHA256", key, utf8Encode("ks|" + ivHex + "|" + counter + "|" + block));
+        const take = Math.min(32, length - filled);
+        out.set(digest.subarray(0, take), filled);
+        filled += take;
+        block++;
+    }
+    return out;
+}
+
+function xorText(key, ivHex, counter, text) {
+    const data = utf8Encode(text);
+    const stream = keyStream(key, ivHex, counter, data.length);
+    const out = new Uint8Array(data.length);
+    for (let i = 0; i < data.length; i++) out[i] = data[i] ^ stream[i];
+    return toHex(out);
+}
+
+function unxorText(key, ivHex, counter, hex) {
+    const data = fromHex(hex);
+    if (!data) return null;
+    const stream = keyStream(key, ivHex, counter, data.length);
+    const out = new Uint8Array(data.length);
+    for (let i = 0; i < data.length; i++) out[i] = data[i] ^ stream[i];
+    return utf8Decode(out);
+}
+
+// 每个条目的两段密文用不同计数器，同一条目里名称和密钥不会共用一个密钥流。
+function itemCounters(vault, index) {
+    const seq = Number(vault.seq) > 0 ? Number(vault.seq) : 1;
+    const base = seq * 1024 + index * 2;
+    return { name: base, secret: base + 1 };
+}
+
+function vaultPayload(items) {
+    return JSON.stringify(items.map(item => [item.n, item.a, item.d, item.p, item.s]));
+}
+
+function vaultTag(keys, vault) {
+    return toHex(hmac("SHA256", keys.mac,
+        utf8Encode("tag|" + VAULT_VERSION + "|" + vault.salt + "|" + vault.iv + "|" + vault.seq + "|" + vaultPayload(vault.items))));
+}
+
+function sameText(left, right) {
+    return String(left == null ? "" : left) === String(right == null ? "" : right);
+}
+
+function readVault(raw) {
+    if (!raw) return null;
+    let obj = raw;
+    if (typeof raw === "string") {
+        try {
+            obj = JSON.parse(raw);
+        } catch (error) {
+            return null;
+        }
+    }
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
+    if (Number(obj.v) !== VAULT_VERSION) return null;
+    if (typeof obj.salt !== "string" || typeof obj.iv !== "string") return null;
+    if (!Array.isArray(obj.items) || typeof obj.tag !== "string") return null;
+    const kdf = obj.kdf && typeof obj.kdf === "object" ? obj.kdf : {};
+    return {
+        v: VAULT_VERSION,
+        kdf: { iter: Number(kdf.iter) > 0 ? Number(kdf.iter) : KDF_ITERATIONS },
+        salt: obj.salt,
+        iv: obj.iv,
+        seq: Number(obj.seq) > 0 ? Number(obj.seq) : 1,
+        items: obj.items,
+        tag: obj.tag
+    };
+}
+
+// 每次重写密文库都换 iv、递增 seq，并整体重新加密，避免密钥流重复。
+function rebuildVault(keys, vault, entries, nowMs, seed) {
+    const seq = Number(vault.seq) + 1;
+    const iv = toHex(sha256(utf8Encode("otp-vault/iv|" + vault.salt + "|" + seq + "|" + nowMs + "|" + seed))).slice(0, 32);
+    const next = { v: VAULT_VERSION, kdf: { iter: vault.kdf.iter }, salt: vault.salt, iv: iv, seq: seq, items: [], tag: "" };
+    for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
+        const counters = itemCounters(next, i);
+        next.items.push({
+            n: xorText(keys.enc, iv, counters.name, entry.name),
+            a: entry.algorithm,
+            d: entry.digits,
+            p: entry.period,
+            s: xorText(keys.enc, iv, counters.secret, entry.secret)
+        });
+    }
+    next.tag = vaultTag(keys, next);
+    return next;
+}
+
+function openVault(keys, vault) {
+    const entries = [];
+    for (let i = 0; i < vault.items.length; i++) {
+        const item = vault.items[i] || {};
+        const counters = itemCounters(vault, i);
+        entries.push({
+            name: unxorText(keys.enc, vault.iv, counters.name, item.n) || "",
+            secret: unxorText(keys.enc, vault.iv, counters.secret, item.s) || "",
+            algorithm: String(item.a || "SHA1"),
+            digits: Number(item.d) || 6,
+            period: Number(item.p) || 30
+        });
+    }
+    return entries;
+}
+
+function newSalt(passphrase, nowMs, seed) {
+    return toHex(sha256(utf8Encode("otp-vault/salt|" + passphrase + "|" + nowMs + "|" + seed))).slice(0, 32);
+}
+
+// 密钥文件：忽略空行与 # 注释，取第一行有效内容；写成 key: xxx 也认。
+function readPassphrase(source) {
+    if (!source || typeof source !== "object") return "";
+    if (source.status !== "ready" || typeof source.text !== "string") return "";
+    const lines = source.text.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+        const line = String(lines[i] || "").trim();
+        if (!line || line.startsWith("#")) continue;
+        const cut = line.indexOf(":");
+        const value = cut > 0 && cut < 12 ? line.slice(cut + 1).trim() : line;
+        return value.slice(0, 256);
+    }
+    return "";
+}
+
 // 设置项默认值不能留空，这里把占位文本当作“还没填”。
 const SECRET_PLACEHOLDER = "在此粘贴密钥";
 
@@ -336,7 +609,7 @@ function parseOtp(row) {
     if (!HASHES[algorithm]) algorithm = "SHA1";
     if (digits !== 6 && digits !== 8) digits = 6;
     if (!(period >= 5 && period <= 600)) period = 30;
-    return { key, algorithm, digits, period, name };
+    return { key: key, algorithm: algorithm, digits: digits, period: period, name: name };
 }
 
 // 列表类设置可能以 JSON 字符串或已解析的数组形式传进来，两种都接。
@@ -362,103 +635,306 @@ function clockText(seconds, offsetMinutes) {
     return `${pad(local.getHours())}:${pad(local.getMinutes())}:${pad(local.getSeconds())}`;
 }
 
-// —— 状态页画布 ——
-// 每个账户一行：左边名称与到期时刻，右边验证码。整行是一个可点击区域，
-// 点一下就把验证码复制到剪贴板（宿主按 hit.copy 处理），悬停时提示"复制验证码"。
-const CARD_WIDTH = 387;
-const ROW_HEIGHT = 48;
-const MAX_ROWS = 5;
-
 // 名称按字数截断（不是按码元），过长的名字仍然靠 max_width 自适应收缩。
 function cleanText(value, max) {
     const chars = [...String(value || "").replace(/[\x00-\x1f\x7f-\x9f]/g, "").trim()];
     return chars.length > max ? chars.slice(0, max).join("") : chars.join("");
 }
 
-function emptyCanvas() {
+// —— 状态页画布 ——
+// 每行：删除按钮 + 名称与到期时刻 + 验证码。整行可点击，点一下就把验证码复制走。
+
+function infoCanvas(title, line1, line2) {
     const center = CARD_WIDTH / 2;
     return {
         height: 104,
         nodes: [
             { rect: [6, 6, CARD_WIDTH - 12, 92], r: 12, fill: "$card" },
-            { text: "两步验证", at: [center, 38], size: 15, weight: 700, align: "center" },
-            { text: "还没有可用账户", at: [center, 62], size: 11, weight: 400, align: "center", fill: "$muted", max_width: 340 },
-            { text: "打开插件设置，在账户里填名称与 Base32 密钥", at: [center, 80], size: 11, weight: 400, align: "center", fill: "$muted", max_width: 340 }
+            { text: title, at: [center, 38], size: 15, weight: 700, align: "center", max_width: 340 },
+            { text: line1, at: [center, 62], size: 11, weight: 400, align: "center", fill: "$muted", max_width: 344 },
+            { text: line2, at: [center, 80], size: 11, weight: 400, align: "center", fill: "$muted", max_width: 344 }
         ]
     };
 }
 
-function toCanvas(codes, offsetMinutes) {
+// 带一个动作按钮的提示画布：用于「重置密文库」这类必须由用户明确确认的操作。
+function infoCanvasWithAction(title, line1, line2, buttonText, actionId) {
+    const center = CARD_WIDTH / 2;
+    const width = 132;
+    const left = center - width / 2;
+    return {
+        height: 132,
+        nodes: [
+            { rect: [6, 6, CARD_WIDTH - 12, 120], r: 12, fill: "$card" },
+            { text: title, at: [center, 36], size: 15, weight: 700, align: "center", max_width: 340 },
+            { text: line1, at: [center, 60], size: 11, weight: 400, align: "center", fill: "$muted", max_width: 344 },
+            { text: line2, at: [center, 78], size: 11, weight: 400, align: "center", fill: "$muted", max_width: 344 },
+            { rect: [left, 92, width, 24], r: 8, fill: "$track", hit: { action: actionId },
+                hover: { fill: "$card", hint: buttonText } },
+            { text: buttonText, at: [center, 108], size: 11, weight: 600, align: "center", fill: "$text" }
+        ]
+    };
+}
+
+function toCanvas(rows, offsetMinutes, pendingIndex, note) {
     const nodes = [];
-    const shown = codes.slice(0, MAX_ROWS);
+    const shown = rows.slice(0, MAX_ROWS);
     let y = 6;
     for (let i = 0; i < shown.length; i++) {
         const item = shown[i];
+        const pending = pendingIndex === item.index;
         nodes.push({
             rect: [6, y, CARD_WIDTH - 12, ROW_HEIGHT - 8], r: 10, fill: "$card",
             id: "row_" + i,
             hit: { copy: item.code }
         });
-        nodes.push({ text: item.label, at: [18, y + 16], size: 13, weight: 700, max_width: 236 });
-        nodes.push({ text: "至 " + clockText(item.end, offsetMinutes) + " 剩 " + item.remaining + " 秒",
-            at: [18, y + 33], size: 10, weight: 400, fill: "$muted", max_width: 230 });
+        nodes.push({
+            rect: [12, y + 8, 16, 16], r: 4, fill: "#00000000",
+            hit: { action: "del-" + item.index },
+            hover: { fill: "$track", hint: pending ? "再点一次删除" : "删除 " + item.label }
+        });
+        nodes.push({ text: "×", at: [20, y + 17], size: 14, weight: 700, align: "center", fill: "$muted" });
+        nodes.push({ text: item.label, at: [34, y + 16], size: 13, weight: 700, max_width: 214 });
+        nodes.push({
+            text: "至 " + clockText(item.end, offsetMinutes) + " 剩 " + item.remaining + " 秒",
+            at: [34, y + 33], size: 10, weight: 400, fill: "$muted", max_width: 210
+        });
         nodes.push({ text: item.code, at: [CARD_WIDTH - 20, y + 20], size: 22, weight: 700, align: "right" });
         y += ROW_HEIGHT;
     }
-    if (codes.length > shown.length) {
-        nodes.push({ text: "还有 " + (codes.length - shown.length) + " 个账户未显示",
-            at: [CARD_WIDTH / 2, y + 8], size: 11, weight: 400, align: "center", max_width: CARD_WIDTH - 24 });
+    if (rows.length > shown.length) {
+        nodes.push({
+            text: "还有 " + (rows.length - shown.length) + " 个账户未显示",
+            at: [CARD_WIDTH / 2, y + 8], size: 11, weight: 400, align: "center", max_width: CARD_WIDTH - 24
+        });
         y += 22;
     }
-    return { height: y + 4, nodes };
+    if (pendingIndex !== null && pendingIndex !== undefined) {
+        const target = rows.filter(row => row.index === pendingIndex)[0];
+        nodes.push({
+            text: "再点一次 × 删除「" + (target ? target.label : "该账户") + "」，6 秒内有效",
+            at: [CARD_WIDTH / 2, y + 8], size: 11, weight: 400, align: "center", fill: "$muted", max_width: CARD_WIDTH - 24
+        });
+        y += 22;
+    }
+    if (note) {
+        nodes.push({
+            text: note, at: [CARD_WIDTH / 2, y + 8], size: 11, weight: 400,
+            align: "center", fill: "$muted", max_width: CARD_WIDTH - 24
+        });
+        y += 22;
+    }
+    return { height: y + 4, nodes: nodes };
 }
 
-// 收起态用的短名称：取名称里最后一个词。
-function shortLabel(label) {
-    const parts = cleanText(label, 24).split(/[\s\-_/]+/).filter(Boolean);
-    const tail = parts.length ? parts[parts.length - 1] : "账户";
-    return cleanText(tail, 6) || "账户";
+// 收起态只占岛上一个常驻小位：当前验证码（+ 账户名）。必须自绘 canvas，宿主不渲染简写形态里的 value。
+function toPinned(rows) {
+    if (!rows.length) return null;
+    const code = String(rows[0].code || "");
+    if (!code) return null;
+    const label = cleanText(rows[0].label || "", 6);
+    const codeX = 6;
+    const labelX = codeX + code.length * 7.8 + 6;
+    const width = Math.max(48, Math.min(150, Math.round(labelX + label.length * 10.4 + 4)));
+    const nodes = [
+        { text: code, at: [codeX, 15], size: 12.5, weight: 700, fill: "$text" }
+    ];
+    if (label && width > labelX + 18) {
+        nodes.push({
+            text: label,
+            at: [labelX, 15],
+            size: 10.5,
+            weight: 500,
+            fill: "$muted",
+            max_width: width - labelX - 2
+        });
+    }
+    return { canvas: { width: width, nodes: nodes } };
 }
 
-// 收起态只占岛上一个常驻小位：图标 + 「2FA」+ 当前验证码。
-function toPinned(codes) {
-    if (!codes.length) return null;
-    return { text: "2FA", value: codes[0].code, icon: "clock" };
+function storageWith(storage, vault, pending) {
+    const next = {};
+    Object.keys(storage || {}).forEach(key => { next[key] = storage[key]; });
+    next.vault = vault;
+    if (pending) next.pending = pending;
+    else delete next.pending;
+    return next;
+}
+
+function stateResult(canvas, storage) {
+    return { canvas: canvas, pinned: null, storage: storage };
 }
 
 function refresh(input) {
-    const settings = (input && input.settings) || {};
-    const nowMs = input && typeof input.now === "number" && input.now > 0 ? input.now : Date.now();
+    input = input || {};
+    const settings = input.settings || {};
+    const storage = input.storage && typeof input.storage === "object" ? input.storage : {};
+    const nowMs = typeof input.now === "number" && input.now > 0 ? input.now : Date.now();
     const seconds = Math.floor(nowMs / 1000);
-    const offsetMinutes = input && input.tz && typeof input.tz.offset_minutes === "number"
+    const offsetMinutes = input.tz && typeof input.tz.offset_minutes === "number"
         ? input.tz.offset_minutes
         : null;
+    const actionId = input.action && typeof input.action === "object" ? String(input.action.id || "") : "";
+    const passphrase = readPassphrase(input.source);
+    const vault = readVault(storage.vault);
 
-    // 每次刷新都从设置里重新算，不依赖上次运行的结果。
-    const codes = [];
+    // 换了密钥文件、旧密文库打不开时需要一条自救路径：两次点击才真正清空。
+    if (actionId === "reset" && vault) {
+        const reset = storage.pending && storage.pending.reset ? storage.pending.reset : null;
+        if (reset && nowMs - Number(reset.at) <= PENDING_DELETE_MS) {
+            return stateResult(infoCanvas("密文库已清空",
+                "在设置里重新填账户与密钥",
+                "授权新的密钥文件后会重新加密入库"), storageWith(storage, null, null));
+        }
+        return stateResult(infoCanvasWithAction("确定清空密文库？",
+            "旧密文会立刻删除，无法恢复",
+            "点下面的按钮再确认一次", "确认清空", "reset"),
+            storageWith(storage, vault, { reset: { at: nowMs } }));
+    }
+
+    // 设置里还留着明文的行：密钥文件可用时立即加密并入密文库。
+    const plain = [];
     readAccounts(settings.accounts).forEach(row => {
         const otp = parseOtp(row);
         if (!otp) return;
+        plain.push({
+            name: cleanText((row && row.name) || otp.name || "账户", 24) || "账户",
+            secret: String((row && row.secret) || "").trim(),
+            algorithm: otp.algorithm,
+            digits: otp.digits,
+            period: otp.period
+        });
+    });
+
+    let entries = [];
+    let nextVault = vault;
+    let nextStorage = storage;
+    let note = "";
+
+    if (plain.length && !vault && !passphrase) {
+        return stateResult(infoCanvas("密钥还没加密",
+            "发现 " + plain.length + " 个明文密钥，先授权密钥文件",
+            "设置 → 插件 → 已安装 → 授权数据源 → 选择存放密钥的 txt"), nextStorage);
+    }
+
+    if (plain.length) {
+        let keys;
+        if (!nextVault) {
+            const seed = plain.map(item => item.name + item.secret).join("|");
+            const salt = newSalt(passphrase, nowMs, seed);
+            keys = deriveKeys(passphrase, salt, KDF_ITERATIONS);
+            nextVault = { v: VAULT_VERSION, kdf: { iter: KDF_ITERATIONS }, salt: salt, iv: "", seq: 0, items: [], tag: "" };
+            entries = plain.slice();
+            nextVault = rebuildVault(keys, nextVault, entries, nowMs, seed);
+            note = "已加密 " + plain.length + " 个密钥，请到设置里清空密钥列";
+        } else {
+            keys = deriveKeys(passphrase, nextVault.salt, nextVault.kdf.iter);
+            if (vaultTag(keys, nextVault) !== nextVault.tag) {
+                return stateResult(infoCanvas("密钥文件对不上",
+                    "这份文件与已保存的密文库不匹配",
+                    "换回原来的密钥文件，或在设置里清空账户后重新录入"), nextStorage);
+            }
+            const merged = openVault(keys, nextVault);
+            const seen = {};
+            for (let i = 0; i < merged.length; i++) seen[merged[i].name] = i;
+            for (let i = 0; i < plain.length; i++) {
+                const item = plain[i];
+                if (seen[item.name] === undefined) {
+                    merged.push(item);
+                } else {
+                    merged[seen[item.name]] = item;
+                }
+            }
+            entries = merged;
+            const seed = plain.map(item => item.name + item.secret).join("|");
+            nextVault = rebuildVault(keys, nextVault, entries, nowMs, seed);
+            note = "已把 " + plain.length + " 个密钥并入密文库，请在设置里清空密钥列";
+        }
+        nextStorage = storageWith(storage, nextVault, null);
+    } else if (nextVault) {
+        if (!passphrase) {
+            return stateResult(infoCanvasWithAction("密文库已锁定",
+                "授权密钥文件后显示验证码",
+                "换过密钥文件了？可以清空密文库重来", "清空密文库", "reset"), nextStorage);
+        }
+        const keys = deriveKeys(passphrase, nextVault.salt, nextVault.kdf.iter);
+        if (vaultTag(keys, nextVault) !== nextVault.tag) {
+            return stateResult(infoCanvasWithAction("密钥文件对不上",
+                "这份文件与已保存的密文库不匹配",
+                "换回原来的文件，或清空密文库重新录入", "清空密文库", "reset"), nextStorage);
+        }
+        entries = openVault(keys, nextVault);
+    } else {
+        return stateResult(infoCanvas("还没有可用账户",
+            "授权密钥文件，再在设置里填名称与 Base32 密钥",
+            "密钥会加密后保存在本机"), nextStorage);
+    }
+
+    // 删除：第一次点击记下待删条目，6 秒内再点同一个才算数。
+    let pendingIndex = null;
+    const pending = storage.pending && typeof storage.pending === "object" ? storage.pending : null;
+    if (actionId.indexOf("del-") === 0 && nextVault) {
+        const index = Number(actionId.slice(4));
+        if (index >= 0 && index < entries.length) {
+            if (pending && Number(pending.index) === index && nowMs - Number(pending.at) <= PENDING_DELETE_MS) {
+                const keys = deriveKeys(passphrase, nextVault.salt, nextVault.kdf.iter);
+                const left = entries.filter((item, at) => at !== index);
+                nextVault = rebuildVault(keys, nextVault, left, nowMs, "delete" + index);
+                entries = left;
+                nextStorage = storageWith(storage, nextVault, null);
+                note = "已删除该账户";
+            } else {
+                pendingIndex = index;
+                nextStorage = storageWith(storage, nextVault, { index: index, at: nowMs });
+            }
+        }
+    } else if (pending && nowMs - Number(pending.at) <= PENDING_DELETE_MS) {
+        const index = Number(pending.index);
+        if (index >= 0 && index < entries.length) pendingIndex = index;
+        else nextStorage = storageWith(storage, nextVault, null);
+    }
+
+    // 算验证码：每次刷新都从解出的条目重新算，不依赖上次运行的结果。
+    const rows = [];
+    for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
+        const otp = parseOtp({ secret: entry.secret, algorithm: entry.algorithm, digits: entry.digits, period: entry.period });
+        if (!otp) continue;
         const step = Math.floor(seconds / otp.period);
         const end = (step + 1) * otp.period;
-        codes.push({
-            label: cleanText((row && row.name) || otp.name || "账户", 24) || "账户",
+        rows.push({
+            index: i,
+            label: cleanText(entry.name || otp.name || "账户", 24) || "账户",
             code: hotp(otp.algorithm, otp.key, step, otp.digits),
             period: otp.period,
             end: end,
             remaining: Math.max(0, end - seconds)
         });
-    });
+    }
 
-    if (!codes.length) return { canvas: emptyCanvas(), pinned: null };
+    if (passphrase && passphrase.length < MIN_KEY_LENGTH && rows.length) {
+        note = note ? note + "；密钥偏短" : "密钥只有 " + passphrase.length + " 位，建议换成 32 位以上随机串";
+    }
+
+    if (!rows.length) {
+        return stateResult(infoCanvas("密文库是空的",
+            "在设置里填名称与 Base32 密钥，会自动加密后入库",
+            "填过的明文行请随手清空"), nextStorage);
+    }
 
     // 到最近一个周期边界就让宿主再刷一次，验证码换码时不用等满 60 秒。
-    let nextRefresh = codes[0].end;
-    for (let i = 1; i < codes.length; i++) nextRefresh = Math.min(nextRefresh, codes[i].end);
-    return { canvas: toCanvas(codes, offsetMinutes), pinned: toPinned(codes), next_refresh_at: nextRefresh };
+    let nextRefresh = rows[0].end;
+    for (let i = 1; i < rows.length; i++) nextRefresh = Math.min(nextRefresh, rows[i].end);
+    const result = {
+        canvas: toCanvas(rows, offsetMinutes, pendingIndex, note),
+        pinned: toPinned(rows),
+        next_refresh_at: nextRefresh,
+        storage: nextStorage
+    };
+    return result;
 }
 
-// 画布上的点击区域（hit.copy）要求插件声明 action 能力，这里把动作直接映射回刷新。
+// 画布上的点击区域（hit.copy / hit.action）要求插件声明 action 能力，这里把动作直接映射回刷新。
 function action(input) {
     return refresh(input);
 }

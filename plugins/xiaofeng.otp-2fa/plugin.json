@@ -2,7 +2,7 @@
   "id": "xiaofeng.otp-2fa",
   "name": "两步验证",
   "author": "xiaofeng",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "api": 1,
   "runtime": "js",
   "refreshSeconds": 60,
@@ -15,6 +15,7 @@
     "action",
     "island.pinned",
     "settings",
+    "storage",
     "timer"
   ],
   "statusLayout": {
@@ -30,11 +31,13 @@
     }
   },
   "dataVersion": 1,
-  "permissions": {},
+  "permissions": {
+    "source.read": "file"
+  },
   "settings": [
     {
       "key": "accounts",
-      "label": "验证码账户（不填密钥则不显示）",
+      "label": "待加密账户（入库后请清空密钥列）",
       "type": "list",
       "maxItems": 8,
       "item": [
