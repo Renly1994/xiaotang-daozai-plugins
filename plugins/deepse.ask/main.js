@@ -24,6 +24,9 @@ const ACTIVE_HARD_BYTES = 64000;
 const MAX_BUBBLE_LINES = 85;
 const MAX_CANVAS_Y = 1700;
 
+const PENDING_TIMEOUT_SEC = 26;
+const AUTH_SUCCESS_SEC = 6;
+
 const MIN_BUBBLE_W = 44;
 const MAX_USER_BUBBLE_W = 268;
 const MAX_AI_BUBBLE_W = 305;
@@ -345,6 +348,10 @@ function readState(saved, nowSec) {
   const rawUntil = Number(source.streamUntil);
   const streamActive = Number.isInteger(rawStart) && Number.isInteger(rawUntil) &&
     rawStart >= 0 && rawUntil > rawStart && typeof nowSec === "number" && nowSec < rawUntil;
+  const rawPendingSince = Number(source.pendingSince);
+  const pending = Boolean(source.pending);
+  const rawAuthOkUntil = Number(source.authOkUntil);
+  const authOkUntil = Number.isFinite(rawAuthOkUntil) && typeof nowSec === "number" && nowSec < rawAuthOkUntil ? rawAuthOkUntil : 0;
   return {
     messages: normalizeMessages(source.messages),
     expanded: normalizeExpanded(source.expanded),
@@ -356,7 +363,10 @@ function readState(saved, nowSec) {
     draft: text(source.draft, 200),
     error: singleLine(source.error, MAX_ALERT_CHARS),
     errorKind: singleLine(source.errorKind, 24),
-    pending: Boolean(source.pending),
+    pending: pending,
+    pendingSince: pending && Number.isInteger(rawPendingSince) && rawPendingSince > 0 ? rawPendingSince : 0,
+    authSeen: Boolean(source.authSeen),
+    authOkUntil: authOkUntil,
     discardNextWrite: Boolean(source.discardNextWrite),
     model: singleLine(source.model, 80),
     baseConfig: singleLine(source.baseConfig, 170),
@@ -884,6 +894,27 @@ function diagnosticLines(state) {
   return wrap(state.error, WIDTH - 38, 10.5, 2).lines.filter(Boolean);
 }
 
+function isSoftErrorKind(kind) {
+  return kind === "empty" || kind === "busy" || kind === "done";
+}
+
+function pushSoftHint(rows, y, state) {
+  const lines = wrap(state.error, WIDTH - 60, 10.5, 2).lines.filter(Boolean);
+  const boxH = Math.max(26, 14 + lines.length * 15);
+  rows.push({ rect: [8, y, WIDTH - 16, boxH], r: 9, fill: "$track" });
+  rows.push({ circle: [21, y + boxH / 2, 3], fill: "$accent" });
+  for (let i = 0; i < lines.length; i++) {
+    rows.push({
+      text: lines[i],
+      at: [32, y + (lines.length === 1 ? boxH / 2 + 4 : 15 + i * 15)],
+      size: 10.5,
+      max_width: WIDTH - 46,
+      fill: "$muted"
+    });
+  }
+  return y + boxH + 8;
+}
+
 function pushErrorBanner(rows, y, state) {
   const tips = diagnosticLines(state);
   if (!tips.length) tips.push("请求失败，请检查网络与授权设置");
@@ -961,31 +992,50 @@ function pushArchivePromptBanner(rows, y, prompt) {
 function pushEmptyCard(rows, context, authorized) {
   if (!authorized) {
     rows.push(
-      { rect: [8, 4, WIDTH - 16, 154], r: 14, fill: "$card" },
+      { rect: [8, 4, WIDTH - 16, 158], r: 14, fill: "$card" },
       { circle: [24, 21, 5], fill: "$accent" },
       { text: "首次连接：完成 HTTPS 授权", at: [35, 25], size: 13, weight: 700, max_width: 320, fill: "$text" },
-      { text: "1. 填接口地址（换地址需重授权，旧会话保留）：", at: [18, 44], size: 10, max_width: 348, fill: "$muted" },
+      { text: "1. 把下面的地址填进授权窗口：", at: [18, 44], size: 10, max_width: 348, fill: "$muted" },
       {
-        rect: [18, 51, WIDTH - 36, 24],
+        rect: [18, 51, WIDTH - 104, 27],
         r: 8,
         fill: "$track",
+        stroke: "$accent",
+        width: 1.4,
         hit: { copy: DEFAULT_API_URL },
-        hover: { opacity: 0.85, lift: 1, hint: "点击复制 DeepSeek 接口地址" }
+        hover: { opacity: 0.9, lift: 1, hint: "点击复制 DeepSeek 接口地址" }
       },
-      { text: DEFAULT_API_URL + " (点此复制)", at: [25, 67], size: 9.5, weight: 650, max_width: WIDTH - 50, fill: "$accent" },
-      { text: "2. 密钥只填纯 sk-...，勿加 Bearer 和首尾空格", at: [18, 91], size: 10, max_width: 348, fill: "$muted" },
-      { text: "3. 发送携带：提问、近期历史、系统提示与联网设置", at: [18, 108], size: 10, max_width: 348, fill: "$muted" },
-      { line: [18, 121, WIDTH - 18, 121], stroke: "$track", width: 1 },
-      { text: "当前模型 " + context.modelBadge + (context.webSearchActive ? "（默认联网）" : "") + " · 点「新对话」可手动清空", at: [18, 141], size: 9.5, weight: 650, max_width: 348, fill: "$accent" }
+      { text: DEFAULT_API_URL, at: [26, 69], size: 9.5, weight: 700, max_width: WIDTH - 120, fill: "$text" },
+      {
+        rect: [WIDTH - 82, 51, 64, 27],
+        r: 8,
+        fill: PRIMARY_BLUE,
+        hit: { copy: DEFAULT_API_URL },
+        hover: { fill: PRIMARY_BLUE_HOVER, hint: "复制接口地址" }
+      },
+      { text: "复制地址", at: [WIDTH - 50, 69], size: 10, weight: 700, align: "center", max_width: 56, fill: "#FFFFFF" },
+      { text: "2. API Key 只填纯 sk-...，勿加 Bearer", at: [18, 94], size: 10, max_width: 348, fill: "$muted" },
+      { text: "3. 发送携带：提问、近期历史与系统提示词", at: [18, 111], size: 10, max_width: 348, fill: "$muted" },
+      { line: [18, 124, WIDTH - 18, 124], stroke: "$track", width: 1 },
+      { text: "当前模型 " + context.modelBadge + (context.webSearchActive ? "（默认联网）" : "") + " · 换地址需重授权，旧会话保留", at: [18, 144], size: 9.5, weight: 650, max_width: 348, fill: "$accent" }
     );
     return;
   }
 
   rows.push(
-    { circle: [WIDTH / 2, 62, 12], fill: "$track" },
-    { circle: [WIDTH / 2, 62, 5.5], fill: "$accent" },
-    { text: PLUGIN_TITLE, at: [WIDTH / 2, 96], size: 13.5, weight: 700, align: "center", max_width: 340, fill: "$text" }
+    { circle: [WIDTH / 2, 56, 11], fill: "$track" },
+    { circle: [WIDTH / 2, 56, 5], fill: "$accent" },
+    { text: PLUGIN_TITLE, at: [WIDTH / 2, 86], size: 13.5, weight: 700, align: "center", max_width: 340, fill: "$text" },
+    { text: "输入问题后按回车发送", at: [WIDTH / 2, 106], size: 10, align: "center", max_width: 300, fill: "$muted" }
   );
+}
+
+function pushAuthOkHint(rows, y) {
+  const textLines = ["授权已生效，可以直接提问了"];
+  rows.push({ rect: [8, y, WIDTH - 16, 26], r: 9, fill: "$track" });
+  rows.push({ circle: [21, y + 13, 3], fill: PRIMARY_BLUE });
+  rows.push({ text: textLines[0], at: [32, y + 17], size: 10.5, weight: 650, max_width: WIDTH - 46, fill: "$text" });
+  return y + 34;
 }
 
 function fitLinesWithinBudget(lines, budgetChars) {
@@ -1095,13 +1145,7 @@ function buildInputAndButtonsNodes(state) {
   };
   if (!state.pending) {
     sendBtn.hit = { action: "ask" };
-    sendBtn.hover = {
-      fill: PRIMARY_BLUE_HOVER,
-      details: [
-        "手动发送附带：当前输入、最近 10 条历史与系统提示词",
-        "更换自定义/授权地址需重授权，旧会话保留，可用「新对话」清空"
-      ]
-    };
+    sendBtn.hover = { fill: PRIMARY_BLUE_HOVER };
   }
 
   return [
@@ -1425,20 +1469,25 @@ function buildChatCanvas(state, context, authorized, nodes, nowSec) {
     y = pushArchivePromptBanner(rows, y, state.archivePrompt);
   }
 
+  if (!state.archivePrompt && state.authOkUntil > 0) {
+    y = pushAuthOkHint(rows, y);
+  }
+
   if (state.messages.length === 0) {
-    if (state.error) {
-      if (!authorized && state.errorKind === "empty") {
-        pushEmptyCard(rows, context, false);
-      } else {
-        y = pushErrorBanner(rows, y, state);
-      }
+    if (!authorized) {
+      pushEmptyCard(rows, context, false);
+    } else if (state.error && isSoftErrorKind(state.errorKind)) {
+      pushEmptyCard(rows, context, true);
+      y = pushSoftHint(rows, y, state);
+    } else if (state.error) {
+      y = pushErrorBanner(rows, y, state);
     } else if (!state.archivePrompt) {
       pushEmptyCard(rows, context, authorized);
     }
     if (state.pending) y = pushPendingBubble(rows, y);
   } else {
     if (state.error) {
-      y = pushErrorBanner(rows, y, state);
+      y = isSoftErrorKind(state.errorKind) ? pushSoftHint(rows, y, state) : pushErrorBanner(rows, y, state);
     }
 
     const footerNodes = buildModelBarNodes(context).concat(buildInputAndButtonsNodes(state));
@@ -1674,6 +1723,9 @@ function buildStorageObject(state, context, nowSec) {
     error: singleLine(state.error, MAX_ALERT_CHARS),
     errorKind: singleLine(state.errorKind, 24),
     pending: Boolean(state.pending),
+    pendingSince: state.pending && state.pendingSince > 0 ? state.pendingSince : 0,
+    authSeen: Boolean(state.authSeen),
+    authOkUntil: state.authOkUntil > 0 ? state.authOkUntil : 0,
     discardNextWrite: Boolean(state.discardNextWrite),
     model: context.activeSelection === context.configuredModel ? "" : singleLine(context.activeSelection, 80),
     baseConfig: context.baseConfig,
@@ -1698,14 +1750,15 @@ function render(state, context, authorized, nowSec) {
     : (state.archivePrompt ? "归档上限需确认"
     : (state.pending ? "思考中 · " + context.shortModel
     : (!authorized ? "待完成 HTTPS 授权"
-    : (roundCount > 0 ? "对话中 · " + context.shortModel + webSuffix : "神奇 DeepSeek · " + context.shortModel + webSuffix))));
+    : (state.authOkUntil > 0 && roundCount === 0 ? "授权完成 · 可以提问"
+    : (roundCount > 0 ? "对话中 · " + context.shortModel + webSuffix : "神奇 DeepSeek · " + context.shortModel + webSuffix)))));
 
   const status = {
     state: statusState,
     label: singleLine(rawLabel, MAX_LABEL_CHARS) || "神奇 DeepSeek",
     fields: state.view === "archives"
       ? []
-      : [{ key: "prompt", label: "提问内容", value: text(state.draft, 200), max: 200, multiline: true }],
+      : [{ key: "prompt", label: "提问内容", value: text(state.draft, 200), max: 200 }],
     actions: [{ id: "ask", label: "发送" }]
   };
 
@@ -1777,8 +1830,22 @@ function restorePendingUserDraft(state) {
 function cancelInFlightPending(state) {
   if (state.pending) {
     state.pending = false;
+    state.pendingSince = 0;
     state.discardNextWrite = true;
     restorePendingUserDraft(state);
+  }
+}
+
+function expireStalePending(state, nowSec) {
+  if (!state.pending) return;
+  const since = Number(state.pendingSince);
+  if (!Number.isInteger(since) || since <= 0) return;
+  if (typeof nowSec !== "number" || nowSec - since <= PENDING_TIMEOUT_SEC) return;
+  state.pending = false;
+  state.pendingSince = 0;
+  if (!state.error) {
+    state.error = "请求超时未返回：请确认网络与授权，再点一次「发送」";
+    state.errorKind = "timeout";
   }
 }
 
@@ -1898,13 +1965,24 @@ function refresh(input) {
   const now = getNowInfo(input);
   const state = readState(input && input.storage, now.nowSec);
   const authorized = Boolean(input && input.httpsPostAuthorized);
-  cancelInFlightPending(state);
-  if (authorized && state.errorKind === "auth") {
-    state.error = "";
-    state.errorKind = "";
-  }
+  // 关键：refresh 只做重绘，绝不取消进行中的请求。
+  // 宿主在聚焦、输入、滚动时都会调用 refresh，旧代码在这里 cancelInFlightPending
+  // 会把 pending 清掉、把用户消息塞回草稿并标记丢弃回执，导致第二次对话发不出去。
+  expireStalePending(state, now.nowSec);
+  markAuthTransition(state, authorized, now.nowSec);
   const context = readContext(input, state);
   return render(state, context, authorized, now.nowSec);
+}
+
+function markAuthTransition(state, authorized, nowSec) {
+  if (!state.authSeen) {
+    state.authSeen = true;
+    if (authorized) state.authOkUntil = nowSec + AUTH_SUCCESS_SEC;
+    return;
+  }
+  if (authorized && state.authOkUntil <= 0 && state.errorKind === "auth") {
+    state.authOkUntil = nowSec + AUTH_SUCCESS_SEC;
+  }
 }
 
 function action(input) {
@@ -1914,6 +1992,8 @@ function action(input) {
   let context = readContext(input, state);
   const authorized = Boolean(input && input.httpsPostAuthorized);
   const act = input && input.action ? input.action : {};
+  expireStalePending(state, nowSec);
+  markAuthTransition(state, authorized, nowSec);
   if (authorized && state.errorKind === "auth") {
     state.error = "";
     state.errorKind = "";
@@ -1923,9 +2003,11 @@ function action(input) {
     if (state.discardNextWrite) {
       state.discardNextWrite = false;
       state.pending = false;
+      state.pendingSince = 0;
       return render(state, context, authorized, nowSec);
     }
     state.pending = false;
+    state.pendingSince = 0;
     clearStream(state);
     const write = act.lastWrite;
     const httpError = Boolean(write.error) || (typeof write.status === "number" && (write.status < 200 || write.status >= 300));
@@ -2146,35 +2228,35 @@ function action(input) {
   }
 
   if (actId === "ask") {
-    clearStream(state);
-    const wasPending = state.pending;
-    state.pending = false;
-    state.discardNextWrite = false;
-    state.archivePrompt = null;
     const form = act.form || {};
     const prompt = text(form.prompt, 200);
+    // 上一次请求仍在进行中：不并发提交，也不清掉正在等待的消息。
+    if (state.pending) {
+      if (prompt && !state.draft) state.draft = prompt;
+      state.error = "上一条回答还在生成，请稍候再发送";
+      state.errorKind = "busy";
+      return render(state, context, authorized, nowSec);
+    }
+    clearStream(state);
+    state.discardNextWrite = false;
+    state.archivePrompt = null;
     if (!prompt) {
-      if (wasPending) restorePendingUserDraft(state);
       state.error = "请先输入你想问的问题。";
       state.errorKind = "empty";
       return render(state, context, authorized, nowSec);
     }
     if (!authorized) {
-      if (wasPending) restorePendingUserDraft(state);
       state.draft = prompt;
       state.error = "未授权：请在插件设置「HTTPS 提交授权」填完整 /chat/completions 地址与纯密钥（勿加 Bearer）";
       state.errorKind = "auth";
       return render(state, context, authorized, nowSec);
-    }
-    if (wasPending && state.messages.length && state.messages[state.messages.length - 1].role === "user") {
-      state.messages.pop();
-      delete state.expanded[String(state.messages.length)];
     }
     pushMessageCapped(state, { role: "user", content: prompt });
     state.draft = "";
     state.error = "";
     state.errorKind = "";
     state.pending = true;
+    state.pendingSince = nowSec;
     const output = render(state, context, authorized, nowSec);
     output.httpsPost = requestBody(state.messages, context);
     return output;

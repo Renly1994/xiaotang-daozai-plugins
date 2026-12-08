@@ -2,7 +2,7 @@
   "id": "deepse.ask",
   "name": "为什么不问一问神奇deepseek",
   "author": "布拉德狗蛋",
-  "version": "1.0.8",
+  "version": "1.0.9",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",
@@ -41,11 +41,11 @@
       "choices": [
         {
           "value": "deepseek-flash",
-          "label": "DeepSeek Flash（默认·快·支持联网）"
+          "label": "Flash"
         },
         {
           "value": "deepseek-v4-pro",
-          "label": "DeepSeek V4 Pro（强推理能力·不含服务端联网）"
+          "label": "V4 Pro"
         }
       ]
     },
@@ -106,8 +106,8 @@
     "canvasFields": [
       {
         "key": "prompt",
-        "rect": [14, 232, 359, 40],
-        "placeholder": "Ctrl+Enter 发送 · Enter / Shift+Enter 换行",
+        "rect": [10, 228, 367, 48],
+        "placeholder": "输入问题，按回车发送",
         "action": "ask"
       }
     ],
