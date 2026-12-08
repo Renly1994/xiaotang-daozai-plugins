@@ -1,0 +1,25 @@
+{
+  "id": "xugcc.app-launcher",
+  "name": "应用快捷方式",
+  "author": "XUGCC",
+  "version": "1.0.0",
+  "api": 1,
+  "runtime": "js",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "status",
+  "capabilities": [
+    "status.page",
+    "status.canvas",
+    "action",
+    "apps.launch",
+    "storage"
+  ],
+  "permissions": {},
+  "settings": [],
+  "dataVersion": 1,
+  "navigationIcon": {
+    "path": "M4 4H10V10H4Z M14 4H20V10H14Z M4 14H10V20H4Z M14 14H20V20H14Z",
+    "background": "#506448"
+  }
+}
