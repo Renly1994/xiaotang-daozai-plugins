@@ -451,7 +451,7 @@ function parseAdjustmentLine(rawLine, todayIso) {
     const value = (inlineValue + " " + tokens.slice(actionIdx + 1).join(" ")).trim();
 
     const item = { date: date, course: course, raw: line };
-    if (timeHint !== undefined) item.start = timeHint;
+    if (timeHint !== undefined) item.hintStart = timeHint;
 
     if (action === "time" || ADJ_TIME.indexOf(action) >= 0) {
         const span = parseAdjTime(value);
@@ -469,7 +469,7 @@ function parseAdjustmentLine(rawLine, todayIso) {
     }
     if (ADJ_MOVE.indexOf(action) >= 0) {
         const span = parseAdjTime(value);
-        if (span && item.start === undefined) {
+        if (span) {
             item.action = "time";
             item.start = span.start;
             item.end = span.end;
@@ -555,12 +555,38 @@ function findCourseDef(courses, keyword, dateIso, totalWeeks, termStartIso, stri
     return null;
 }
 
+function resolveAdjustments(courses, adjustments, totalWeeks, termStartIso) {
+    const seen = {};
+    const kept = [];
+    let conflicts = 0;
+    for (let i = 0; i < adjustments.length; i++) {
+        const adj = adjustments[i];
+        const hint = adj.action === "move" ? adj.hintStart : undefined;
+        const found = matchCoursesOnDate(courses, adj.course, adj.date, totalWeeks, termStartIso, hint);
+        let key = "";
+        if (found.length === 1) {
+            key = adj.date + "|" + found[0].name + "|" + found[0].start;
+        } else if (found.length === 0 && adj.action === "add") {
+            key = adj.date + "|" + adj.course + "|" + (adj.start === undefined ? "" : adj.start);
+        }
+        if (key) {
+            if (seen[key]) {
+                conflicts++;
+                continue;
+            }
+            seen[key] = true;
+        }
+        kept.push(adj);
+    }
+    return { list: kept, conflicts: conflicts };
+}
+
 function countUnmatchedMoves(courses, adjustments, totalWeeks, termStartIso) {
     let count = 0;
     for (let i = 0; i < adjustments.length; i++) {
         const adj = adjustments[i];
         if (adj.action !== "move") continue;
-        const found = matchCoursesOnDate(courses, adj.course, adj.date, totalWeeks, termStartIso, adj.start);
+        const found = matchCoursesOnDate(courses, adj.course, adj.date, totalWeeks, termStartIso, adj.hintStart);
         if (found.length !== 1) count++;
     }
     return count;
@@ -568,7 +594,10 @@ function countUnmatchedMoves(courses, adjustments, totalWeeks, termStartIso) {
 
 function coursesForDate(iso, courses, adjustments, totalWeeks, week, termStartIso) {
     let list = coursesOn(courses, isoWeekday(iso), week, totalWeeks).map(function (course) {
-        return Object.assign({}, course);
+        const clone = Object.assign({}, course);
+        clone.originStart = course.start;
+        clone.originEnd = course.end;
+        return clone;
     });
     adjustments = adjustments || [];
     for (let i = 0; i < adjustments.length; i++) {
@@ -576,34 +605,36 @@ function coursesForDate(iso, courses, adjustments, totalWeeks, week, termStartIs
         if (adj.date === iso) {
             if (adj.action === "cancel") {
                 list.forEach(function (course) {
-                    if (matchCourseName(course.name, adj.course)) {
-                        course.adjustTag = "停课";
-                        course.cancelled = true;
-                    }
+                    if (!matchCourseName(course.name, adj.course)) return;
+                    if (adj.hintStart !== undefined && course.originStart !== adj.hintStart) return;
+                    course.adjustTag = "停课";
+                    course.cancelled = true;
                 });
             } else if (adj.action === "move") {
                 const leaving = findCourseDef(courses, adj.course, adj.date, totalWeeks,
-                    termStartIso, true, adj.start);
+                    termStartIso, true, adj.hintStart);
                 if (leaving) {
                     list = list.filter(function (course) {
-                        return !(course.name === leaving.name && course.start === leaving.start
-                            && course.end === leaving.end);
+                        const startKey = course.originStart !== undefined ? course.originStart : course.start;
+                        const endKey = course.originEnd !== undefined ? course.originEnd : course.end;
+                        return !(course.name === leaving.name && startKey === leaving.start
+                            && endKey === leaving.end);
                     });
                 }
             } else if (adj.action === "time") {
                 list.forEach(function (course) {
-                    if (matchCourseName(course.name, adj.course)) {
-                        course.start = adj.start;
-                        course.end = adj.end;
-                        course.adjustTag = "改时间";
-                    }
+                    if (!matchCourseName(course.name, adj.course)) return;
+                    if (adj.hintStart !== undefined && course.originStart !== adj.hintStart) return;
+                    course.start = adj.start;
+                    course.end = adj.end;
+                    course.adjustTag = "改时间";
                 });
             } else if (adj.action === "place") {
                 list.forEach(function (course) {
-                    if (matchCourseName(course.name, adj.course)) {
-                        course.place = adj.value;
-                        course.adjustTag = "改教室";
-                    }
+                    if (!matchCourseName(course.name, adj.course)) return;
+                    if (adj.hintStart !== undefined && course.originStart !== adj.hintStart) return;
+                    course.place = adj.value;
+                    course.adjustTag = "改教室";
                 });
             }
         }
@@ -611,8 +642,8 @@ function coursesForDate(iso, courses, adjustments, totalWeeks, week, termStartIs
         const addingIn = adj.action === "add" && adj.date === iso;
         if (movingIn || addingIn) {
             const source = adj.action === "move"
-                ? findCourseDef(courses, adj.course, adj.date, totalWeeks, termStartIso, true, adj.start)
-                : findCourseDef(courses, adj.course, adj.date, totalWeeks, termStartIso, false, adj.start);
+                ? findCourseDef(courses, adj.course, adj.date, totalWeeks, termStartIso, true, adj.hintStart)
+                : findCourseDef(courses, adj.course, adj.date, totalWeeks, termStartIso, false, adj.hintStart);
             if (!source) continue;
             const item = Object.assign({}, source);
             if (adj.action === "add" && adj.start !== undefined) {
@@ -983,8 +1014,10 @@ function refresh(input) {
         });
     }
     if (icsReady && !courses.length) icsWarnings.push("课表文件中没有本学期课程");
-    const unmatched = countUnmatchedMoves(courses, adjustments, totalWeeks, termStartIso);
-    const problemCount = adjParsed.bad.length + unmatched;
+    const resolved = resolveAdjustments(courses, adjustments, totalWeeks, termStartIso);
+    const activeAdjustments = resolved.list;
+    const unmatched = countUnmatchedMoves(courses, activeAdjustments, totalWeeks, termStartIso);
+    const problemCount = adjParsed.bad.length + unmatched + resolved.conflicts;
     if (problemCount) {
         const note = problemCount + " 条调整未生效";
         sourceNotice = sourceNotice ? sourceNotice + " · " + note : note;
@@ -1037,7 +1070,7 @@ function refresh(input) {
 
     const todays = (semesterOver || beforeTerm)
         ? []
-        : coursesForDate(todayIso, courses, adjustments, totalWeeks, week, termStartIso);
+        : coursesForDate(todayIso, courses, activeAdjustments, totalWeeks, week, termStartIso);
     const activeTodays = todays.filter(course => !course.cancelled);
     const ongoing = activeTodays.find(course => course.start <= minutes && minutes < course.end);
     const upcoming = activeTodays.find(course => course.start > minutes);
@@ -1047,10 +1080,10 @@ function refresh(input) {
         if (beforeTerm) {
             const startWeekday = isoWeekday(termStartIso) || 1;
             nextInfo = findNextStudyDay(courses, termStartIso, startWeekday, 1, totalWeeks, termEndIso,
-                true, adjustments, termStartIso);
+                true, activeAdjustments, termStartIso);
         } else {
             nextInfo = findNextStudyDay(courses, todayIso, now.weekday, week, totalWeeks, termEndIso,
-                false, adjustments, termStartIso);
+                false, activeAdjustments, termStartIso);
         }
     }
 
