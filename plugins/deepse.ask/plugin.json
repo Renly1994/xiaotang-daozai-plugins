@@ -2,7 +2,7 @@
   "id": "deepse.ask",
   "name": "为什么不问一问神奇deepseek",
   "author": "布拉德狗蛋",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",
@@ -23,7 +23,7 @@
     "userUrl": true,
     "userPost": true,
     "credential": {
-      "label": "API Key（如 sk-...，仅填纯密钥，勿加 Bearer 和空格）",
+      "label": "API Key（换地址需重授权且不清空旧会话，勿加 Bearer）",
       "header": "Authorization",
       "prefix": "Bearer "
     }
@@ -45,7 +45,7 @@
         },
         {
           "value": "deepseek-v4-pro",
-          "label": "DeepSeek V4 Pro（强推理能力）"
+          "label": "DeepSeek V4 Pro（强推理能力·不含服务端联网）"
         }
       ]
     },
@@ -91,7 +91,7 @@
     },
     {
       "key": "system_prompt",
-      "label": "系统提示词",
+      "label": "系统提示词（每次手动发送均携带本提示、提问与近期历史至授权地址）",
       "type": "text",
       "multiline": true,
       "default": "你是中文 AI 助手。先给明确结论，再补充必要理由或步骤。简单问题简短回答，复杂问题分点说明。实时问题优先联网查证，信息不足时直说，不编造事实。"
