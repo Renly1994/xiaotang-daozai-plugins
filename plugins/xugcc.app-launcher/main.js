@@ -47,6 +47,7 @@ function readState(input) {
         limit,
         supportsDrop: input.supportsAppDrop === true,
         supportsRemoval,
+        supportsReorder: input.supportsCanvasReorder === true,
         removed,
         storage: {
             columns: COLUMNS.includes(saved.columns) ? saved.columns : 4,
@@ -72,8 +73,8 @@ function removeLocalApps(state, ids) {
 function appName(app) {
     const name = typeof app.name === "string" ? app.name.trim() : "";
     const key = name.toLowerCase();
-    return Object.prototype.hasOwnProperty.call(APP_NAMES, key)
-        ? APP_NAMES[key] : Array.from(name || "应用").slice(0, 60).join("");
+    const alias = APP_NAMES[key];
+    return typeof alias === "string" ? alias : Array.from(name || "应用").slice(0, 60).join("");
 }
 
 function layoutIcon(columns) {
@@ -111,7 +112,7 @@ function toolbar(state) {
     ];
     if (apps.length) {
         controls.push(iconButton("manage", 356, [storage.editing ? done : trash],
-            storage.editing ? (state.supportsRemoval ? "完成管理 · 点应用排序，点 × 删除" : "完成管理 · 点应用排序")
+            storage.editing ? (state.supportsRemoval ? "完成管理 · 点 × 删除" : "完成管理")
                 : "管理快捷方式"));
     }
     return controls;
@@ -121,20 +122,21 @@ function deleteButton(x, pulse, id) {
     return {
         id: "badge-" + id,
         translate: [x, 10],
-        clip: [-8, -8, 16, 16],
+        clip: [-10, -10, 20, 20],
         group: [
+            { rect: [-10, -10, 20, 20] },
             { circle: [0, 0, 7.2], fill: "#F28A8E", stroke: "$bg", width: 0.8 },
             { path: "M-2.25 -2.25 L2.25 2.25 M2.25 -2.25 L-2.25 2.25",
                 stroke: "#412327", width: 1.15, cap: "round" }
         ],
         hit: { action: "delete-" + id },
-        hover: { hint: "删除快捷方式" },
         ...(pulse ? { loop: { kind: "pulse", period_ms: 1120 } } : {}),
         animate: FADE
     };
 }
 
-function drawApp(app, index, storage, rowHeight, supportsRemoval) {
+function drawApp(app, index, state, rowHeight) {
+    const { storage } = state;
     const preferredSize = storage.columns === 4 ? 36 : storage.columns === 6 ? 32 : 28;
     const size = Math.min(preferredSize, rowHeight - 22);
     const fontSize = storage.columns === 4 ? 13 : storage.columns === 6 ? 12 : 11;
@@ -155,14 +157,17 @@ function drawApp(app, index, storage, rowHeight, supportsRemoval) {
             align: "center", fill: selected ? ACCENT : LABEL, id: "name-" + app.id, animate: POSITION }
     ];
     if (selected) group.push({ rect: [x - 5, baseline + 4, 10, 1.5], r: 0.75, fill: ACCENT });
-    if (storage.editing && supportsRemoval) group.push(deleteButton(x + size / 2 - 1, index < 8, app.id));
+    if (storage.editing && state.supportsRemoval) group.push(deleteButton(x + size / 2 - 1, index < 8, app.id));
+    const action = "app-" + app.id;
+    const hit = state.supportsReorder ? { reorder: storage.editing ? {} : { click: action } }
+        : { action };
     return {
         id: "tile-" + app.id,
         translate: [GRID_LEFT + (index % storage.columns) * cell, GRID_TOP + Math.floor(index / storage.columns) * rowHeight],
         clip: [0, 0, cell, rowHeight],
         group,
-        hit: { action: "app-" + app.id },
-        hover: { lift: 1.8, hint: Array.from(name).slice(0, 40).join("") },
+        hit,
+        ...(!storage.editing ? { hover: { lift: 1.8 } } : {}),
         animate: POSITION
     };
 }
@@ -183,7 +188,9 @@ function render(state) {
 
     const rows = Math.ceil(ordered.length / storage.columns);
     const rowHeight = Math.min(ROW_HEIGHT, Math.floor((MAX_HEIGHT - GRID_TOP - 7) / rows));
-    ordered.forEach((app, index) => nodes.push(drawApp(app, index, storage, rowHeight, state.supportsRemoval)));
+    for (const [index, app] of ordered.entries()) {
+        nodes.push(drawApp(app, index, state, rowHeight));
+    }
     return { canvas: { height: GRID_TOP + rows * rowHeight + 7, nodes }, storage };
 }
 
@@ -197,7 +204,15 @@ function action(input) {
     if (state.removed.length) return removeLocalApps(state, state.removed);
     const { storage } = state;
     const id = input.action && input.action.id;
-    if (id === "layout") {
+    const interaction = input.action && input.action.interaction;
+    if (state.supportsReorder && id === "reorder" && interaction && interaction.outcome === "reorder") {
+        const from = storage.order.indexOf(String(interaction.from).slice(5));
+        const to = storage.order.indexOf(String(interaction.to).slice(5));
+        if (from >= 0 && to >= 0 && from !== to) {
+            storage.order.splice(to, 0, storage.order.splice(from, 1)[0]);
+            storage.selected = null;
+        }
+    } else if (id === "layout") {
         storage.columns = COLUMNS[(COLUMNS.indexOf(storage.columns) + 1) % COLUMNS.length];
     } else if (id === "manage" && state.apps.length) {
         storage.editing = !storage.editing;
