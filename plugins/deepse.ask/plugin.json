@@ -23,7 +23,7 @@
     "userUrl": true,
     "userPost": true,
     "credential": {
-      "label": "API Key（换地址需重授权且不清空旧会话，勿加 Bearer）",
+      "label": "API Key：只填 sk-... 纯密钥，勿加 Bearer 和空格（接口地址见插件页「复制地址」）",
       "header": "Authorization",
       "prefix": "Bearer "
     }

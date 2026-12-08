@@ -992,12 +992,12 @@ function pushArchivePromptBanner(rows, y, prompt) {
 function pushEmptyCard(rows, context, authorized) {
   if (!authorized) {
     rows.push(
-      { rect: [8, 4, WIDTH - 16, 158], r: 14, fill: "$card" },
+      { rect: [8, 4, WIDTH - 16, 162], r: 14, fill: "$card" },
       { circle: [24, 21, 5], fill: "$accent" },
       { text: "首次连接：完成 HTTPS 授权", at: [35, 25], size: 13, weight: 700, max_width: 320, fill: "$text" },
-      { text: "1. 把下面的地址填进授权窗口：", at: [18, 44], size: 10, max_width: 348, fill: "$muted" },
+      { text: "1. 点「复制地址」，粘贴到授权窗口的地址栏：", at: [18, 44], size: 10, max_width: 348, fill: "$muted" },
       {
-        rect: [18, 51, WIDTH - 104, 27],
+        rect: [18, 51, WIDTH - 36, 25],
         r: 8,
         fill: "$track",
         stroke: "$accent",
@@ -1005,19 +1005,19 @@ function pushEmptyCard(rows, context, authorized) {
         hit: { copy: DEFAULT_API_URL },
         hover: { opacity: 0.9, lift: 1, hint: "点击复制 DeepSeek 接口地址" }
       },
-      { text: DEFAULT_API_URL, at: [26, 69], size: 9.5, weight: 700, max_width: WIDTH - 120, fill: "$text" },
+      { text: DEFAULT_API_URL, at: [26, 68], size: 9, weight: 700, max_width: WIDTH - 56, fill: "$text" },
       {
-        rect: [WIDTH - 82, 51, 64, 27],
+        rect: [18, 80, WIDTH - 36, 26],
         r: 8,
         fill: PRIMARY_BLUE,
         hit: { copy: DEFAULT_API_URL },
         hover: { fill: PRIMARY_BLUE_HOVER, hint: "复制接口地址" }
       },
-      { text: "复制地址", at: [WIDTH - 50, 69], size: 10, weight: 700, align: "center", max_width: 56, fill: "#FFFFFF" },
-      { text: "2. API Key 只填纯 sk-...，勿加 Bearer", at: [18, 94], size: 10, max_width: 348, fill: "$muted" },
-      { text: "3. 发送携带：提问、近期历史与系统提示词", at: [18, 111], size: 10, max_width: 348, fill: "$muted" },
-      { line: [18, 124, WIDTH - 18, 124], stroke: "$track", width: 1 },
-      { text: "当前模型 " + context.modelBadge + (context.webSearchActive ? "（默认联网）" : "") + " · 换地址需重授权，旧会话保留", at: [18, 144], size: 9.5, weight: 650, max_width: 348, fill: "$accent" }
+      { text: "复制 DeepSeek 接口地址", at: [WIDTH / 2, 97.5], size: 10.5, weight: 700, align: "center", max_width: WIDTH - 60, fill: "#FFFFFF" },
+      { text: "2. API Key 只填纯 sk-...，勿加 Bearer 和空格", at: [18, 121], size: 10, max_width: 348, fill: "$muted" },
+      { text: "3. 发送携带：提问、近期历史与系统提示词", at: [18, 137], size: 10, max_width: 348, fill: "$muted" },
+      { line: [18, 145, WIDTH - 18, 145], stroke: "$track", width: 1 },
+      { text: "当前模型 " + context.modelBadge + (context.webSearchActive ? "（默认联网）" : "") + " · 换地址需重授权，旧会话保留", at: [18, 160], size: 9.5, weight: 650, max_width: 348, fill: "$accent" }
     );
     return;
   }
