@@ -1,0 +1,120 @@
+{
+  "id": "deepse.ask",
+  "name": "为什么不问一问神奇deepseek",
+  "author": "布拉德狗蛋",
+  "version": "1.0.7",
+  "api": 1,
+  "runtime": "js",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "status",
+  "capabilities": [
+    "status.page",
+    "status.canvas",
+    "action",
+    "storage",
+    "settings"
+  ],
+  "dataVersion": 1,
+  "permissions": {
+    "source.write": "https"
+  },
+  "network": {
+    "userUrl": true,
+    "userPost": true,
+    "credential": {
+      "label": "API Key（如 sk-...，仅填纯密钥，勿加 Bearer 和空格）",
+      "header": "Authorization",
+      "prefix": "Bearer "
+    }
+  },
+  "navigationIcon": {
+    "path": "M4 6H20V16H9L5 20V16H4Z M8 10H16 M8 13H13",
+    "background": "#4F8CFF"
+  },
+  "settings": [
+    {
+      "key": "model_choice",
+      "label": "模型选择",
+      "type": "choice",
+      "default": "deepseek-flash",
+      "choices": [
+        {
+          "value": "deepseek-flash",
+          "label": "DeepSeek Flash（默认·快·支持联网）"
+        },
+        {
+          "value": "deepseek-v4-pro",
+          "label": "DeepSeek V4 Pro（强推理能力）"
+        }
+      ]
+    },
+    {
+      "key": "thinking_mode",
+      "label": "思考模式（防 20 秒超时）",
+      "type": "choice",
+      "default": "auto",
+      "choices": [
+        {
+          "value": "auto",
+          "label": "智能防超时（默认关闭思考防超时）"
+        },
+        {
+          "value": "fast",
+          "label": "快速直答（关闭思考 thinking=disabled）"
+        },
+        {
+          "value": "low",
+          "label": "轻量思考（reasoning_effort=low）"
+        },
+        {
+          "value": "deep",
+          "label": "深度思考（high，复杂题易超 20 秒）"
+        }
+      ]
+    },
+    {
+      "key": "web_search",
+      "label": "联网搜索（无需另填参数）",
+      "type": "choice",
+      "default": "auto",
+      "choices": [
+        {
+          "value": "auto",
+          "label": "默认开启（Flash 模型自动联网，无需参数）"
+        },
+        {
+          "value": "off",
+          "label": "关闭联网（仅用内置知识，更快更省 Token）"
+        }
+      ]
+    },
+    {
+      "key": "system_prompt",
+      "label": "系统提示词",
+      "type": "text",
+      "multiline": true,
+      "default": "你是中文 AI 助手。先给明确结论，再补充必要理由或步骤。简单问题简短回答，复杂问题分点说明。实时问题优先联网查证，信息不足时直说，不编造事实。"
+    }
+  ],
+  "statusLayout": {
+    "components": [
+      {
+        "type": "canvas"
+      }
+    ],
+    "canvasFields": [
+      {
+        "key": "prompt",
+        "rect": [14, 232, 359, 40],
+        "placeholder": "Ctrl+Enter 发送 · Enter / Shift+Enter 换行",
+        "action": "ask"
+      }
+    ],
+    "style": {
+      "accent": "#4F8CFF",
+      "density": "compact",
+      "surface": "card"
+    }
+  }
+}
