@@ -1,0 +1,5 @@
+[
+  {"name":"日期","description":"跟随电脑本地日期，点击 Today 回到当天。"},
+  {"name":"记事","description":"在岛上打开日历记事即可新增或编辑。"},
+  {"name":"存储","description":"记事保存在当前 Windows 用户的本机配置中。"}
+]

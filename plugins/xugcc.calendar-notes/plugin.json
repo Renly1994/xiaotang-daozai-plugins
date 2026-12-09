@@ -3,7 +3,7 @@
   "name": "日历记事",
   "author": "XUGCC",
   "version": "1.0.0",
-  "api": 1,
+  "api": 2,
   "runtime": "js",
   "owner": "status",
   "entry": "main.js",
@@ -13,5 +13,21 @@
   ],
   "permissions": {},
   "settings": [],
-  "dataVersion": 1
+  "dataVersion": 1,
+  "data": [
+    "journal-info.json"
+  ],
+  "settingsInfo": [
+    {
+      "labelField": "name",
+      "collapsed": false,
+      "valueFields": [
+        "description"
+      ],
+      "source": {
+        "file": "journal-info.json"
+      },
+      "title": "使用说明"
+    }
+  ]
 }
