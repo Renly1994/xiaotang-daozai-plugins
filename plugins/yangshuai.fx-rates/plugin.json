@@ -3,7 +3,7 @@
   "name": "实时汇率",
   "titleAccent": "汇率",
   "author": "yangshuai",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "navigationIcon": {
     "path": "M4 7H17M17 7L14 4M17 7L14 10M20 17H7M7 17L10 14M7 17L10 20",
     "background": "#0F766E"
@@ -81,10 +81,10 @@
       "key": "direction",
       "label": "速算方向",
       "type": "choice",
-      "default": "to_cny",
+      "default": "cny_foreign",
       "choices": [
-        { "value": "to_cny", "label": "外币 → 人民币" },
-        { "value": "from_cny", "label": "人民币 → 外币" }
+        { "value": "cny_foreign", "label": "人民币 ↔ 外币" },
+        { "value": "usd_to_foreign", "label": "美元 → 外币" }
       ]
     },
     {

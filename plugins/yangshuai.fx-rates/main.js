@@ -1,4 +1,5 @@
 const CURRENCY_META = {
+    CNY: { name: "人民币", country: "中国", unit: 1 },
     USD: { name: "美元", country: "美国", unit: 1 },
     JPY: { name: "日元", country: "日本", unit: 100 },
     HKD: { name: "港元", country: "中国香港", unit: 1 },
@@ -50,7 +51,7 @@ function parseCodeList(raw) {
     const parts = raw.toUpperCase().split(/[\s,，;；/]+/).filter(Boolean);
     const seen = [];
     for (const p of parts) {
-        if (/^[A-Z]{3}$/.test(p) && p !== "CNY" && !seen.includes(p)) {
+        if (/^[A-Z]{3}$/.test(p) && !seen.includes(p)) {
             seen.push(p);
         }
     }
@@ -244,8 +245,11 @@ function buildState(input) {
     const primaryCode = watchCodes[0];
 
     const activeSel = pickChoice(primaryCode, watchCodes, storage?.selection?.active, primaryCode);
-    const dirSetting = settings.direction === "from_cny" ? "from_cny" : "to_cny";
-    const dirSel = pickChoice(dirSetting, ["to_cny", "from_cny"], storage?.selection?.dir, "to_cny");
+    const directions = ["to_cny", "from_cny", "usd_to_foreign"];
+    const dirSetting = settings.direction === "usd_to_foreign"
+        ? "usd_to_foreign"
+        : "from_cny";
+    const dirSel = pickChoice(dirSetting, directions, storage?.selection?.dir, "from_cny");
 
     const totalPages = Math.max(1, Math.ceil(watchCodes.length / 4));
     let page = Number.isInteger(storage?.page) ? storage.page : 0;
@@ -258,11 +262,13 @@ function buildState(input) {
             activeSel.value = code;
         }
     } else if (actId === "toggle-dir") {
-        dirSel.value = dirSel.value === "to_cny" ? "from_cny" : "to_cny";
+        dirSel.value = directions[(directions.indexOf(dirSel.value) + 1) % directions.length];
     } else if (actId === "page-prev") {
         page = (page - 1 + totalPages) % totalPages;
+        activeSel.value = watchCodes[page * 4];
     } else if (actId === "page-next") {
         page = (page + 1) % totalPages;
+        activeSel.value = watchCodes[page * 4];
     }
 
     const tabCodes = watchCodes.slice(page * 4, page * 4 + 4);
@@ -276,8 +282,11 @@ function buildState(input) {
     const erapi = parseErApi(sources?.erapi);
     const merged = {};
     for (const code of watchCodes) {
-        merged[code] = selectQuote(tencent[code], erapi[code], now);
+        merged[code] = code === "CNY"
+            ? { rate: 1, at: now, source: "base", isStale: false }
+            : selectQuote(tencent[code], erapi[code], now);
     }
+    if (!merged.USD) merged.USD = selectQuote(tencent.USD, erapi.USD, now);
 
     const activeQuote = merged[activeCode];
     const primaryQuote = merged[primaryCode];
@@ -418,6 +427,11 @@ function toCanvas(state) {
             { rect: [0, 106, 72, 23], r: 6, fill: "$card" },
             text("实时行情", 36, 121.5, 10.5, { align: "center", fill: "$muted" })
         );
+    } else if (activeQuote.source === "base") {
+        nodes.push(
+            { rect: [0, 106, 77, 23], r: 6, fill: "$card" },
+            text("基准汇率", 38.5, 121.5, 10.5, { align: "center", fill: "$muted" })
+        );
     } else {
         nodes.push(
             { rect: [0, 106, 86, 23], r: 6, fill: "$card" },
@@ -425,9 +439,14 @@ function toCanvas(state) {
         );
     }
 
+    const usdQuote = merged.USD;
     const converted = direction === "to_cny"
         ? `${formatMoney(amount)} ${activeCode} ≈ ¥${formatMoney(amount * activeQuote.rate)}`
-        : `¥${formatMoney(amount)} ≈ ${formatMoney(amount / activeQuote.rate)} ${activeCode}`;
+        : direction === "from_cny"
+            ? `¥${formatMoney(amount)} ≈ ${formatMoney(amount / activeQuote.rate)} ${activeCode}`
+            : usdQuote
+                ? `${formatMoney(amount)} USD ≈ ${formatMoney(amount * usdQuote.rate / activeQuote.rate)} ${activeCode}`
+                : `${formatMoney(amount)} USD · 暂无美元汇率`;
     nodes.push(
         {
             rect: [0, 144, 176, 40],
@@ -437,7 +456,7 @@ function toCanvas(state) {
             hit: { action: "toggle-dir" }
         },
         text(converted, 10, 163, 12, { weight: 700, fill: "$accent", max_width: 156 }),
-        text(direction === "to_cny" ? "外币 → 人民币（点击反转）" : "人民币 → 外币（点击反转）", 10, 178, 9.5, { fill: "$muted", max_width: 156 })
+        text(`方向 ${directions.indexOf(direction) + 1}/3 · 点击切换`, 10, 178, 9.5, { fill: "$muted", max_width: 156 })
     );
 
     listCodes.forEach((code, idx) => {
@@ -461,7 +480,11 @@ function toCanvas(state) {
             const valStr = formatRate(q.rate * m.unit);
             const conv = direction === "to_cny"
                 ? `¥${formatMoney(amount * q.rate)}`
-                : `${formatMoney(amount / q.rate)} ${code}`;
+                : direction === "from_cny"
+                    ? `${formatMoney(amount / q.rate)} ${code}`
+                    : usdQuote
+                        ? `${formatMoney(amount * usdQuote.rate / q.rate)} ${code}`
+                        : "暂无美元汇率";
             nodes.push(
                 text(valStr, 377, y + 19, 13.5, { align: "right", weight: 800, fill: q.isStale ? "$muted" : "$text" }),
                 text(q.isStale ? "已过期" : conv, 377, y + 35, 10.5, { align: "right", fill: q.isStale ? "#F59E0B" : "$accent", weight: 600, max_width: 96 })
@@ -505,16 +528,16 @@ function refresh(input) {
     } else if (quote.isStale) {
         status = {
             state: "succeeded",
-            label: "实时汇率（已过期）",
+            label: `${quote.source === "tencent" ? "实时行情" : quote.source === "base" ? "基准汇率" : "每日参考价"}（已过期）`,
             summary: `${meta.unit} ${state.activeCode} = ${formatRate(quote.rate * meta.unit)} CNY · 更新于 ${formatStamp(quote.at, state.offset)}`,
             observed_at: quote.at || state.now,
             expires_at: (quote.at || state.now) + MAX_AGE
         };
     } else {
-        const srcTag = quote.source === "tencent" ? "实时行情" : "每日参考价";
+        const srcTag = quote.source === "tencent" ? "实时行情" : quote.source === "base" ? "基准汇率" : "每日参考价";
         status = {
             state: "succeeded",
-            label: "实时汇率",
+            label: srcTag,
             summary: `${meta.unit} ${state.activeCode} = ${formatRate(quote.rate * meta.unit)} CNY · ${srcTag}`,
             observed_at: quote.at || state.now,
             expires_at: (quote.at || state.now) + MAX_AGE
