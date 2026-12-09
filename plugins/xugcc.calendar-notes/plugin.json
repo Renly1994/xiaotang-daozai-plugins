@@ -1,0 +1,17 @@
+{
+  "id": "xugcc.calendar-notes",
+  "name": "日历记事",
+  "author": "XUGCC",
+  "version": "1.0.0",
+  "api": 1,
+  "runtime": "js",
+  "owner": "status",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "capabilities": [
+    "status.page"
+  ],
+  "permissions": {},
+  "settings": [],
+  "dataVersion": 1
+}
