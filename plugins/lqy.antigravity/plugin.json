@@ -2,7 +2,7 @@
   "id": "lqy.antigravity",
   "name": "Antigravity 额度",
   "author": "卢某人",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",

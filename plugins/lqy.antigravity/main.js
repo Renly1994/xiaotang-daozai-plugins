@@ -238,8 +238,8 @@ function refresh({ settings, storage, source, now, tz, supports_pinned_primary }
     return { card, canvas, pinned, storage: snapshot };
 }
 
-// 岛仔只运行 refresh。用户可在 PowerShell 手动运行本文件的 Node.js 入口，
-// 调用已登录的官方 agy 导出额度。快照只保留额度和时间。
+// 岛仔只运行 refresh。Node.js 入口从已登录的 Antigravity Desktop
+// 读取额度，快照只包含额度与时间字段。
 function snapshotFromBuckets(buckets, observedAt) {
     const windows = {};
     for (const bucket of buckets) {
@@ -256,15 +256,110 @@ function snapshotFromBuckets(buckets, observedAt) {
     return readSnapshot({ version: 1, observedAt, windows }, observedAt);
 }
 
-function snapshotFromAgy(response, observedAt) {
-    const groups = response?.command?.data?.groups;
-    if (response?.status !== "SUCCESS" || !Array.isArray(groups)) return null;
-    const buckets = groups.flatMap(group => Array.isArray(group?.buckets) ? group.buckets : []);
+function snapshotFromDesktop(response, observedAt) {
+    const summary = response?.response;
+    const buckets = Array.isArray(summary?.buckets) ? [...summary.buckets] : [];
+    if (Array.isArray(summary?.groups)) {
+        buckets.push(...summary.groups.flatMap(group => Array.isArray(group?.buckets) ? group.buckets : []));
+    }
     return snapshotFromBuckets(buckets, observedAt);
 }
 
-async function exportQuota() {
+async function queryDesktopHub(http, { httpPort, csrfToken }) {
+    const body = JSON.stringify({ forceRefresh: true });
+    return new Promise((resolve, reject) => {
+        const request = http.request({
+            hostname: "127.0.0.1",
+            port: httpPort,
+            path: "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary",
+            method: "POST",
+            agent: false,
+            signal: AbortSignal.timeout(8_000),
+            headers: {
+                "Content-Type": "application/json",
+                "Content-Length": Buffer.byteLength(body),
+                "Connect-Protocol-Version": "1",
+                "X-Codeium-Csrf-Token": csrfToken
+            }
+        }, response => {
+            response.on("error", reject);
+            if (response.statusCode !== 200) {
+                response.destroy();
+                reject(new Error("桌面版额度接口暂不可用。"));
+                return;
+            }
+            const chunks = [];
+            let length = 0;
+            response.on("data", chunk => {
+                length += chunk.length;
+                if (length > 256 * 1024) {
+                    response.destroy(new Error("桌面版额度响应过大。"));
+                    return;
+                }
+                chunks.push(chunk);
+            });
+            response.on("end", () => {
+                try {
+                    resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+                } catch {
+                    reject(new Error("桌面版额度响应格式无效。"));
+                }
+            });
+        });
+        request.on("error", reject);
+        request.end(body);
+    });
+}
+
+async function getDesktopSnapshot(home) {
     const { execFileSync } = require("node:child_process");
+    const fs = require("node:fs");
+    const http = require("node:http");
+    const path = require("node:path");
+    const powershell = path.join(process.env.SystemRoot || "C:\\Windows",
+        "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    const daemon = path.join(home, ".gemini", "antigravity", "daemon");
+    if (!fs.existsSync(daemon)) throw new Error("请先打开并登录 Antigravity 桌面版。");
+
+    // 只接受桌面版安装目录里的语言服务。连接信息由该软件写入当前用户目录。
+    const inspect = "Get-Process -Name language_server -ErrorAction SilentlyContinue | "
+        + "Where-Object { $_.Path -like '*\\resources\\bin\\language_server.exe' } | "
+        + "ForEach-Object { $_.Id }; exit 0";
+    const stdout = execFileSync(powershell, ["-NoProfile", "-NonInteractive", "-Command", inspect], {
+        encoding: "utf8", windowsHide: true, timeout: 5_000, stdio: ["ignore", "pipe", "pipe"]
+    });
+    const live = new Set(stdout.trim().split(/\s+/).map(Number).filter(pid => pid > 0));
+    if (!live.size) throw new Error("请先打开并登录 Antigravity 桌面版。");
+
+    const hubs = [];
+    for (const name of fs.readdirSync(daemon)) {
+        if (!/^hub_\d+\.json$/.test(name)) continue;
+        try {
+            const file = path.join(daemon, name);
+            const stat = fs.lstatSync(file);
+            if (!stat.isFile() || stat.size > 4096) continue;
+            const hub = JSON.parse(fs.readFileSync(file, "utf8"));
+            if (!live.has(hub.pid) || !Number.isInteger(hub.httpPort) || hub.httpPort < 1 || hub.httpPort > 65535
+                || typeof hub.csrfToken !== "string" || !/^[a-z0-9_-]{1,128}$/i.test(hub.csrfToken)) continue;
+            hubs.push({ httpPort: hub.httpPort, csrfToken: hub.csrfToken, modifiedAt: stat.mtimeMs });
+        } catch {
+            // 桌面版重启时可能正替换连接文件，继续查找其他有效记录。
+        }
+    }
+
+    hubs.sort((first, second) => second.modifiedAt - first.modifiedAt);
+    for (const hub of hubs) {
+        try {
+            const snapshot = snapshotFromDesktop(await queryDesktopHub(http, hub), Date.now());
+            if (snapshot) return snapshot;
+        } catch {
+            // 旧的连接记录可能仍在目录中，尝试下一个桌面版实例。
+        }
+    }
+    throw new Error("桌面版暂未返回额度，请在 Antigravity 的「设置 → Models」确认登录和额度读数。");
+}
+
+async function exportQuota() {
     const fs = require("node:fs");
     const os = require("node:os");
     const path = require("node:path");
@@ -272,15 +367,10 @@ async function exportQuota() {
     const { values } = parseArgs({ options: {
         once: { type: "boolean" },
         demo: { type: "boolean" },
-        out: { type: "string" },
-        agy: { type: "string" }
+        out: { type: "string" }
     } });
 
     const home = os.homedir();
-    const defaultAgy = path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"),
-        "agy", "bin", "agy.exe");
-    const binary = values.agy ? path.resolve(values.agy)
-        : fs.existsSync(defaultAgy) ? defaultAgy : "agy.exe";
     const fileName = values.demo ? "daozai-antigravity-demo.json" : "daozai-antigravity-quota.json";
     const output = path.resolve(values.out || path.join(home, fileName));
     const temp = `${output}.${process.pid}.tmp`;
@@ -304,35 +394,8 @@ async function exportQuota() {
         return;
     }
 
-    const getAgySnapshot = () => {
-        let raw;
-        try {
-            raw = execFileSync(binary, ["usage", "--json"], {
-                cwd: home,
-                encoding: "utf8",
-                stdio: ["ignore", "pipe", "pipe"],
-                windowsHide: true,
-                timeout: 30_000,
-                maxBuffer: 512 * 1024
-            });
-        } catch (error) {
-            if (error.code === "ENOENT") throw new Error("找不到 agy.exe，请安装 Antigravity CLI 1.5.22 或更新版本。");
-            throw new Error("agy usage 查询失败，请检查 CLI 登录状态、版本和网络。");
-        }
-
-        let response;
-        try {
-            response = JSON.parse(raw);
-        } catch {
-            throw new Error("agy 未返回 JSON，请检查 CLI 版本和登录状态。");
-        }
-        const snapshot = snapshotFromAgy(response, Date.now());
-        if (!snapshot) throw new Error("agy 未返回可显示的模型组额度。");
-        return snapshot;
-    };
-
     const update = async () => {
-        const snapshot = getAgySnapshot();
+        const snapshot = await getDesktopSnapshot(home);
         writeSnapshot(snapshot);
     };
     await update();
