@@ -1,0 +1,54 @@
+{
+  "id": "lqy.antigravity",
+  "name": "Antigravity 额度",
+  "author": "卢某人",
+  "version": "1.0.2",
+  "api": 1,
+  "runtime": "js",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "tasks",
+  "capabilities": [
+    "settings",
+    "card",
+    "status.page",
+    "status.canvas",
+    "island.pinned",
+    "storage",
+    "timer"
+  ],
+  "dataVersion": 1,
+  "titleAccent": "额度",
+  "permissions": {
+    "source.read": "file"
+  },
+  "settings": [
+    {
+      "key": "title",
+      "label": "仪表盘名称",
+      "type": "text",
+      "default": "剩余额度"
+    },
+    {
+      "key": "group",
+      "label": "模型组",
+      "type": "choice",
+      "default": "all",
+      "choices": [
+        {
+          "value": "all",
+          "label": "全部"
+        },
+        {
+          "value": "gemini",
+          "label": "Gemini"
+        },
+        {
+          "value": "3p",
+          "label": "Claude / GPT"
+        }
+      ]
+    }
+  ],
+  "refreshSeconds": 60
+}
