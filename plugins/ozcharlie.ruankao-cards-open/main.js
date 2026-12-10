@@ -29,26 +29,37 @@ function touchDay(input, storage) {
   if (storage.day !== input.today) { storage.day = input.today; storage.answered = 0; }
 }
 
-// ---- C 通道:数据源摄取。签名比对,内容变化才 JSON.parse,省 30ms 预算 ----
-function textSig(s) {
-  var h = 0;
-  for (var i = 0; i < s.length; i += 64) h = (h + s.charCodeAt(i) * (i + 1)) % 2147483647;
-  return s.length + ':' + h;
+// ---- C 通道:数据源摄取。内容级比对识别变化,变化才解析 ----
+var STORAGE_LIMIT = 256 * 1024; // SDK storage 序列化字节上限
+function byteLen(s) {
+  // 原生编码走查:UTF-8 实际字节数,避免 JS 逐字符循环占预算
+  return unescape(encodeURIComponent(s)).length;
 }
 function packSource(input) {
   return (input.sources && input.sources.pack) || input.source || null;
 }
+// 快路径:长度预 gate + cards 区间与本地规范化串(cardsJson)原生比对,零 stringify;等长改字也能识别
+function sameCards(text, storage) {
+  var canon = storage.cardsJson;
+  if (typeof canon !== 'string' || !canon.length) return false;
+  if (storage.packLen !== text.length) return false;
+  var lo = text.indexOf('[');
+  if (lo < 0) return false;
+  var hi = text.charCodeAt(0) === 91 ? text.length : text.length - 1; // 数组根 vs 对象包装
+  if (canon.length !== hi - lo) return false;
+  return text.indexOf(canon, lo) === lo;
+}
 function ingest(input, storage) {
   var src = packSource(input);
   if (!src || src.status !== 'ready' || typeof src.text !== 'string' || !src.text) return;
-  var sig = textSig(src.text);
-  if (storage.packSig === sig && Array.isArray(storage.cards) && storage.cards.length) return;
+  var text = src.text;
+  if (sameCards(text, storage)) return;
   var parsed;
-  try { parsed = JSON.parse(src.text); } catch (e) { storage.packError = 'JSON 解析失败'; return; }
+  try { parsed = JSON.parse(text); } catch (e) { storage.packError = 'JSON 解析失败,已保留上次题库与进度'; return; }
   var arr = Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.cards) ? parsed.cards : null);
-  if (!arr || !arr.length) { storage.packError = '格式不符,需 cards 数组'; return; }
+  if (!arr || !arr.length) { storage.packError = '格式不符(需 cards 数组),已保留上次题库与进度'; return; }
   var ok = [];
-  for (var i = 0; i < arr.length && i < 2000; i++) {
+  for (var i = 0; i < arr.length; i++) {
     var c = arr[i];
     if (c && typeof c.id === 'string' && c.id && typeof c.front === 'string' && c.front && typeof c.back === 'string' && c.back) {
       ok.push({
@@ -59,14 +70,34 @@ function ingest(input, storage) {
       });
     }
   }
-  if (!ok.length) { storage.packError = '无有效卡片'; return; }
-  storage.cards = ok;
-  storage.packSig = sig;
-  storage.packVersion = (parsed && typeof parsed.version === 'number') ? parsed.version : 0;
+  if (!ok.length) { storage.packError = '无有效卡片,已保留上次题库与进度'; return; }
+  var okJson = JSON.stringify(ok);
+  if (okJson === storage.cardsJson) return; // 内容相同仅格式差异:不重写
+  // 序列化预检:新包+现有进度的实际字节 ≤256KiB 才写入;超限整包拒绝,旧题库与进度不动
+  var ver = (parsed && typeof parsed.version === 'number') ? parsed.version : 0;
+  var candidate = { cardsJson: okJson, boxes: storage.boxes || {}, flipped: !!storage.flipped, answered: storage.answered || 0, day: storage.day, packVersion: ver };
+  var need = byteLen(JSON.stringify(candidate));
+  if (need > STORAGE_LIMIT) {
+    storage.packError = '卡包超限:需 ' + Math.ceil(need / 1024) + ' KiB > 256 KiB,已保留上次题库与进度';
+    return;
+  }
+  storage.cardsJson = okJson;
+  storage.packCount = ok.length;
+  delete storage.cards;
+  storage.packLen = text.length;
+  storage.packVersion = ver;
   delete storage.packError;
 }
 
 // ---- 卡片合并:data 样例 ∪ storage 导入包,按 id 去重 ----
+function migrate(storage) {
+  // 旧版 cards 数组 → cardsJson 规范化串(一次性)
+  if (Array.isArray(storage.cards) && !storage.cardsJson) {
+    storage.cardsJson = JSON.stringify(storage.cards);
+    storage.packCount = storage.cards.length;
+    delete storage.cards;
+  }
+}
 function loadCards(input, storage) {
   var all = [], seen = {};
   function push(arr) {
@@ -81,29 +112,41 @@ function loadCards(input, storage) {
     if (Array.isArray(arr)) push(arr);
     else if (arr && Array.isArray(arr.cards)) push(arr.cards);
   });
-  if (Array.isArray(storage.cards)) push(storage.cards);
+  if (typeof storage.cardsJson === 'string' && storage.cardsJson) push(JSON.parse(storage.cardsJson));
+  else if (Array.isArray(storage.cards)) push(storage.cards);
   return all;
 }
-function dueList(cards, boxes, today) {
-  return cards.filter(function (c) {
-    var b = boxes[c.id];
-    var due = b ? b.due : (c.due || today); // 新卡默认今日到期
-    return due <= today;
-  }).sort(function (a, b) {
-    var ba = boxes[a.id] ? boxes[a.id].box : (a.box || 0);
-    var bb = boxes[b.id] ? boxes[b.id].box : (b.box || 0);
-    return ba - bb;
-  });
-}
 function boxOf(boxes, c) { return boxes[c.id] ? boxes[c.id].box : (c.box || 0); }
+// 排序顺序与熟记数缓存:仅在进度/题库变化时重算,refresh 不做全量排序
+function rebuildOrder(cards, boxes, storage) {
+  var idx = cards.map(function (c, i) { return i; });
+  idx.sort(function (x, y) { return boxOf(boxes, cards[x]) - boxOf(boxes, cards[y]); });
+  storage.order = idx.map(function (i) { return cards[i].id; });
+  var m = 0;
+  for (var i = 0; i < cards.length; i++) if (boxOf(boxes, cards[i]) >= 5) m++;
+  storage.masteredN = m;
+}
+function dueList(cards, boxes, storage, today) {
+  if (!storage.order || storage.order.length !== cards.length) rebuildOrder(cards, boxes, storage);
+  var map = {};
+  for (var i = 0; i < cards.length; i++) map[cards[i].id] = cards[i];
+  var due = [];
+  for (var j = 0; j < storage.order.length; j++) {
+    var c = map[storage.order[j]];
+    if (!c) { rebuildOrder(cards, boxes, storage); return dueList(cards, boxes, storage, today); }
+    var b = boxes[c.id];
+    if ((b ? b.due : (c.due || today)) <= today) due.push(c);
+  }
+  return due;
+}
 
 function render(input, storage, cards) {
   var boxes = storage.boxes || {};
-  var due = dueList(cards, boxes, input.today);
+  var due = dueList(cards, boxes, storage, input.today);
   var cur = due[0] || null;
   var flipped = !!storage.flipped;
-  var mastered = cards.filter(function (c) { return boxOf(boxes, c) >= 5; }).length;
-  var imported = Array.isArray(storage.cards) && storage.cards.length > 0;
+  var mastered = storage.masteredN || 0;
+  var imported = (storage.packCount || 0) > 0;
 
   var nodes = [
     { rect: [0, 0, 387, 190], r: 12, fill: '$card', hit: { action: 'flip' }, hover: { hint: flipped ? '点击看题目' : '点击翻面看答案' } },
@@ -130,7 +173,7 @@ function render(input, storage, cards) {
   } else if (!imported) {
     note = '内置 100 张原创样例卡。导入完整 747 卡包:① 设置→插件→已安装→本插件→授权数据源,一键拉取;② 或在「已安装→···→导入数据」导入备份 JSON。导入后完全离线可用。';
   } else {
-    note = '已导入卡包 v' + (storage.packVersion || 1) + '(' + storage.cards.length + ' 卡)。进度本地保存,离线可用;数据源更新后自动换包,进度保留。';
+    note = '已导入卡包 v' + (storage.packVersion || 1) + '(' + storage.packCount + ' 卡)。进度本地保存,离线可用;数据源更新后自动换包,进度保留。';
     var src = packSource(input);
     if (src && src.status === 'offline') note = '数据源暂不可达,使用本地缓存。' + note;
   }
@@ -146,7 +189,7 @@ function render(input, storage, cards) {
         { label: '已熟记', value: String(mastered) },
         { label: '卡片总数', value: String(cards.length) },
         { label: '本次已答', value: String(storage.answered || 0) },
-        { label: '卡包', value: imported ? storage.cards.length + ' 卡' : '样例' }
+        { label: '卡包', value: imported ? storage.packCount + ' 卡' : '样例' }
       ],
       actions: [
         { id: 'know', label: '认识' },
@@ -164,6 +207,7 @@ function render(input, storage, cards) {
 
 function refresh(input) {
   var storage = input.storage || {};
+  migrate(storage);
   touchDay(input, storage);
   ingest(input, storage);
   var cards = loadCards(input, storage);
@@ -175,6 +219,7 @@ function refresh(input) {
 
 function action(input) {
   var storage = input.storage || {};
+  migrate(storage);
   touchDay(input, storage);
   ingest(input, storage);
   var boxes = storage.boxes || {};
@@ -183,13 +228,14 @@ function action(input) {
   if (id === 'flip') {
     storage.flipped = !storage.flipped;
   } else if (id === 'know' || id === 'bad') {
-    var cur = dueList(cards, boxes, input.today)[0];
+    var cur = dueList(cards, boxes, storage, input.today)[0];
     if (cur) {
       var box = id === 'know' ? Math.min(boxOf(boxes, cur) + 1, 6) : 1;
       boxes[cur.id] = { box: box, due: addDays(input.today, INTERVALS[box] || 1) };
       storage.boxes = boxes;
       storage.flipped = false;
       storage.answered = (storage.answered || 0) + 1;
+      rebuildOrder(cards, boxes, storage);
     }
   }
   return render(input, storage, cards);
