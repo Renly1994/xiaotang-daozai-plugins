@@ -3,7 +3,7 @@
   "name": "DeepSeek Harness 任务监控",
   "titleAccent": "监控",
   "author": "QYY",
-  "version": "1.6.0",
+  "version": "1.7.2",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",
