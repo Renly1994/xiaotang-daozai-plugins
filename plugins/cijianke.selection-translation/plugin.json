@@ -2,24 +2,19 @@
   "id": "cijianke.selection-translation",
   "name": "划词翻译",
   "author": "此间客",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "api": 2,
   "runtime": "js",
   "owner": "status",
   "entry": "main.js",
   "cover": "cover.png",
   "data": ["guide.json"],
-  "capabilities": ["status.page", "settings"],
-  "permissions": {},
+  "capabilities": ["status.page", "settings", "event", "selection.read", "action"],
+  "events": ["selection.triggered"],
+  "permissions": {"source.write": "https"},
+  "network": {"userUrl": true, "userPost": true},
   "dataVersion": 1,
-  "settings": [
-    {
-      "key": "hotkey",
-      "label": "全局快捷键",
-      "type": "text",
-      "default": "Ctrl+Alt+T"
-    }
-  ],
+  "settings": [],
   "settingsInfo": [
     {
       "title": "使用说明",
@@ -31,9 +26,5 @@
   "navigationIcon": {
     "path": "M3 6H14 M8.5 3V6 M5 9L7 12L11 15 M12 6L11 10L8 14L4 17 M12 20L17 9L22 20 M14 16H20",
     "background": "#635ABC"
-  },
-  "statusLayout": {
-    "components": [{"type":"state"},{"type":"text"}],
-    "style": {"accent":"#9C91FF","surface":"plain"}
   }
 }
