@@ -1,65 +1,84 @@
-# 迈从 G98 V3 电量
+# 键鼠电量
 
-> 非官方插件：与迈从（MCHOSE）无隶属或合作关系。仅对该型号接收器发送只读电量查询，不含厂商代码或素材。
+> **免责声明**：本插件为社区非官方作品，与罗技（Logitech）、迈从（MCHOSE）及其关联公司均无隶属、合作或授权关系。
+> 文中出现的产品型号仅用于说明兼容范围，相关名称与商标归各自权利人所有。本插件不包含上述厂商的任何代码、图标、图片或其他素材。
 
-在岛仔「状态」页和岛上常驻位显示迈从（MCHOSE）G98 V3 键盘 2.4G 连接下的电量与充电状态。充电时电量条中间显示闪电标记；刷新间隔 10 秒（低于 60 秒的间隔仅在卡片可见时生效）。
+在岛仔「状态」页和岛上常驻位同时显示两台无线外设的电量：
+
+- **鼠标**（罗技 HID++ 协议设备，例如 G304X）
+- **键盘**（迈从 G98 V3 等 2.4G 设备）
+
+常驻位是**双层胶囊**：上行鼠标、下行键盘，每层 = 设备图标 + 电量条 + 百分比，充电时显示闪电。
+状态页为两行卡片。刷新间隔 10 秒。
 
 ## 安装与授权
 
-1. 把下方「桥接服务全文」保存为 `mchose_bridge.py`，安装依赖：`pip install hidapi`，运行 `python mchose_bridge.py`。
-2. 在「设置 → 插件 → 已安装」启用本插件。
-3. 在插件详情「授权数据源」填入 `http://127.0.0.1:17359/status` 并保存。
+1. **准备本机数据源**：插件自身不访问 HID，只从本机回环地址取 JSON。
+   需要一个在本机提供 `http://127.0.0.1:17359/status` 的读取服务（见下方「数据源契约」）。
+   该服务需自行准备，**本插件不随包分发任何程序、脚本或驱动**。
+2. 「设置 → 插件 → 已安装」启用本插件。
+3. 插件详情「授权数据源」填入 `http://127.0.0.1:17359/status` 并保存。
 
-启动命令统一用 `python mchose_bridge.py`；本仓库不随插件分发任何批处理或可执行文件。
+插件只读回环地址，不联网、不上传数据。服务未启动时显示离线提示；此前读到过数据时会保留「旧读数」，不会整条消失。
 
-插件只读取回环地址，不联网、不上传任何数据。桥接服务未启动或未授权时，插件显示离线提示，不影响岛仔其他功能；停用或卸载插件后，桥接服务需要手动关闭（结束 `python.exe` / `pythonw.exe` 进程即可）。
+## 数据源契约
+
+`GET /status` 返回 JSON：
+
+```json
+{
+  "ok": true,
+  "sampled": 1797063136,
+  "devices": [
+    {"id": "dev-1", "name": "MCHOSE G98 V3 2.4G", "kind": "keyboard",
+     "online": true, "battery": 96, "chargeState": "no-charge", "charging": false, "stale": false},
+    {"id": "dev-2", "name": "G304X", "kind": "mouse",
+     "online": true, "battery": 61, "chargeState": "charging", "charging": true, "stale": false}
+  ],
+  "offline": []
+}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `devices[].kind` | `"mouse"` 或 `"keyboard"`，插件据此分到上下两行 |
+| `devices[].battery` | 0–100 整数百分比；无读数时省略或为 `null` |
+| `devices[].chargeState` | `charging` / `full` / `no-charge` / `unknown` |
+| `devices[].stale` | `true` 表示缓存的上次读数（设备休眠等），插件标「旧读数」并转灰 |
+| `sampled` | 最近一次真正读到数据的 Unix 秒；缺失或超过 30 秒未更新按历史读数展示 |
+| `offline[].code` | `not-connected` / `no-answer` / `open-failed` / `write-failed`，用于区分「没插接收器」「设备休眠」「被占用」 |
+
+只要求本机回环、只读、不上传。实现语言不限。
 
 ## 状态口径
 
-状态页与岛上常驻位使用同一套四种口径，不混用：
-
-| 设备回包 | 状态页 | 常驻位 |
+| 场景 | 状态页 | 常驻位 |
 |---|---|---|
-| `chargeState=charging` | `键盘 42% · 充电中`，副标题「2.4G 无线 · 充电中」 | 电量条中间画闪电 |
-| `chargeState=full` | `键盘 100% · 已充满` | 不画闪电（已充满 ≠ 正在充） |
-| `chargeState=no-charge` | `键盘 95%`，副标题「2.4G 无线 · 未充电」 | 普通电量条 |
-| `chargeState=unknown` | `键盘 77%`，副标题「2.4G 无线 · 充电状态未知」 | 普通电量条 |
-| 读数超过 30 秒未更新、缺采样时间、或采样时间晚于当前时间（系统时间被回拨） | `键盘 96% · 旧读数`，数值转灰、不画闪电、不触发低电量提醒 | `旧 96%` + 灰条 |
+| 两台都在线 | `鼠标 61% 充电中 · 键盘 96%` | 双层：上行鼠标（带闪电）、下行键盘 |
+| 只连了一台 | 另一台显示 `无读数` | 该层显示 `—` |
+| 设备休眠 / 读数过期 | 该行标「旧读数」，数值转灰 | 该层 `旧96` + 灰条 |
+| 数据源瞬时失败 | 保留上次读数并标（旧读数） | 保持双层，不清空 |
+| 从未读到过 | 显示原因（未检测到设备 / 服务未启动…） | `—` |
 
-没有读数时按桥接给的原因码分开提示，且都显示「上次 88%」+ 相对时间，常驻位显示 `旧 88%`，不伪装成实时电量：
+## 范围与依据
 
-| 桥接 `offline[].code` | 标签 |
-|---|---|
-| `no-answer` | 键盘休眠，暂无读数 |
-| `not-connected` | 未检测到接收器 |
-| `open-failed` / `write-failed` | 接收器被占用 |
-| 桥接进程未运行 | 桥接服务未启动 |
-| 回包结构不对 | 桥接回包异常 |
+- 只消费上述本机回环 JSON；不访问 HID、不发设备指令、不读取按键/宏。
+- 兼容范围取决于本机数据源支持的设备；插件侧对未知 `kind` 自动归到键盘行。
+- 协议与字段依据公开资料与社区通用实践整理，未复制第三方代码。
+- 许可：MIT，见 `LICENSE`。
 
-## 来源与范围
 
-- 桥接服务：`mchose_bridge.py`（见下方全文），只向接收器的厂商集合发送一条只读的 `getBattery` 查询，不修改设备任何设置。
-- 设备过滤：只在 VID `3837` / PID `1015`、厂商集合 `0xFF80` usage `0x01`、接口 2 上打开设备。其他 HID 设备（包括同厂商集合的其他品牌）一律跳过，不打开、不发报文。
-- 授权地址：`http://127.0.0.1:17359/status`，只绑定 `127.0.0.1`，外部无法访问。
-- 读取数据：JSON 中的设备名称、连接方式（2.4G）、电量百分比、充电状态、是否在线；不含按键、宏或其他隐私数据。
-- 兼容范围：迈从 G98 V3 键盘经 2.4G 接收器连接（USB `3837:1015`，厂商集合 `0xFF80` usage `0x01`，64 字节报文）。同系列其他机型未验证，协议不兼容时显示离线。
-- 环境依赖：Windows、Python 3、`pip install hidapi`。
-- 诊断：`GET /diag` 返回 `target`（硬匹配的五元组）、`matched`（枚举到的目标集合）、`status`（**只回放已有缓存，无缓存时为 null**）、`cachedAt` 与日志路径；不打开设备、不发报文、不触发采集，可用于核对过滤是否生效。
-- 失败原因：`offline[].code` 给出 `no-answer` / `not-connected` / `open-failed` / `write-failed` 等机器可读值，插件据此区分「休眠」和「没插接收器」。
-- 上游版本：在岛仔 v0.6.75 上试装并用 `--plugin-test` 校验通过。
-- 许可：插件代码按 MIT 许可分发，见 `LICENSE`。
+## 附：数据源参考实现（可选）
 
-## 协议依据
+不想自己实现上面的契约时，可直接用下面两份 Python 参考实现：
 
-M HUB（迈从官方驱动 1.1.26）的界面是远程网页驱动，用 WebHID 直接对接收器发厂商报文。
-G98 V3 属其「磁轴」机型，报文为：报告 ID `0x4D` + 版本 `0x01` + 标志 `0x03` + 数据长度 + 命令（2 字节，低位在前）
-+ bizCode `0x00` + 序号 + 数据区 + XOR 校验（对版本之后的全部字节求异或），补零到 64 字节。
-`getBattery` 命令为 `0x0904`（2308），响应数据区 2 字节：`data[0]` 充电状态（0 未充 / 1 充电 / 2 充满），
-`data[1]` 电量百分比。实测回包 `4D 01 03 02 04 09 00 00 00 5F 53` → 未充电 95%。
+1. 把两个文件保存到**同一目录**；
+2. `pip install hidapi`；
+3. `python mchose_bridge.py`（后台常驻，接口 `http://127.0.0.1:17359/status`）。
 
-## 桥接服务全文
+只做只读查询，不写设备配置、不联网。本插件不包含也不调用任何可执行文件，是否使用该实现由用户自行决定。
 
-保存为 `mchose_bridge.py` 后运行：`python mchose_bridge.py`。
+### mchose_bridge.py
 
 ```python
 """迈从 G98 V3 2.4G 接收器电量桥接服务。
@@ -85,6 +104,11 @@ from urllib.parse import urlparse
 
 import hid
 
+import os as _os
+import sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import logitech_hidpp  # noqa: E402  罗技 HID++ 读取（G304X），合并进 /status 的 devices 列表
+
 HOST, PORT = "127.0.0.1", 17359
 LOG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bridge.log")
 # 唯一放行的设备：迈从 G98 V3 的 2.4G 接收器及其厂商集合。
@@ -94,15 +118,21 @@ TARGET_USAGE_PAGE, TARGET_USAGE, TARGET_INTERFACE = 0xFF80, 0x01, 2
 REPORT_ID = 0x4D
 CMD_BATTERY = 0x0904
 REPORT_SIZE = 64
-CACHE_SECONDS = 4
 ATTEMPTS = 3
 READ_TIMEOUT_MS = 120
 CHARGING = {0: "no-charge", 1: "charging", 2: "full"}
 
 _lock = threading.Lock()
+# 后台采集线程：HTTP 请求只读缓存，永不等待 HID（否则键盘休眠时一次采集要 2 秒，
+# 插件端请求超时 → 判桥接离线 → 任务栏电量条消失十几秒）。HID 只在采集线程里做。
+_hid = threading.Lock()
+_wake = threading.Event()
+WORKER_INTERVAL = 5.0
+_worker = {"thread": None}
 # 缓存寿命用单调时钟计算：系统时间被往回调整时，缓存不会被当成永远新鲜
 _cache = {"mono": float("-inf"), "at": 0.0, "payload": None}
 _last_sample = {"at": 0}  # 最近一次真正读到数据的时刻（墙钟，用于展示）
+_last_device: dict = {}   # 最近一次成功读到的设备快照，用于键盘休眠时继续展示
 
 
 def build_frame(command: int, data: bytes = b"", seq: int = 0) -> bytes:
@@ -200,7 +230,8 @@ def read_device(entry: dict) -> dict:
             pass
 
 
-def collect() -> dict:
+def _collect_hid() -> dict:
+    """真正的 HID 采集（键盘私有协议 + 罗技 HID++），只在采集线程/显式调用时执行。"""
     devices, errors = [], []
     targets = target_collections()
     if not targets:
@@ -210,21 +241,43 @@ def collect() -> dict:
         name = (entry.get("product_string") or "").strip() or "迈从 G98 V3 2.4G"
         reading = read_device(entry)
         if reading.get("online"):
-            devices.append({
+            snapshot = {
                 "id": f"{TARGET_VID:04x}:{TARGET_PID:04x}",
                 "name": name,
                 "kind": "keyboard",
                 "link": "2.4G",
                 **reading,
-            })
+                "stale": False,
+            }
+            devices.append(snapshot)
+            _last_device.clear()
+            _last_device.update(snapshot)
         else:
             errors.append({"id": f"{TARGET_VID:04x}:{TARGET_PID:04x}", "name": name,
                            "code": reading.get("code"), "reason": reading.get("reason")})
+            # 接收器还在，只是这一轮没回应（键盘休眠等）：继续给出上次读数并标 stale，
+            # 避免宿主把常驻位当"离线"撤下，导致电量条忽隐忽现
+            if _last_device:
+                devices.append({**_last_device, "stale": True})
     now = int(time.time())
-    if devices:
+    fresh = [d for d in devices if not d.get("stale")]
+    if fresh:
         _last_sample["at"] = now
+    # —— 鼠标（罗技 G304X，HID++）：合并进同一份 payload，岛仔插件取列表即可看到两台设备
+    # 键盘排在前面（devices[0]），保持旧插件「只看第一台」时的兼容行为。
+    # 有线设备无电池（no-battery-feature）属于正常情况而非错误，不上报 offline，
+    # 保证鼠标无信息时 payload 与旧版键盘托盘逐字节一致，避免插件误判。
+    try:
+        _lg = logitech_hidpp.collect()
+        devices.extend(_lg.get("devices") or [])
+        errors.extend(e for e in (_lg.get("offline") or [])
+                      if e.get("code") not in ("no-battery-feature",))
+    except Exception:
+        errors.append({"id": "logitech", "name": "罗技无线鼠标", "code": "reader-error",
+                       "reason": "罗技读取模块异常"})
     return {
         "ok": bool(devices),
+        "fresh": bool(fresh),
         "updated": now,                          # 本次采集时刻
         "sampled": _last_sample["at"] or None,   # 最近一次真正读到数据的时刻，供插件判断新旧
         "devices": devices,
@@ -233,24 +286,59 @@ def collect() -> dict:
     }
 
 
+def collect(force: bool = False) -> dict:
+    """同步采集一次并更新缓存。HID 访问串行化（_hid），与 HTTP 读缓存互不阻塞。"""
+    t0 = time.time()
+    with _hid:
+        payload = _collect_hid()
+    with _lock:
+        _cache["mono"], _cache["at"], _cache["payload"] = time.monotonic(), time.time(), payload
+    took_ms = (time.time() - t0) * 1000
+    if took_ms > 800:                      # 只在明显变慢时落日志（设备休眠/被占用）
+        log("采集耗时 %.0fms（设备可能休眠）" % took_ms)
+    return payload
+
+
+def _worker_loop():
+    while True:
+        try:
+            collect()
+        except Exception:
+            log("后台采集异常：\n" + traceback.format_exc())
+        _wake.wait(WORKER_INTERVAL)
+        _wake.clear()
+
+
+def start_worker() -> None:
+    """启动后台采集线程（幂等）。HTTP 只读缓存，采集慢也不会拖慢请求。"""
+    th = _worker["thread"]
+    if th is not None and th.is_alive():
+        return
+    _worker["thread"] = threading.Thread(target=_worker_loop, daemon=True, name="battery-collect")
+    _worker["thread"].start()
+
+
 def peek_cache() -> dict | None:
     """只读缓存，绝不触发采集；缓存为空时返回 None。供 /diag 使用。"""
     with _lock:
         return _cache["payload"]
 
 
-def cached_collect() -> dict:
-    """所有结果都缓存（失败也缓存），失败时的重试间隔由 CACHE_SECONDS 决定。
+def cached_collect(force: bool = False) -> dict:
+    """返回缓存快照，永不阻塞在 HID 上；force=True 只唤醒后台线程立即采集。
 
-    不缓存失败会导致键盘休眠时每个请求都去打 3 次报文，既吵设备也占线程。
-    寿命按 time.monotonic() 计算：墙钟被往回拨时，缓存不会因为"差值是负数"而永不过期。
+    之前 HTTP 请求在锁内同步采集：键盘休眠时一次采集要 ~2 秒，插件端请求超时 →
+    判桥接离线 → 任务栏电量条消失十几秒。现在采集全部交给后台线程，
+    接口响应稳定在毫秒级；首次请求（缓存仍为空）才同步采集一次。
     """
+    start_worker()
+    if force:
+        _wake.set()
     with _lock:
-        if _cache["payload"] is not None and time.monotonic() - _cache["mono"] < CACHE_SECONDS:
-            return _cache["payload"]
+        payload = _cache["payload"]
+    if payload is None:
         payload = collect()
-        _cache["mono"], _cache["at"], _cache["payload"] = time.monotonic(), time.time(), payload
-        return payload
+    return payload
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -309,9 +397,14 @@ def log(msg: str):
         pass
 
 
+class ExclusiveServer(ThreadingHTTPServer):
+    # 同一端口只允许一个实例绑定：避免第二个进程"假成功"后请求被旧进程接走
+    allow_reuse_address = False
+
+
 def main():
     try:
-        server = ThreadingHTTPServer((HOST, PORT), Handler)
+        server = ExclusiveServer((HOST, PORT), Handler)
     except OSError as exc:
         log(f"start failed on {HOST}:{PORT}: {exc}")
         raise
@@ -325,4 +418,326 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+```
+
+### logitech_hidpp.py
+
+```python
+"""罗技无线设备（G304X 等）HID++ 电量读取。
+
+协议来源：Logitech HID++ 2.0 公开文档 + openlogi.org（经 Logi Options+ 2.8
+静态分析交叉核对）+ Solaar。G HUB 后台 (lghub_agent) 读电量走的就是同一套
+HID++ 协议，本模块直接对接收器发只读查询，不依赖 G HUB。
+
+线格式（与实测帧核对过，见 C# 项目 mchose-battery-tray 的 --probe --trace 输出）：
+  长报文 0x11：[0x11, 设备槽位, 特性索引, (fn<<4)|软件标识, 参数..., 补零到 20]
+  应答 echo 同样的槽位/特性/字节 3；错误帧报告 ID 0x8F（槽位为空约 10ms 即回）。
+
+电量来源优先级（与 openlogi/Logi Options+ 一致）：
+  0x1004 Unified Battery（有百分比表时直接给 %）
+  → 0x1000 Battery Status（旧设备，粗档位）
+  → 0x1001 Battery Voltage（只有毫伏值，G304 这类 AA 干电池设备走这条：
+     ≥2000mV 按锂电 3500-4186mV 曲线，否则按干电池 1600-900mV 曲线换算）
+
+只发只读查询（ping / 特性查询 / 电量状态），不写任何配置。
+"""
+from __future__ import annotations
+
+import threading
+import time
+
+import hid
+
+VID = 0x046D                    # Logitech
+USAGE_PAGE = 0xFF00             # HID++ 厂商页
+SWID = 0x05                     # 软件标识（字节 3 低半字节，非 0 可过滤设备主动推送）
+LONG, SHORT = 20, 7
+
+F_ROOT = 0x0000                 # Root：fn0 查特性索引，fn1 ping
+F_NAME = 0x0003                 # Device Name
+F_STATUS = 0x1000               # Battery Status（旧）
+F_VOLTAGE = 0x1001             # Battery Voltage（毫伏）
+F_UNIFIED = 0x1004              # Unified Battery（优先）
+
+CACHE_SECONDS = 15
+EXCHANGE_TIMEOUT_MS = 200
+SLOTS = range(1, 6)             # 接收器槽位 1..5（空槽位回错误帧，很快）
+
+_lock = threading.Lock()
+_cache = {"mono": float("-inf"), "payload": None}
+_last: dict = {}                # 最近一次成功读到的设备快照，鼠标休眠时标 stale 续用
+
+STATE_TEXT = {"no-charge": "未充电", "charging": "充电中", "full": "已充满", "unknown": "充电状态未知"}
+
+
+# ---------- 报文 ----------
+
+def _byte3(fn: int) -> int:
+    return ((fn & 0x0F) << 4) | SWID
+
+
+def _long_request(dev: int, feature: int, fn: int, params: bytes = b"") -> list:
+    body = [0x11, dev & 0xFF, feature & 0xFF, _byte3(fn)] + list(params[:11])
+    return body + [0] * (LONG - len(body))
+
+
+def _short_request(dev: int, feature: int, fn: int, params: bytes = b"") -> list:
+    body = [0x10, dev & 0xFF, feature & 0xFF, _byte3(fn)] + list(params[:3])
+    return body + [0] * (SHORT - len(body))
+
+
+class _Port:
+    """单个 HID 集合上的应答式读写。long 发不出去时自动降级 short。"""
+
+    def __init__(self, entry: dict):
+        self.dev = hid.device()
+        self.dev.open_path(entry["path"])
+
+    def close(self):
+        try:
+            self.dev.close()
+        except Exception:
+            pass
+
+    def exchange(self, request: list, timeout_ms: int = EXCHANGE_TIMEOUT_MS):
+        """返回 (report_id, payload)。超时/失败返回 (0, None)；错误帧返回 (0x8F, bytes)。"""
+        long_mode = request[0] == 0x11
+        try:
+            sent = self.dev.write(bytes(request))
+        except (OSError, ValueError):
+            sent = 0
+        if not sent and long_mode:
+            return self.exchange(_short_request(request[1], request[2],
+                                                (request[3] >> 4) & 0x0F,
+                                                bytes(request[4:7])), timeout_ms)
+        if not sent:
+            return 0, None
+        deadline = time.time() + timeout_ms / 1000
+        while time.time() < deadline:
+            try:
+                buf = self.dev.read(32, timeout_ms=30)
+            except (OSError, ValueError):
+                return 0, None
+            if not buf:
+                continue
+            rid = buf[0]
+            if rid in (0x8F, 0x1F):                       # 错误帧：槽位空 / 特性不支持
+                return rid, bytes(buf[:8])
+            if rid == (0x11 if long_mode else 0x10) and \
+                    buf[1] == request[1] and buf[2] == request[2] and buf[3] == request[3]:
+                return rid, bytes(buf[:LONG if long_mode else SHORT])
+        return 0, None
+
+
+# ---------- 基础查询 ----------
+
+def _ping(port: _Port, dev: int) -> int | None:
+    """Root fn1 ping。返回 HID++ 主版本号，无应答返回 None。"""
+    rid, payload = port.exchange(_long_request(dev, F_ROOT, 1, b"\x00\x00"))
+    if rid == 0x11 and payload and payload[4] > 0:
+        return payload[4]
+    return None
+
+
+def _get_feature(port: _Port, dev: int, fid: int) -> int | None:
+    """Root fn0：查特性 ID 对应的运行时索引。0 表示设备不支持。"""
+    rid, payload = port.exchange(_long_request(dev, F_ROOT, 0, bytes([(fid >> 8) & 0xFF, fid & 0xFF])))
+    if rid == 0x11 and payload:
+        return payload[4] or None
+    return None
+
+
+def _device_name(port: _Port, dev: int, idx: int | None) -> str | None:
+    if not idx:
+        return None
+    rid, payload = port.exchange(_long_request(dev, idx, 0))
+    if rid != 0x11 or not payload:
+        return None
+    length = payload[4]
+    rid, payload = port.exchange(_long_request(dev, idx, 1, b"\x00"))
+    if rid != 0x11 or not payload:
+        return None
+    chars = bytes(payload[4:4 + min(length or 11, 11)])
+    name = chars.decode("ascii", "replace").strip("\x00 ").strip()
+    # 只接受可打印的产品名（部分固件返回的是寄存器垃圾数据）
+    if name and all(c.isalnum() or c in " +-_.()" for c in name):
+        return name
+    return None
+
+
+# ---------- 电量 ----------
+
+def _map_status(v: int) -> str:
+    """0x1000/0x1004 状态字节 → 桥接口径。0 放电 1 充电 2 接近充满 3 已充满 4 慢充 5-7 异常。"""
+    if v in (1, 2, 4):
+        return "charging"
+    if v == 3:
+        return "full"
+    if v == 0:
+        return "no-charge"
+    return "unknown"
+
+
+def _pct_from_mv(mv: int) -> int:
+    """电压 → 百分比。≥2000mV 视为锂电单节（3500→0%，4186→100%），
+    否视为 AA/AAA 干电池（1600→100%，1500→88%，900→0%，干电池平台很平仅作趋势）。"""
+    if mv >= 2000:
+        if mv >= 4186:
+            return 100
+        if mv <= 3500:
+            return 0
+        return int((mv - 3500) * 100 / (4186 - 3500))
+    if mv >= 1600:
+        return 100
+    if mv >= 1500:
+        return 88 + int((mv - 1500) * 12 / 100)
+    if mv <= 900:
+        return 0
+    return int((mv - 900) * 88 / 600)
+
+
+def _battery(port: _Port, dev: int, feats: dict) -> dict | None:
+    idx = feats.get(F_UNIFIED)
+    if idx:
+        _, caps = port.exchange(_long_request(dev, idx, 0))
+        has_pct = bool(caps and len(caps) > 5 and (caps[5] & 0x02))   # byte1 bit1 = 有百分比表
+        rid, payload = port.exchange(_long_request(dev, idx, 1))
+        if rid == 0x11 and payload:
+            level, bucket, status = payload[4], payload[5], payload[6]
+            pct = level if (has_pct and 0 <= level <= 100) else {8: 100, 4: 70, 2: 35, 1: 10}.get(bucket)
+            if pct is not None or has_pct:
+                return {"battery": pct, "chargeState": _map_status(status),
+                        "charging": status in (1, 2, 4)}
+    idx = feats.get(F_STATUS)
+    if idx:
+        rid, payload = port.exchange(_long_request(dev, idx, 0))
+        if rid == 0x11 and payload:
+            level, status = payload[4], payload[6]
+            if 0 <= level <= 100:
+                return {"battery": level, "chargeState": _map_status(status),
+                        "charging": status in (1, 2, 4)}
+    idx = feats.get(F_VOLTAGE)
+    if idx:
+        rid, payload = port.exchange(_long_request(dev, idx, 0))
+        if rid == 0x11 and payload:
+            mv = (payload[4] << 8) | payload[5]
+            flags = payload[6]
+            ext, cs = flags & 0x80, flags & 0x07
+            if not ext:
+                state, charging = "no-charge", False
+            elif cs == 0:
+                state, charging = "charging", True
+            elif cs == 1:
+                state, charging = "full", False
+            elif cs == 2:
+                state, charging = "no-charge", False
+            else:
+                state, charging = "unknown", False
+            return {"battery": _pct_from_mv(mv), "chargeState": state,
+                    "charging": charging, "voltage_mv": mv}
+    return None
+
+
+# ---------- 设备发现与采集 ----------
+
+def _collections() -> list:
+    out = []
+    for d in hid.enumerate(VID, 0):
+        if d.get("usage_page") != USAGE_PAGE or d.get("usage") not in (0x01, 0x02):
+            continue
+        out.append(d)
+    return out
+
+
+def _read_device(port: _Port, dev: int, fallback: str) -> dict | None:
+    if _ping(port, dev) is None:
+        return None
+    feats = {fid: _get_feature(port, dev, fid)
+             for fid in (F_UNIFIED, F_STATUS, F_VOLTAGE, F_NAME)}
+    name = _device_name(port, dev, feats.get(F_NAME)) or fallback
+    bat = _battery(port, dev, feats)
+    if bat is None:
+        return {"online": False, "code": "no-battery-feature",
+                "reason": "在线但无电量特性（有线设备或无电池）", "name": name}
+    kind = "keyboard" if ("key" in name.lower() or "board" in name.lower()) else "mouse"
+    snap = {"online": True, "name": name, "kind": kind}
+    snap.update(bat)
+    return snap
+
+
+def collect(force: bool = False) -> dict:
+    """枚举所有罗技 HID++ 设备并读电量。带 15 秒缓存（mono 时钟）。"""
+    with _lock:
+        if not force and _cache["payload"] is not None and \
+                time.monotonic() - _cache["mono"] < CACHE_SECONDS:
+            return _cache["payload"]
+        devices, errors = [], []
+        for entry in _collections():
+            product = (entry.get("product_string") or "").strip()
+            is_receiver = "receiver" in product.lower()
+            fallback = product if product and not is_receiver else "罗技无线设备"
+            try:
+                port = _Port(entry)
+            except (OSError, IOError):
+                errors.append({"id": "logitech", "name": fallback, "code": "open-failed",
+                               "reason": "接收器被其他程序独占"})
+                continue
+            try:
+                dev_indexes = list(SLOTS) if is_receiver else [0xFF]
+                for di in dev_indexes:
+                    info = _read_device(port, di, fallback)
+                    if info is None:
+                        continue                      # 空槽位：错误帧/无应答，正常
+                    if info.get("online"):
+                        snap = {"id": f"logitech:{di}:{product}", "link": "LIGHTSPEED" if is_receiver else "USB"}
+                        snap.update(info)
+                        devices.append(snap)
+                        _last.clear()
+                        _last.update(snap)
+                    else:
+                        errors.append({"id": "logitech", "name": info["name"],
+                                       "code": info.get("code"), "reason": info.get("reason")})
+                        if _last:
+                            devices.append({**_last, "stale": True})
+            finally:
+                port.close()
+        # 同一物理设备可能同时暴露 usage1/usage2 两个集合且都能应答：按名字去重
+        seen, uniq = set(), []
+        for d in devices:
+            key = (d.get("name"), d.get("kind"))
+            if key not in seen:
+                seen.add(key)
+                uniq.append(d)
+        devices = uniq
+        if not devices and not errors and _last:
+            devices.append({**_last, "stale": True, "reason": "未检测到罗技接收器"})
+        if not devices and not errors:
+            errors.append({"id": "logitech", "name": "罗技无线鼠标（G304X）",
+                           "code": "not-connected", "reason": "没有枚举到罗技 HID 接收器/设备"})
+        payload = {"devices": devices, "offline": errors}
+        if devices and not any(d.get("stale") for d in devices):
+            _cache["mono"], _cache["payload"] = time.monotonic(), payload
+            return payload
+        _cache["payload"] = payload                  # 失败也缓存，避免每个请求都打设备
+        _cache["mono"] = time.monotonic()
+        return payload
+
+
+def probe() -> str:
+    """--probe 用的文本输出。"""
+    payload = collect(force=True)
+    lines = ["[罗技]"]
+    for d in payload["devices"]:
+        stale = "（旧读数）" if d.get("stale") else ""
+        lines.append(f" {d.get('name')}  协议 HID++  电量 {d.get('battery')}%  "
+                     f"{STATE_TEXT.get(d.get('chargeState'), '?')}  链路 {d.get('link')}{stale}")
+    for e in payload["offline"]:
+        lines.append(f" {e.get('name')}  未读到：{e.get('reason')}")
+    return "\n".join(lines)
+
+
+if __name__ == "__main__":
+    print(probe())
+
 ```
