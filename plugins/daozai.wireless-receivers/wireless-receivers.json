@@ -1,7 +1,7 @@
 {
   "id": "daozai.wireless-receivers",
   "api_version": 2,
-  "version": "1.5.20",
+  "version": "1.5.21",
   "receivers": [
     {"vid": "0461", "pid": "4EC0", "name": "Alienware AW610M"},
     {"vid": "24AE", "pid": "186B", "name": "Rapoo VT7 Ultra NearLink USB Receiver"},
@@ -52,6 +52,7 @@
     { "vid": "3367", "pid": "1961", "name": "Endgame Gear XM2we 2.4G 接收器", "battery_protocol": "endgame-xm2we" },
     { "vid": "1B1C", "pid": "0A6B", "name": "Corsair HS80 RGB Wireless 2.4G 接收器" },
     { "vid": "1B1C", "pid": "0A3E", "name": "Corsair Virtuoso SE 2.4G 接收器" },
+    { "vid": "1B1C", "pid": "0A55", "name": "Corsair VOID RGB ELITE Wireless 2.4G USB Receiver" },
     { "vid": "1B1C", "pid": "0A40", "name": "Corsair Slipstream 通用接收器" },
     { "vid": "1B1C", "pid": "1B7F", "name": "Corsair Dark Core RGB Pro SE 2.4G 接收器" },
     { "vid": "03F0", "pid": "08BE", "name": "HyperX Cloud Alpha 2 无线基站", "battery_protocol": "hyperx-cloud-alpha-2" },
