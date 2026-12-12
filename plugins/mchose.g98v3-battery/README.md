@@ -57,7 +57,8 @@
 | 双设备真机 | 罗技 HID++ 电量 54%→91%→96%（充电状态正确）；2.4G 键盘稳定 96% |
 | 单设备缺失 | 只连一台时另一行显示 `—` / `无读数`，不报错 |
 | 休眠 | 数据源标 `stale` 或 `sampled` 超 30 秒 → 该行标「旧读数」并转灰 |
-| 逐设备旧读数 | 鼠标旧+键盘新、键盘旧+鼠标新两组用例：旧的那台不画闪电、不触发低电量提醒 |
+| 逐设备旧读数 | 四组用例：鼠标旧+键盘新、键盘旧+鼠标新、键盘 sampled 很旧+鼠标新鲜；只有旧的那台转灰/不画闪电/不告警 |
+| 枚举诱饵测试 | 假 HID 列表（4 个诱饵）→ 可打开 1 个、实际打开 1 个、非目标打开 0 |
 | 充电/充满/未知 | 三种 `chargeState` 与 `unknown` 均有对应用例 |
 | 数据源延迟 | 后台采集 + 只读缓存：p50 2ms / p95 3ms（修复前最坏 2124ms） |
 
@@ -75,8 +76,8 @@
 
 - 只消费上述本机回环 JSON；不访问 HID、不发设备指令、不读取按键/宏。
 - 兼容范围取决于本机数据源支持的设备；插件侧对未知 `kind` 自动归到键盘行。
-- 插件自身不访问 HID；README 附的参考实现只对**白名单接收器 PID**、且仅对**配置集合（usage 0x02）**打开并发只读查询，
-  其余集合与直连设备一律跳过（`/diag` 的 `logitech_scope` 可核对会被打开的集合与被跳过的原因）。
+- 插件自身不访问 HID；README 附的参考实现只对**接收器 PID 白名单（默认仅真机验证过的 0xC547）**、且仅对**配置集合（usage 0x02）**打开并发只读查询；
+  其余集合、其他接收器 PID、直连设备一律跳过（`/diag` 的 `logitech_scope` 可核对，`test_scope.py` 用假 HID 复跑验证非目标打开为 0）。
 - 协议与字段依据公开资料与社区通用实践整理，未复制第三方代码。
 - 许可：MIT，见 `LICENSE`。
 
@@ -261,6 +262,7 @@ def _collect_hid() -> dict:
                 "link": "2.4G",
                 **reading,
                 "stale": False,
+                "sampled": int(time.time()),      # 这台设备自己的采样时刻
             }
             devices.append(snapshot)
             _last_device.clear()
@@ -273,24 +275,29 @@ def _collect_hid() -> dict:
             if _last_device:
                 devices.append({**_last_device, "stale": True})
     now = int(time.time())
-    fresh = [d for d in devices if not d.get("stale")]
-    if fresh:
-        _last_sample["at"] = now
     # —— 鼠标（罗技 G304X，HID++）：合并进同一份 payload，岛仔插件取列表即可看到两台设备
     # 键盘排在前面（devices[0]），保持旧插件「只看第一台」时的兼容行为。
     # 有线设备无电池（no-battery-feature）属于正常情况而非错误，不上报 offline，
     # 保证鼠标无信息时 payload 与旧版键盘托盘逐字节一致，避免插件误判。
     try:
         _lg = logitech_hidpp.collect()
+        # 罗技设备同样带自己的采样时刻（本轮读到的就是现在）
+        for _d in (_lg.get("devices") or []):
+            if not _d.get("stale"):
+                _d.setdefault("sampled", int(time.time()))
         devices.extend(_lg.get("devices") or [])
         errors.extend(e for e in (_lg.get("offline") or [])
                       if e.get("code") not in ("no-battery-feature",))
     except Exception:
         errors.append({"id": "logitech", "name": "罗技无线鼠标", "code": "reader-error",
                        "reason": "罗技读取模块异常"})
+    # 任一设备本轮新鲜，就刷新全局 sampled（供只看 sampled 的旧客户端用）
+    _fresh_devs = [d for d in devices if not d.get("stale") and isinstance(d.get("sampled"), int)]
+    if _fresh_devs:
+        _last_sample["at"] = max(d["sampled"] for d in _fresh_devs)
     return {
         "ok": bool(devices),
-        "fresh": bool(fresh),
+        "fresh": bool(_fresh_devs),
         "updated": now,                          # 本次采集时刻
         "sampled": _last_sample["at"] or None,   # 最近一次真正读到数据的时刻，供插件判断新旧
         "devices": devices,
@@ -469,20 +476,18 @@ VID = 0x046D                    # Logitech
 USAGE_PAGE = 0xFF00             # HID++ 厂商页
 
 # 只对下列接收器 PID 打开设备并发送查询（不按 VID 全量扫描）。
-# 收窄的原因：HID++ 是厂商私有接口，对未验证的 046D 设备发帧没有必要且有风险。
-# C547 为本项目实测（G304X）；其余为社区常见的罗技接收器 PID，未逐一实测。
+# 目前只有 C547 在本项目真机验证过（G304X / LIGHTSPEED）。
+# 需要支持其他接收器时，显式设置 LOGITECH_EXTRA_PIDS（逗号分隔十六进制，如 "c539,c52b"），
+# 默认不启用未验证设备，避免向未确认的目标发送厂商私有帧。
 RECEIVER_PIDS = {
-    0xC547: "LIGHTSPEED 接收器（本项目实测）",
-    0xC539: "LIGHTSPEED 接收器（常见）",
-    0xC52B: "Unifying 接收器（常见）",
-    0xC532: "Unifying 接收器（常见）",
-    0xC548: "Bolt 接收器（常见）",
-    0xC54B: "LIGHTSPEED 接收器（常见）",
-    0xC54D: "LIGHTSPEED 接收器（常见）",
+    0xC547: "LIGHTSPEED 接收器（本项目真机验证）",
 }
-# 直连（有线）设备默认不处理：G304X 这类电池设备不存在有线形态，
-# 开放直连只会扩大打开范围。确有需要时设 LOGITECH_ALLOW_DIRECT=1。
-ALLOW_DIRECT = os.environ.get("LOGITECH_ALLOW_DIRECT") == "1"
+for _extra in os.environ.get("LOGITECH_EXTRA_PIDS", "").replace(" ", "").split(","):
+    if _extra:
+        try:
+            RECEIVER_PIDS[int(_extra, 16)] = "用户显式启用的接收器 PID"
+        except ValueError:
+            pass
 SWID = 0x05                     # 软件标识（字节 3 低半字节，非 0 可过滤设备主动推送）
 LONG, SHORT = 20, 7
 
@@ -673,10 +678,13 @@ def _battery(port: _Port, dev: int, feats: dict) -> dict | None:
 
 # ---------- 设备发现与采集 ----------
 
-def _scan() -> tuple[list, list]:
-    """枚举并分类：返回 (会被打开的集合, 被跳过的集合及原因)。只枚举，不打开、不发帧。"""
+def _scan(entries=None) -> tuple[list, list]:
+    """枚举并分类：返回 (会被打开的集合, 被跳过的集合及原因)。只枚举，不打开、不发帧。
+
+    entries 可注入（测试用假 HID 列表），默认读真实枚举结果。
+    """
     targets, skipped = [], []
-    for d in hid.enumerate(VID, 0):
+    for d in (entries if entries is not None else hid.enumerate(VID, 0)):
         pid = d.get("product_id")
         prod = (d.get("product_string") or "").strip()
         up, usage = d.get("usage_page"), d.get("usage")
@@ -684,11 +692,8 @@ def _scan() -> tuple[list, list]:
             continue
         is_receiver = "receiver" in prod.lower()
         if not is_receiver:
-            if ALLOW_DIRECT:
-                targets.append(d)
-            else:
-                skipped.append({"pid": f"{pid:04x}", "product": prod, "usage": usage,
-                                "reason": "直连设备默认不处理（LOGITECH_ALLOW_DIRECT=1 可开）"})
+            skipped.append({"pid": f"{pid:04x}", "product": prod, "usage": usage,
+                            "reason": "非接收器（直连设备一律不打开）"})
             continue
         if pid not in RECEIVER_PIDS:
             skipped.append({"pid": f"{pid:04x}", "product": prod, "usage": usage,
@@ -711,7 +716,6 @@ def scope_report() -> dict:
     targets, skipped = _scan()
     return {
         "allowed_receiver_pids": {f"{k:04x}": v for k, v in RECEIVER_PIDS.items()},
-        "allow_direct": ALLOW_DIRECT,
         "would_open": [{"pid": f"{d['product_id']:04x}",
                         "product": (d.get("product_string") or "").strip(),
                         "usage": d.get("usage"), "path": str(d.get("path"))[:24] + "…"}
