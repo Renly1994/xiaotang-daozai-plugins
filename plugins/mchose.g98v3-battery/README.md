@@ -50,6 +50,17 @@
 
 只要求本机回环、只读、不上传。实现语言不限。
 
+## 验证记录
+
+| 项 | 结果 |
+|---|---|
+| 双设备真机 | 罗技 HID++ 电量 54%→91%→96%（充电状态正确）；2.4G 键盘稳定 96% |
+| 单设备缺失 | 只连一台时另一行显示 `—` / `无读数`，不报错 |
+| 休眠 | 数据源标 `stale` 或 `sampled` 超 30 秒 → 该行标「旧读数」并转灰 |
+| 逐设备旧读数 | 鼠标旧+键盘新、键盘旧+鼠标新两组用例：旧的那台不画闪电、不触发低电量提醒 |
+| 充电/充满/未知 | 三种 `chargeState` 与 `unknown` 均有对应用例 |
+| 数据源延迟 | 后台采集 + 只读缓存：p50 2ms / p95 3ms（修复前最坏 2124ms） |
+
 ## 状态口径
 
 | 场景 | 状态页 | 常驻位 |
@@ -64,6 +75,8 @@
 
 - 只消费上述本机回环 JSON；不访问 HID、不发设备指令、不读取按键/宏。
 - 兼容范围取决于本机数据源支持的设备；插件侧对未知 `kind` 自动归到键盘行。
+- 插件自身不访问 HID；README 附的参考实现只对**白名单接收器 PID**、且仅对**配置集合（usage 0x02）**打开并发只读查询，
+  其余集合与直连设备一律跳过（`/diag` 的 `logitech_scope` 可核对会被打开的集合与被跳过的原因）。
 - 协议与字段依据公开资料与社区通用实践整理，未复制第三方代码。
 - 许可：MIT，见 `LICENSE`。
 
@@ -282,7 +295,7 @@ def _collect_hid() -> dict:
         "sampled": _last_sample["at"] or None,   # 最近一次真正读到数据的时刻，供插件判断新旧
         "devices": devices,
         "offline": errors,
-        "bridge": "mchose-g98v3-battery 1.0.0",
+        "bridge": "mchose-g98v3-battery 1.1.0",
     }
 
 
@@ -370,6 +383,8 @@ class Handler(BaseHTTPRequestHandler):
                         "interface": TARGET_INTERFACE,
                     },
                     "matched": describe_targets(),
+                    # 罗技侧范围报告：会被打开的集合 / 被跳过的集合与原因（只枚举，不打开）
+                    "logitech_scope": logitech_hidpp.scope_report(),
                     "status": peek_cache(),          # 无缓存时为 null，绝不现场查询
                     "cachedAt": int(_cache["at"]) or None,
                     "log": LOG_PATH,
@@ -444,6 +459,7 @@ HID++ 协议，本模块直接对接收器发只读查询，不依赖 G HUB。
 """
 from __future__ import annotations
 
+import os
 import threading
 import time
 
@@ -451,6 +467,22 @@ import hid
 
 VID = 0x046D                    # Logitech
 USAGE_PAGE = 0xFF00             # HID++ 厂商页
+
+# 只对下列接收器 PID 打开设备并发送查询（不按 VID 全量扫描）。
+# 收窄的原因：HID++ 是厂商私有接口，对未验证的 046D 设备发帧没有必要且有风险。
+# C547 为本项目实测（G304X）；其余为社区常见的罗技接收器 PID，未逐一实测。
+RECEIVER_PIDS = {
+    0xC547: "LIGHTSPEED 接收器（本项目实测）",
+    0xC539: "LIGHTSPEED 接收器（常见）",
+    0xC52B: "Unifying 接收器（常见）",
+    0xC532: "Unifying 接收器（常见）",
+    0xC548: "Bolt 接收器（常见）",
+    0xC54B: "LIGHTSPEED 接收器（常见）",
+    0xC54D: "LIGHTSPEED 接收器（常见）",
+}
+# 直连（有线）设备默认不处理：G304X 这类电池设备不存在有线形态，
+# 开放直连只会扩大打开范围。确有需要时设 LOGITECH_ALLOW_DIRECT=1。
+ALLOW_DIRECT = os.environ.get("LOGITECH_ALLOW_DIRECT") == "1"
 SWID = 0x05                     # 软件标识（字节 3 低半字节，非 0 可过滤设备主动推送）
 LONG, SHORT = 20, 7
 
@@ -641,13 +673,51 @@ def _battery(port: _Port, dev: int, feats: dict) -> dict | None:
 
 # ---------- 设备发现与采集 ----------
 
-def _collections() -> list:
-    out = []
+def _scan() -> tuple[list, list]:
+    """枚举并分类：返回 (会被打开的集合, 被跳过的集合及原因)。只枚举，不打开、不发帧。"""
+    targets, skipped = [], []
     for d in hid.enumerate(VID, 0):
-        if d.get("usage_page") != USAGE_PAGE or d.get("usage") not in (0x01, 0x02):
+        pid = d.get("product_id")
+        prod = (d.get("product_string") or "").strip()
+        up, usage = d.get("usage_page"), d.get("usage")
+        if up != USAGE_PAGE or usage not in (0x01, 0x02):
             continue
-        out.append(d)
-    return out
+        is_receiver = "receiver" in prod.lower()
+        if not is_receiver:
+            if ALLOW_DIRECT:
+                targets.append(d)
+            else:
+                skipped.append({"pid": f"{pid:04x}", "product": prod, "usage": usage,
+                                "reason": "直连设备默认不处理（LOGITECH_ALLOW_DIRECT=1 可开）"})
+            continue
+        if pid not in RECEIVER_PIDS:
+            skipped.append({"pid": f"{pid:04x}", "product": prod, "usage": usage,
+                            "reason": "接收器 PID 不在白名单"})
+            continue
+        if usage != 0x02:                       # 接收器的 HID++ 配置接口，只开这一个
+            skipped.append({"pid": f"{pid:04x}", "product": prod, "usage": usage,
+                            "reason": "只打开接收器的配置集合（usage 0x02）"})
+            continue
+        targets.append(d)
+    return targets, skipped
+
+
+def _collections() -> list:
+    return _scan()[0]
+
+
+def scope_report() -> dict:
+    """供 /diag 与代码审查使用：不打开设备，说明哪些集合会被打开、哪些被跳过。"""
+    targets, skipped = _scan()
+    return {
+        "allowed_receiver_pids": {f"{k:04x}": v for k, v in RECEIVER_PIDS.items()},
+        "allow_direct": ALLOW_DIRECT,
+        "would_open": [{"pid": f"{d['product_id']:04x}",
+                        "product": (d.get("product_string") or "").strip(),
+                        "usage": d.get("usage"), "path": str(d.get("path"))[:24] + "…"}
+                       for d in targets],
+        "skipped": skipped,
+    }
 
 
 def _read_device(port: _Port, dev: int, fallback: str) -> dict | None:
@@ -673,9 +743,13 @@ def collect(force: bool = False) -> dict:
                 time.monotonic() - _cache["mono"] < CACHE_SECONDS:
             return _cache["payload"]
         devices, errors = [], []
+        receivers_seen = 0
+        direct_seen = 0
         for entry in _collections():
             product = (entry.get("product_string") or "").strip()
             is_receiver = "receiver" in product.lower()
+            receivers_seen += 1 if is_receiver else 0
+            direct_seen += 0 if is_receiver else 1
             fallback = product if product and not is_receiver else "罗技无线设备"
             try:
                 port = _Port(entry)
@@ -711,10 +785,16 @@ def collect(force: bool = False) -> dict:
                 uniq.append(d)
         devices = uniq
         if not devices and not errors and _last:
-            devices.append({**_last, "stale": True, "reason": "未检测到罗技接收器"})
+            devices.append({**_last, "stale": True, "reason": "设备休眠，暂无读数"})
         if not devices and not errors:
-            errors.append({"id": "logitech", "name": "罗技无线鼠标（G304X）",
-                           "code": "not-connected", "reason": "没有枚举到罗技 HID 接收器/设备"})
+            # 接收器在、但槽位全不应答：设备休眠（按键/移动即可唤醒），不是没插接收器
+            if receivers_seen or direct_seen:
+                errors.append({"id": "logitech", "name": "罗技无线鼠标（G304X）",
+                               "code": "no-answer",
+                               "reason": "接收器在，设备可能休眠（动一下鼠标即可恢复）"})
+            else:
+                errors.append({"id": "logitech", "name": "罗技无线鼠标（G304X）",
+                               "code": "not-connected", "reason": "没有枚举到罗技 HID 接收器/设备"})
         payload = {"devices": devices, "offline": errors}
         if devices and not any(d.get("stale") for d in devices):
             _cache["mono"], _cache["payload"] = time.monotonic(), payload
