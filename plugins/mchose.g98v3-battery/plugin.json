@@ -2,7 +2,7 @@
   "id": "mchose.g98v3-battery",
   "name": "键鼠电量",
   "author": "社区维护者",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",
