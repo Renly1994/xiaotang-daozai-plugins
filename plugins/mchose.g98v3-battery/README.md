@@ -69,7 +69,8 @@
 | 两台都在线 | `鼠标 61% 充电中 · 键盘 96%` | 双层：上行鼠标（带闪电）、下行键盘 |
 | 只连了一台 | 另一台显示 `无读数` | 该层显示 `—` |
 | 设备休眠 / 读数过期 | 该行标「旧读数」，数值转灰 | 该层 `旧96` + 灰条 |
-| 数据源瞬时失败 | 保留上次读数并标（旧读数） | 保持双层，不清空 |
+| 数据源瞬时失败 | 展开页与常驻位**都保留**上次读数并标「旧读数」 | 保持双层，不清空 |
+| 任一设备 <20%（新鲜读数） | 画布底部红字「电量偏低：…，记得补电」 | 该层数字与条转红 |
 | 从未读到过 | 显示原因（未检测到设备 / 服务未启动…） | `—` |
 
 ## 范围与依据
@@ -142,6 +143,7 @@ _lock = threading.Lock()
 _hid = threading.Lock()
 _wake = threading.Event()
 WORKER_INTERVAL = 5.0
+IDLE_INTERVAL = 12.0   # 全部设备休眠/离线时的采集间隔
 _worker = {"thread": None}
 # 缓存寿命用单调时钟计算：系统时间被往回调整时，缓存不会被当成永远新鲜
 _cache = {"mono": float("-inf"), "at": 0.0, "payload": None}
@@ -192,9 +194,21 @@ def is_target(entry: dict) -> bool:
     )
 
 
-def target_collections():
+_enum_cache = {"mono": float("-inf"), "entries": None}
+ENUM_TTL = 30.0          # 枚举结果缓存 30 秒：hid.enumerate 一次约 10ms，不必每 5 秒都跑
+_kb_backoff = {"until": 0.0}
+KB_SLEEP_BACKOFF = 15.0  # 键盘整轮无应答后，这段时间内直接复用上次结论（不打开、不发帧）
+
+
+def target_collections(force: bool = False):
+    """本机型的接收器集合（缓存 ENUM_TTL 秒）。设备插拔后最多等 30 秒或 force 刷新。"""
+    now = time.monotonic()
+    if not force and _enum_cache["entries"] is not None and now - _enum_cache["mono"] < ENUM_TTL:
+        return _enum_cache["entries"]
     # 枚举时就带上 VID/PID，缩小到本机型；再用 is_target 复核接口与厂商集合。
-    return [d for d in hid.enumerate(TARGET_VID, TARGET_PID) if is_target(d)]
+    entries = [d for d in hid.enumerate(TARGET_VID, TARGET_PID) if is_target(d)]
+    _enum_cache["mono"], _enum_cache["entries"] = now, entries
+    return entries
 
 
 def describe_targets():
@@ -251,8 +265,17 @@ def _collect_hid() -> dict:
     if not targets:
         errors.append({"id": f"{TARGET_VID:04x}:{TARGET_PID:04x}", "name": "迈从 G98 V3 接收器",
                        "code": "not-connected", "reason": "没有枚举到接收器"})
+    kb_asleep = _kb_backoff["until"] > time.monotonic()
     for entry in targets:
         name = (entry.get("product_string") or "").strip() or "迈从 G98 V3 2.4G"
+        if kb_asleep:
+            # 刚确认读不到：这轮不打开设备，直接复用上次读数并标旧
+            if _last_device:
+                devices.append({**_last_device, "stale": True})
+            else:
+                errors.append({"id": f"{TARGET_VID:04x}:{TARGET_PID:04x}", "name": name,
+                               "code": "no-answer", "reason": "接收器在，键盘可能休眠（按键唤醒即可）"})
+            continue
         reading = read_device(entry)
         if reading.get("online"):
             snapshot = {
@@ -267,7 +290,10 @@ def _collect_hid() -> dict:
             devices.append(snapshot)
             _last_device.clear()
             _last_device.update(snapshot)
+            _kb_backoff["until"] = 0.0
         else:
+            if reading.get("code") in ("no-answer", "open-failed", "write-failed"):
+                _kb_backoff["until"] = time.monotonic() + KB_SLEEP_BACKOFF
             errors.append({"id": f"{TARGET_VID:04x}:{TARGET_PID:04x}", "name": name,
                            "code": reading.get("code"), "reason": reading.get("reason")})
             # 接收器还在，只是这一轮没回应（键盘休眠等）：继续给出上次读数并标 stale，
@@ -321,11 +347,15 @@ def collect(force: bool = False) -> dict:
 
 def _worker_loop():
     while True:
+        interval = WORKER_INTERVAL
         try:
-            collect()
+            payload = collect()
+            # 有设备休眠/离线时拉长间隔：HID 空转没有意义，也减少 USB 打扰
+            if not payload.get("fresh"):
+                interval = IDLE_INTERVAL
         except Exception:
             log("后台采集异常：\n" + traceback.format_exc())
-        _wake.wait(WORKER_INTERVAL)
+        _wake.wait(interval)
         _wake.clear()
 
 
@@ -569,9 +599,9 @@ class _Port:
 
 # ---------- 基础查询 ----------
 
-def _ping(port: _Port, dev: int) -> int | None:
+def _ping(port: _Port, dev: int, timeout_ms: int = EXCHANGE_TIMEOUT_MS) -> int | None:
     """Root fn1 ping。返回 HID++ 主版本号，无应答返回 None。"""
-    rid, payload = port.exchange(_long_request(dev, F_ROOT, 1, b"\x00\x00"))
+    rid, payload = port.exchange(_long_request(dev, F_ROOT, 1, b"\x00\x00"), timeout_ms=timeout_ms)
     if rid == 0x11 and payload and payload[4] > 0:
         return payload[4]
     return None
@@ -724,8 +754,14 @@ def scope_report() -> dict:
     }
 
 
-def _read_device(port: _Port, dev: int, fallback: str) -> dict | None:
-    if _ping(port, dev) is None:
+_slot_hint: dict = {}      # path -> 上次应答的槽位，命中时只探这一个
+_sleep_until: dict = {}    # path -> 休眠退避到期时刻（monotonic），期间不再打开
+SLEEP_BACKOFF = 25.0       # 秒：整轮无人应答后，这段时间内直接复用上次结论
+SWEEP_TIMEOUT_MS = 120     # 扫描空槽位用的短超时（设备醒着时约 10ms 就回）
+
+
+def _read_device(port: _Port, dev: int, fallback: str, timeout_ms: int = EXCHANGE_TIMEOUT_MS) -> dict | None:
+    if _ping(port, dev, timeout_ms) is None:
         return None
     feats = {fid: _get_feature(port, dev, fid)
              for fid in (F_UNIFIED, F_STATUS, F_VOLTAGE, F_NAME)}
@@ -749,6 +785,7 @@ def collect(force: bool = False) -> dict:
         devices, errors = [], []
         receivers_seen = 0
         direct_seen = 0
+        now_mono = time.monotonic()
         for entry in _collections():
             product = (entry.get("product_string") or "").strip()
             is_receiver = "receiver" in product.lower()
@@ -761,10 +798,26 @@ def collect(force: bool = False) -> dict:
                 errors.append({"id": "logitech", "name": fallback, "code": "open-failed",
                                "reason": "接收器被其他程序独占"})
                 continue
+            key = entry.get("path")
+            if _sleep_until.get(key, 0) > now_mono:
+                port.close()                          # 退避期内不打开、不发帧
+                if _last:
+                    devices.append({**_last, "stale": True, "reason": "设备休眠，暂无读数"})
+                else:
+                    errors.append({"id": "logitech", "name": fallback, "code": "no-answer",
+                                   "reason": "接收器在，设备可能休眠（动一下鼠标即可恢复）"})
+                continue
             try:
-                dev_indexes = list(SLOTS) if is_receiver else [0xFF]
-                for di in dev_indexes:
-                    info = _read_device(port, di, fallback)
+                if is_receiver:
+                    hint = _slot_hint.get(key)
+                    order = ([hint] if hint else []) + [s for s in SLOTS if s != hint]
+                else:
+                    order = [0xFF]
+                hit = False
+                for di in order:
+                    # 已知槽位用标准超时；盲扫空槽位用短超时，省掉无谓等待
+                    info = _read_device(port, di, fallback,
+                                        EXCHANGE_TIMEOUT_MS if di == _slot_hint.get(key) else SWEEP_TIMEOUT_MS)
                     if info is None:
                         continue                      # 空槽位：错误帧/无应答，正常
                     if info.get("online"):
@@ -773,11 +826,17 @@ def collect(force: bool = False) -> dict:
                         devices.append(snap)
                         _last.clear()
                         _last.update(snap)
+                        _slot_hint[key] = di
+                        _sleep_until.pop(key, None)
+                        hit = True
+                        break                         # 命中即停：这台接收器已拿到电量
                     else:
                         errors.append({"id": "logitech", "name": info["name"],
                                        "code": info.get("code"), "reason": info.get("reason")})
                         if _last:
                             devices.append({**_last, "stale": True})
+                if not hit and is_receiver:
+                    _sleep_until[key] = now_mono + SLEEP_BACKOFF   # 整轮无人应答 → 退避
             finally:
                 port.close()
         # 同一物理设备可能同时暴露 usage1/usage2 两个集合且都能应答：按名字去重
