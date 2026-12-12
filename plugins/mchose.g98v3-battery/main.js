@@ -5,7 +5,7 @@
 // refresh 每次从头执行，需要跨次保存的内容放 storage。
 
 var BRIDGE_HINT = 'http://127.0.0.1:17359/status';
-var START_HINT = '双击「启动键鼠电量托盘.bat」';
+var START_HINT = 'python mchose_bridge.py';
 
 function clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }
 
@@ -63,8 +63,8 @@ function parsePayload(source) {
 }
 
 // 罗技接收器读到的名字可能只是「罗技无线设备」，统一成型号名
-var MOUSE_FALLBACK = '罗技 G304X';
-var KB_FALLBACK = '迈从 G98 V3';
+var MOUSE_FALLBACK = '罗技无线设备';
+var KB_FALLBACK = '2.4G 键盘';
 
 function shortName(dev, kind) {
   var name = (dev && dev.name) || '';
@@ -126,12 +126,12 @@ function rowNodes(y, title, dev, pct, stale, offlineText) {
   return nodes;
 }
 
-function pageCanvas(mouse, kb, offlineMouse, offlineKb, store, stale) {
+function pageCanvas(mouse, kb, offlineMouse, offlineKb, store, mStale, kStale) {
   var mPct = mouse && typeof mouse.battery === 'number' ? clamp(mouse.battery, 0, 100) : null;
   var kPct = kb && typeof kb.battery === 'number' ? clamp(kb.battery, 0, 100) : null;
   var nodes = [{ rect: [0, 0, 387, 120], r: 14, fill: '$card' }];
-  nodes = nodes.concat(rowNodes(14, '鼠标', mouse, mPct, stale, offlineMouse));
-  nodes = nodes.concat(rowNodes(64, '键盘', kb, kPct, stale, offlineKb));
+  nodes = nodes.concat(rowNodes(14, '鼠标', mouse, mPct, mStale, offlineMouse));
+  nodes = nodes.concat(rowNodes(64, '键盘', kb, kPct, kStale, offlineKb));
   return { height: 120, nodes: nodes };
 }
 
@@ -162,11 +162,11 @@ function pinnedLayer(y, pct, kind, stale, charging) {
   return nodes;
 }
 
-function pinnedCanvas(mPct, kPct, stale, mCharging, kCharging) {
+function pinnedCanvas(mPct, kPct, mStale, kStale, mCharging, kCharging) {
   return {
     width: 104, height: 22, fit_width: true,
-    nodes: pinnedLayer(0, mPct, 'mouse', stale, mCharging)
-      .concat(pinnedLayer(11, kPct, 'keyboard', stale, kCharging))
+    nodes: pinnedLayer(0, mPct, 'mouse', mStale, mCharging)
+      .concat(pinnedLayer(11, kPct, 'keyboard', kStale, kCharging))
   };
 }
 
@@ -187,7 +187,7 @@ function refresh(input) {
           { text: BRIDGE_HINT, at: [22, 88], size: 12, fill: '$accent' }
         ]
       },
-      pinned: { canvas: pinnedCanvas(null, null, false, false, false) },
+      pinned: { canvas: pinnedCanvas(null, null, true, true, false, false) },
       storage: store
     };
   }
@@ -224,29 +224,31 @@ function refresh(input) {
           ],
           observed_at: Math.floor((store.at || Date.now()) / 1000)
         },
-        canvas: pageCanvas(null, null, label, label, store, true),
-        pinned: { canvas: pinnedCanvas(oldM, oldK, true, false, false) },
+        canvas: pageCanvas(null, null, label, label, store, true, true),
+        pinned: { canvas: pinnedCanvas(oldM, oldK, true, true, false, false) },
         storage: store
       };
     }
     return {
       status: { state: 'offline', label: label, summary: summary },
-      canvas: pageCanvas(null, null, label, label, store, true),
-      pinned: { canvas: pinnedCanvas(null, null, true, false, false) },
+      canvas: pageCanvas(null, null, label, label, store, true, true),
+      pinned: { canvas: pinnedCanvas(null, null, true, true, false, false) },
       storage: store
     };
   }
 
-  // 读数是否过期：超过 30 秒没真正采到新数据就按历史值显示
+  // 读数是否过期：全局 sampled 超 30 秒 / 缺失 / 超前，或该设备自己标了 stale。
+  // 必须逐设备判断——桥接只有一个 sampled（键盘新鲜时更新），一台旧一台新很常见。
   var ageMs = parsed.at ? Date.now() - parsed.at : 0;
-  var stale = (!parsed.at || ageMs > 30000 || ageMs < -5000);
+  var ageStale = (!parsed.at || ageMs > 30000 || ageMs < -5000);
+  var stale = ageStale;                        // 仅用于页面级文案（"旧读数 X 分钟前"）
 
   var mPct = mouse && typeof mouse.battery === 'number' ? clamp(mouse.battery, 0, 100) : null;
   var kPct = kb && typeof kb.battery === 'number' ? clamp(kb.battery, 0, 100) : null;
   var mInfo = chargeInfo(mouse);
   var kInfo = chargeInfo(kb);
-  var mStale = stale || !mouse || mPct === null;
-  var kStale = stale || !kb || kPct === null;
+  var mStale = ageStale || !mouse || mPct === null || mouse.stale === true;
+  var kStale = ageStale || !kb || kPct === null || kb.stale === true;
 
   var nextStorage = {
     level: kPct === null ? (typeof store.level === 'number' ? store.level : null) : kPct,
@@ -286,8 +288,8 @@ function refresh(input) {
       alert: lowPct !== null && lowPct < 20 ? '有设备电量偏低，记得补电' : undefined,
       observed_at: parsed.at ? Math.floor(parsed.at / 1000) : Math.floor(Date.now() / 1000)
     },
-    canvas: pageCanvas(mouse, kb, null, null, nextStorage, stale),
-    pinned: { canvas: pinnedCanvas(mPct, kPct, stale, mInfo.bolt && !mStale, kInfo.bolt && !kStale) },
+    canvas: pageCanvas(mouse, kb, null, null, nextStorage, mStale, kStale),
+    pinned: { canvas: pinnedCanvas(mPct, kPct, mStale, kStale, mInfo.bolt && !mStale, kInfo.bolt && !kStale) },
     storage: nextStorage
   };
 }
