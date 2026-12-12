@@ -237,18 +237,25 @@ function refresh(input) {
     };
   }
 
-  // 读数是否过期：全局 sampled 超 30 秒 / 缺失 / 超前，或该设备自己标了 stale。
-  // 必须逐设备判断——桥接只有一个 sampled（键盘新鲜时更新），一台旧一台新很常见。
-  var ageMs = parsed.at ? Date.now() - parsed.at : 0;
-  var ageStale = (!parsed.at || ageMs > 30000 || ageMs < -5000);
-  var stale = ageStale;                        // 仅用于页面级文案（"旧读数 X 分钟前"）
-
   var mPct = mouse && typeof mouse.battery === 'number' ? clamp(mouse.battery, 0, 100) : null;
   var kPct = kb && typeof kb.battery === 'number' ? clamp(kb.battery, 0, 100) : null;
   var mInfo = chargeInfo(mouse);
   var kInfo = chargeInfo(kb);
-  var mStale = ageStale || !mouse || mPct === null || mouse.stale === true;
-  var kStale = ageStale || !kb || kPct === null || kb.stale === true;
+
+  // 逐设备判断新旧：优先用该设备自己的 devices[].sampled，缺失时退回全局 sampled。
+  // 不能把全局时间套给两台——键盘旧、鼠标刚读到新值时，新鲜的鼠标会被误标旧。
+  function staleOf(dev, pct) {
+    if (!dev || pct === null) return true;
+    if (dev.stale === true) return true;
+    // parsed.at 已是毫秒；devices[].sampled 是 Unix 秒
+    var ms = (typeof dev.sampled === 'number' && dev.sampled > 0) ? dev.sampled * 1000 : parsed.at;
+    if (!ms) return true;
+    var age = Date.now() - ms;
+    return age > 30000 || age < -5000;
+  }
+  var mStale = staleOf(mouse, mPct);
+  var kStale = staleOf(kb, kPct);
+  var stale = mStale && kStale;                // 页面级文案：两台都旧时才说"旧读数"
 
   var nextStorage = {
     level: kPct === null ? (typeof store.level === 'number' ? store.level : null) : kPct,
