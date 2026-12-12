@@ -3,7 +3,7 @@
  * 7×7 的小沙盘，一局两三分钟。点格子开格；把模式切到「旗」再点，就是插旗。
  * 数字四周的旗插满了，点数字本身可以一口气开周围——省掉一次双击。
  * 踩雷即止，「重开」还是这张图，「换一局」重新埋。
- * 画布最多 64 个点击区域：49 格 + 模式键 + 难度、配色两个胶囊 + 两个按钮 = 54。 */
+ * 画布最多 64 个点击区域：49 格 + 模式键 + 难度、配色、玩法三个胶囊各一处 + 两个按钮 = 55。 */
 
 var W = 387;
 var H = 330;
@@ -26,6 +26,11 @@ var BAR_SPAN = 180;
 
 // 三档只改雷数，盘面都是 7×7：雷占 14% / 20% / 27%
 var MINES = { easy: 7, normal: 10, hard: 13 };
+
+// 挑战模式：60 秒之内清完才算赢，超时判负。
+// 用时卡改成倒计时（counter 每秒减一），进度条从满走到空（map 反向）。
+var CHALLENGE_SEC = 60;
+var CHALLENGE_MS = CHALLENGE_SEC * 1000;
 
 // 数字的颜色要两头都能读：深色皮肤下不至于糊进底里，浅色皮肤下也不刺眼，
 // 所以都取中间亮度，不用纯饱和色。
@@ -469,7 +474,7 @@ var PALETTES = {
         art: springArt,
         // 顶上空着的那块（208..324）放一枚季节小图案：开局什么都没挖开，
         // 不搁点东西，四季看起来就只是「换了块色布」。
-        badge: function () { return bloom(258, 18, 4.2, "#EFB9C6", "#F3DE95"); }
+        badge: function () { return bloom(302, 18, 4.2, "#EFB9C6", "#F3DE95"); }
     },
     summer: {
         page: "#F0F9FD", board: "#E6F4FB",
@@ -485,11 +490,11 @@ var PALETTES = {
         art: summerArt,
         badge: function () {
             // 太阳 + 四道短光：光别伸到 y>28，再往下就压到棋盘的顶边了
-            return [{ circle: [258, 18, 6.4], fill: "#F3C377" },
-                { line: [258, 7.6, 258, 4.6], stroke: "#E8A851", width: 1.6, cap: "round" },
-                { line: [258, 28.4, 258, 31.4], stroke: "#E8A851", width: 1.6, cap: "round" },
-                { line: [247.6, 18, 244.6, 18], stroke: "#E8A851", width: 1.6, cap: "round" },
-                { line: [268.4, 18, 271.4, 18], stroke: "#E8A851", width: 1.6, cap: "round" }];
+            return [{ circle: [302, 18, 6.4], fill: "#F3C377" },
+                { line: [302, 7.6, 302, 4.6], stroke: "#E8A851", width: 1.6, cap: "round" },
+                { line: [302, 28.4, 302, 31.4], stroke: "#E8A851", width: 1.6, cap: "round" },
+                { line: [291.6, 18, 288.6, 18], stroke: "#E8A851", width: 1.6, cap: "round" },
+                { line: [312.4, 18, 315.4, 18], stroke: "#E8A851", width: 1.6, cap: "round" }];
         }
     },
     autumn: {
@@ -503,7 +508,7 @@ var PALETTES = {
         ink: "#3F2F1D", soft: "#88714F",
         accent: "#B4512E", danger: "#CE4A28", good: "#3E7A4B",
         art: autumnArt,
-        badge: function () { return [leaf(258, 18, 8.4, "#BE7443")]; }
+        badge: function () { return [leaf(302, 18, 8.4, "#BE7443")]; }
     },
     winter: {
         page: "#FBFDFF", board: "#EFF6FC",
@@ -516,7 +521,7 @@ var PALETTES = {
         ink: "#22323F", soft: "#69808F",
         accent: "#C0563F", danger: "#D0503A", good: "#2F7A74",
         art: winterArt,
-        badge: function () { return flake(258, 18, 7.6, "#9FBCD4", 2); }
+        badge: function () { return flake(302, 18, 7.6, "#9FBCD4", 2); }
     }
 };
 
@@ -582,9 +587,11 @@ function levelName(v) {
     return v === "hard" ? "硬核" : (v === "easy" ? "轻松" : "标准");
 }
 
-// 每个难度各记一个最好成绩
-function bestKeyOf(level) {
-    return "best" + (level === "hard" ? "Hard" : (level === "easy" ? "Easy" : "Normal"));
+// 每个难度 × 每种玩法各记一个最好成绩：常规 3 个 + 挑战 3 个，互不串味。
+// 挑战限时 60 秒，成绩跟常规那套 3 分钟的量级完全不同，必须分开存。
+function bestKeyOf(level, challenge) {
+    var suffix = level === "hard" ? "Hard" : (level === "easy" ? "Easy" : "Normal");
+    return "best" + (challenge ? "Challenge" : "") + suffix;
 }
 
 // 点难度胶囊按这个顺序转圈
@@ -812,7 +819,14 @@ function chord(st, i) {
     var nb = neighbors(i);
     var f = 0;
     for (var k = 0; k < nb.length; k++) if (st.flags[nb[k]]) f++;
-    if (f !== need) return;
+    if (f !== need) {
+        // 之前这里静默 return：旗没插够时点数字什么都没发生，看着像插件坏了。
+        // 给一句话说明差几面。st.hint 是本次 refresh 的临时字段，不进存档。
+        st.hint = f < need
+            ? "还差 " + (need - f) + " 面旗"
+            : "旗多插了 " + (f - need) + " 面";
+        return;
+    }
     for (var m = 0; m < nb.length; m++) {
         if (st.state === "lose") return;
         if (st.flags[nb[m]] || st.open[nb[m]]) continue;
@@ -823,11 +837,21 @@ function chord(st, i) {
 function settle(st) {
     var free = N * N - st.mines.length;
     if (openCount(st) < free) return;
-    st.state = "win";
     st.t1 = st.now;
-    for (var k = 0; k < st.mines.length; k++) st.flags[st.mines[k]] = 1;
     var used = st.t1 - st.t0;
-    if (used > 0 && (!st.best || used < st.best)) st.best = used;
+    // 挑战模式超时才翻完最后一块：给输，不记成绩、不插旗。
+    // 真正到点那一下（没翻完）会在 refresh 里判负，这里是兜底。
+    if (st.challenge && used >= CHALLENGE_MS) {
+        st.state = "lose";
+        st.timeout = true;
+        return;
+    }
+    st.state = "win";
+    for (var k = 0; k < st.mines.length; k++) st.flags[st.mines[k]] = 1;
+    if (used > 0 && (!st.best || used < st.best)) {
+        st.best = used;
+        st.newRecord = true;   // 本次刷新临时的：浮层显示「新纪录」，不进存档
+    }
 }
 
 // keepMap=true 是「重开这局」：种子和首点都留着，重开后还是同一张雷图。
@@ -842,6 +866,7 @@ function resetBoard(st, keepMap) {
     }
     st.boom = -1;
     st.state = "idle";
+    st.timeout = 0;
     st.t0 = 0;
     st.t1 = 0;
 }
@@ -866,7 +891,9 @@ function load(input) {
         typeof store.open !== "string" || store.open.length !== total ||
         typeof store.flags !== "string" || store.flags.length !== total;
 
-    var bestKey = bestKeyOf(level);
+    // 成绩按「难度 × 玩法」取：挑战单独一套，别把常规的成绩读进来。
+    var challenge = fresh ? 0 : (toInt(store.challenge, 0) ? 1 : 0);
+    var bestKey = bestKeyOf(level, challenge);
     var best = Math.max(0, toInt(store[bestKey], 0));
 
     var st = {
@@ -886,6 +913,10 @@ function load(input) {
         t1: fresh ? 0 : Math.max(0, toInt(store.t1, 0)),
         best: best,
         bestKey: bestKey,
+        challenge: challenge,
+        // 挑战说明窗开没开：走存档，反复刷新也不会自己消失，点了「我已知晓」才收
+        challengeTip: fresh ? 0 : (toInt(store.challengeTip, 0) ? 1 : 0),
+        timeout: fresh ? 0 : (toInt(store.timeout, 0) ? 1 : 0),
         round: fresh ? 1 : Math.max(1, toInt(store.round, 1))
     };
     if (st.state !== "play" && st.state !== "win" && st.state !== "lose") st.state = "idle";
@@ -905,13 +936,51 @@ function minesFor(seed, st, first) {
     return placeMines(seed + first * 7919, first, st.mineCount);
 }
 
+// 收局后开新局：重置 + 按这一格重算雷 + 立刻挖开。
+// 雷必须按新首点重算——照旧图挖的话，点的那格可能就是雷，一点又炸。
+function freshAt(st, i) {
+    if (st.state === "win") {
+        st.seed = (st.seed + 7919) % 2147483647;
+        st.round = st.round + 1;
+    }
+    resetBoard(st, false);
+    st.state = "play";
+    st.t0 = st.now;
+    st.first = i;
+    st.mines = minesFor(st.seed, st, i);
+    st.boom = -1;
+    dig(st, i);
+}
+
 function apply(st, id) {
+    // 说明卡盖住了中间那片格子，点那些格子会穿透到棋盘。这类点击当「我已知晓」处理。
+    // 只拦格子（k*）：模式/难度/皮肤/玩法/底部按钮都在卡片外，点得到，必须照常响应，
+    // 否则用户会觉得「点模式没反应」。
+    if (st.challengeTip && id.charAt(0) === "k") {
+        st.challengeTip = 0;
+        return;
+    }
+    if (id === "challengeok") {
+        // 只收说明卡；challenge 在点「玩法」那一下就已经切好了。
+        st.challengeTip = 0;
+        return;
+    }
+    if (id === "challenge") {
+        // 回到加弹窗之前那版的三行极简切换：只按 challenge 当前值翻转，
+        // challengeTip 绝不参与判断。加弹窗后就是在这里叠了 tip 的中间态，
+        // 弹窗一开，点「常规」被 tip 分支吃掉，用户就看到「点常规不切换」。
+        st.challenge = st.challenge ? 0 : 1;
+        st.challengeTip = st.challenge ? 1 : 0;
+        st.bestKey = bestKeyOf(st.level, st.challenge);
+        resetBoard(st, false);
+        return;
+    }
     if (id === "level") {
         // 换难度等于换张图：盘面清空，雷数跟着换，最好成绩也换成那一档的
         var i = LEVEL_ORDER.indexOf(st.level);
         st.level = LEVEL_ORDER[(i + 1) % LEVEL_ORDER.length];
         st.mineCount = MINES[st.level];
-        st.bestKey = bestKeyOf(st.level);
+        st.bestKey = bestKeyOf(st.level, st.challenge);
         st.round = 1;
         resetBoard(st, false);
         return;
@@ -935,21 +1004,23 @@ function apply(st, id) {
         resetBoard(st, false);
         return;
     }
+    if (id === "replay") {
+        // 收局浮层的卡片盖住了棋盘中间那片已翻开的数字格，点上去落在卡片上，
+        // 不会穿透到下面的格子。给卡片自己一个点击区，点它就按原首点开新局。
+        if (st.state === "win" || st.state === "lose") {
+            freshAt(st, st.first >= 0 ? st.first : Math.floor(total / 2));
+        }
+        return;
+    }
     if (id.charAt(0) !== "k") return;
 
     var i = toInt(id.slice(1), -1);
     if (i < 0 || i >= N * N) return;
 
-    // 收局之后点格子不能没反应——那看着就像插件坏了。
-    // 踩雷了就着这格重开（同一张图），通关了就换一局。
-    if (st.state === "lose") {
-        resetBoard(st, true);
-        return;
-    }
-    if (st.state === "win") {
-        st.seed = (st.seed + 7919) % 2147483647;
-        st.round = st.round + 1;
-        resetBoard(st, false);
+    // 收局之后点格子不能只是"空点"一下把浮层收掉——那看着像没反应。
+    // 直接拿这一格当新局首点：重置 + 布雷 + 挖开，一下到位。
+    if (st.state === "lose" || st.state === "win") {
+        freshAt(st, i);
         return;
     }
 
@@ -1060,6 +1131,10 @@ function toCanvas(st) {
                 stroke: C.coverEdge, width: 1, opacity: 0.42 });
             if (st.flags[i]) {
                 nodes = nodes.concat(flagGlyph(x + CELL / 2 - 0.5, y + CELL / 2 + 0.5, C.accent));
+            } else if (st.mode) {
+                // 旗模式下，没插旗的格子右上角点一颗小红点：一眼看出现在点下去是插旗，
+                // 免得忘了自己切过模式，把该挖的格子点成旗。
+                nodes.push({ circle: [x + CELL - gap - 5, y + 5, 2], fill: C.accent, opacity: 0.9 });
             }
             continue;
         }
@@ -1099,33 +1174,51 @@ function toCanvas(st) {
     // 不知道点的是难度还是配色。说明字用 soft，真值在胶囊里。
     // 宽度按字数给：两字的难度、四字的配色，别把四字挤成一团。返回右边缘，好接下一个。
     function pill(x, actionId, tag, label) {
-        nodes.push({ text: tag, at: [x, 23.5], size: 9, weight: 600,
-            align: "left", fill: C.soft });
         var px = x + tag.length * 9 + 4;
         var pw = label.length * 9 + 14;
+        // 一个胶囊只留一个点击区：之前给 tag 文字、label 文字、rect 各挂一个 hit，
+        // 同一画布里冒出一堆文字点击区，宿主直接判「画布点击内容无效」整块拒掉，
+        // 表现就是「点常规没反应」。现在收敛成一个。
+        //
+        // 点击要盖住整条（标签+胶囊），不能只盖小胶囊那 32px，否则点「玩法：」没反应。
+        // 宿主把点击判给最上层节点、且不穿透，所以顺序是：先画文字，最后铺一层
+        // 带 hit 的透明 rect 盖住整条。透明 rect 在最上层接住点击，文字在下面照常显示。
+        nodes.push({ text: tag, at: [x, 23.5], size: 9, weight: 600,
+            align: "left", fill: C.soft });
         // 胶囊的边用 14% 黑：白页面上 $card 和底同色，全靠这一圈把「可以点」这件事说出来
         nodes.push({ rect: [px, 11, pw, 17], r: 8.5, fill: C.card,
-            stroke: C.popEdge, width: 1, hit: { action: actionId } });
+            stroke: C.popEdge, width: 1 });
         nodes.push({ text: label, at: [px + pw / 2, 23.5], size: 9, weight: 600,
             align: "center", fill: C.soft, max_width: pw - 8 });
+        // 覆盖整条的透明命中层：从 tag 起点到胶囊右边缘，上下留够文字高度。
+        // 只用这一个 hit，点击区数量也因此回到基线的水平。
+        nodes.push({ rect: [x - 2, 10, px + pw - x + 2, 19], r: 9,
+            fill: "#00000000", hit: { action: actionId } });
         return px + pw;
     }
 
-    // 右侧三张卡：剩雷 / 模式 / 用时
-    function card(y, label, value, valueColor, hot, actionId) {
-        var bg = { rect: [PANEL_X, y, PANEL_W, 58], r: 10, fill: hot ? C.cardOn : C.card };
+    // 右侧四张卡：剩雷 / 模式 / 用时(或倒计时) / 最佳。
+    // 四张卡连间隙正好铺满棋盘的高度：棋盘 y=36~271 (高 235)，
+    // 卡高 55 ×4 = 220，三个间隙各 5px → 36 / 96 / 156 / 216，底边正好 271。
+    var CARD_Y = [36, 96, 156, 216];
+    var CARD_H = 55;
+    function card(idx, label, value, valueColor, hot, actionId) {
+        var y = CARD_Y[idx];
+        var bg = { rect: [PANEL_X, y, PANEL_W, CARD_H], r: 10, fill: hot ? C.cardOn : C.card };
         if (actionId) bg.hit = { action: actionId };
         nodes.push(bg);
-        nodes.push({ text: label, at: [PANEL_X + 11, y + 17], size: 9.5, weight: 600,
+        nodes.push({ text: label, at: [PANEL_X + 11, y + 16], size: 9.5, weight: 600,
             align: "left", fill: C.soft });
-        nodes.push({ text: value, at: [PANEL_X + 11, y + 43], size: 20, weight: 700,
+        nodes.push({ text: value, at: [PANEL_X + 11, y + 40], size: 20, weight: 700,
             align: "left", fill: valueColor || C.ink, max_width: PANEL_W - 20 });
     }
 
-    var leftMines = Math.max(0, st.mineCount - flagCount(st));
-    card(29, "剩余雷", st.state === "win" ? "0" : String(leftMines),
-        st.state === "win" ? C.good : (st.mode ? C.accent : C.ink));
-    card(95, "模式", st.mode ? "旗" : "挖", st.mode ? C.accent : C.ink, st.mode ? 1 : 0, "mode");
+    var flagged = flagCount(st);
+    var leftMines = st.mineCount - flagged;
+    var overFlag = leftMines < 0;
+    card(0, "剩余雷", st.state === "win" ? "0" : String(leftMines),
+        st.state === "win" ? C.good : (overFlag ? C.danger : (st.mode ? C.accent : C.ink)));
+    card(1, "模式", st.mode ? "旗" : "挖", st.mode ? C.accent : C.ink, st.mode ? 1 : 0, "mode");
 
     // 秒表：普通文本只能等宿主刷新（最短 60 秒一次），所以数字会「点一下才跳」。
     // 用 canvas 绑定的 counter，宿主自己每帧算一遍，「{elapsed}」就会自己往下数。
@@ -1133,12 +1226,23 @@ function toCanvas(st) {
     var secs = st.state === "win" || st.state === "lose"
         ? (st.t1 > st.t0 ? Math.round((st.t1 - st.t0) / 1000) : 0)
         : (st.t0 ? Math.round((st.now - st.t0) / 1000) : 0);
+    var timedOut = st.challenge && st.state === "lose" && !!st.timeout;
     if (st.state === "play") {
-        binds.elapsed = { counter: { start_value: 0, per_second: 1, decimals: 0,
-            start_at: Math.floor(st.t0 / 1000) } };
+        if (st.challenge) {
+            // 挑战模式：60 递减到 0。counter 的 start_value 加负数 per_second 即可，
+            // 宿主逐帧算，不靠 60 秒一次的 refresh。到点那一帧刷新会判负。
+            binds.elapsed = { counter: { start_value: CHALLENGE_SEC, per_second: -1, decimals: 0,
+                start_at: Math.floor(st.t0 / 1000) } };
+        } else {
+            binds.elapsed = { counter: { start_value: 0, per_second: 1, decimals: 0,
+                start_at: Math.floor(st.t0 / 1000) } };
+        }
     }
-    card(161, "用时 · 秒", st.state === "play" ? "{elapsed}" : String(secs),
-        st.state === "win" ? C.good : C.ink);
+    var timeLabel = st.challenge ? "倒计时 · 秒" : "用时 · 秒";
+    var timeValue = st.state === "play" ? "{elapsed}"
+        : (st.challenge && st.state === "idle" ? String(CHALLENGE_SEC) : String(secs));
+    card(2, timeLabel, timeValue,
+        st.state === "win" ? C.good : (timedOut ? C.danger : C.ink));
 
     // 秒表本身的数字只能跟着宿主刷新走（最短 60 秒一次），
     // 但这条进度条是宿主逐帧自己推进的：progress 绑定按墙上时间插值，
@@ -1148,38 +1252,38 @@ function toCanvas(st) {
     var barW = PANEL_W - 22;
     var barH = 4;
     var barR = 2;
-    var barY = 161 + 49;
+    var barY = CARD_Y[2] + 47;
     nodes.push({ rect: [PANEL_X + 11, barY, barW, barH], r: barR, fill: C.track });
     if (st.t0 > 0) {
         if (st.state === "play") {
             var startSec = Math.floor(st.t0 / 1000);
-            binds.bar = { progress: [startSec, startSec + BAR_SPAN] };
-            nodes.push({ rect: [PANEL_X + 11, barY, { bind: "bar", map: [0, barW] }, barH],
+            var span = st.challenge ? CHALLENGE_SEC : BAR_SPAN;
+            binds.bar = { progress: [startSec, startSec + span] };
+            // 常规从 0 长到满；挑战反过来，从满退到空——「时间不多了」是往少里走的。
+            nodes.push({ rect: [PANEL_X + 11, barY, { bind: "bar",
+                map: st.challenge ? [barW, 0] : [0, barW] }, barH],
                 r: barR, fill: C.accent });
         } else {
-            // 收局后不再按时间比例画，直接给满条：绿=拿下，红=踩雷。
+            // 收局后不再按时间比例画，直接给满条：绿=拿下，红=踩雷/超时。
             // 精确秒数上面已经写了，这里只表「这一局结束了」。
             nodes.push({ rect: [PANEL_X + 11, barY, barW, barH],
                 r: barR, fill: st.state === "win" ? C.good : C.danger });
         }
     }
 
-    // 面板下方三行小字只讲规则。收局后浮层会接管提示，这里就不画了：
-    // 浮层卡片的下沿正好压着这几行，露出来半截反而脏。
-    if (st.state === "idle" || st.state === "play") {
-        var tips = ["数字周围的旗", "插满后点数字", "可一次开一片"];
-        for (var t2 = 0; t2 < tips.length; t2++) {
-            nodes.push({ text: tips[t2], at: [PANEL_X, 234 + t2 * 14],
-                size: 9, weight: 500, align: "left", fill: C.soft });
-        }
-    }
+    // 第四张卡：最佳成绩，跟用时同款样式。小字版（原来在面板下方）已经撤掉。
+    card(3, st.challenge ? "最佳 · 限时" : "最佳 · 用时",
+        st.best > 0 ? clock(st.best) : "--:--", st.best > 0 ? C.good : C.soft);
 
-    // 顶部：两个带说明的小胶囊；已开计数在右上角卡片区上方
+    // 面板下方不再放规则小字：删掉了。旗数不够的提示走状态摘要，不占画布空间。
+    // 顶部：三个带说明的小胶囊；已开计数在右上角卡片区上方
     // 胶囊是唯一能立刻生效的入口——设置项改完宿主不重新下发（实测点了没反应），
-    // 而点击是 action，一定跑 refresh。难度和配色都挪到这儿了。
+    // 而点击是 action，一定跑 refresh。难度、配色、玩法都挪到这儿了。
     // 不写标题：状态页本身就算着插件名，画布上再来一遍是多余的，横排也让给了下面这串说明。
     var pillEnd = pill(GX, "level", "难度：", levelName(st.level));
-    pill(pillEnd + 14, "look", "皮肤样式：", lookName(st.look));
+    pillEnd = pill(pillEnd + 14, "look", "皮肤样式：", lookName(st.look));
+    // 说明卡弹出时胶囊就先显示「挑战」：点下去立刻有可见变化，别让人以为没反应。
+    pill(pillEnd + 14, "challenge", "玩法：", (st.challenge || st.challengeTip) ? "挑战" : "常规");
 
     // 季节小图案：只在四季那几档画，位置在胶囊和「已开」之间的空档里
     if (C.badge) nodes = nodes.concat(C.badge());
@@ -1211,14 +1315,22 @@ function toCanvas(st) {
         var cardX = (W - cardW) / 2, cardY = (H - cardH) / 2;
 
         nodes.push({ rect: [cardX, cardY, cardW, cardH], r: 14, fill: C.pop,
-            stroke: C.popEdge, width: 1 });
+            stroke: C.popEdge, width: 1, hit: { action: "replay" } });
         nodes.push({ rect: [W / 2 - 12, cardY + 30, 24, 2.4], r: 1.2,
             fill: won ? C.good : C.danger, opacity: 0.85 });
 
-        nodes.push({ text: won ? "游戏胜利" : "游戏失败", at: [W / 2, cardY + 56],
+        var title = won ? "游戏胜利" : (timedOut ? "挑战超时" : "游戏失败");
+        var detail = won ? secs + " 秒清完"
+            : (timedOut ? CHALLENGE_SEC + " 秒到了" : secs + " 秒踩空");
+        nodes.push({ text: title, at: [W / 2, cardY + 56],
             size: 21, weight: 800, align: "center", fill: won ? C.good : C.danger });
-        nodes.push({ text: won ? secs + " 秒清完" : secs + " 秒踩空", at: [W / 2, cardY + 80],
+        nodes.push({ text: detail, at: [W / 2, cardY + 80],
             size: 10.5, weight: 500, align: "center", fill: C.soft });
+        if (won && st.newRecord) {
+            // 只有这一刷新显示：下次回灌 st.newRecord 没了，纪录卡片自己退回去。
+            nodes.push({ text: "新纪录！", at: [W / 2, cardY + 94],
+                size: 11, weight: 800, align: "center", fill: C.accent });
+        }
 
         var bh = 34, by = cardY + cardH - 16 - bh;
         if (won) {
@@ -1239,6 +1351,30 @@ function toCanvas(st) {
             nodes.push({ text: "重开一局", at: [bx + bw + gap + bw / 2, by + 22], size: 12,
                 weight: 700, align: "center", fill: "#FFFFFF" });
         }
+    }
+
+    // 挑战说明窗：点「玩法：挑战」先弹这张卡，确认后才真进挑战。
+    // 卡片自己带点击区（点哪都算确认），免得点到卡片下面的格子穿透开局——
+    // 收局浮层踩过同样的坑。按钮画在卡片之后，在上层。
+    if (st.challengeTip) {
+        var dlgW = 300, dlgH = 196;
+        var dlgX = (W - dlgW) / 2, dlgY = (H - dlgH) / 2;
+        nodes.push({ rect: [dlgX, dlgY, dlgW, dlgH], r: 14, fill: C.pop,
+            stroke: C.popEdge, width: 1, hit: { action: "challengeok" } });
+        nodes.push({ rect: [W / 2 - 12, dlgY + 26, 24, 2.4], r: 1.2,
+            fill: C.accent, opacity: 0.85 });
+        nodes.push({ text: "挑战模式", at: [W / 2, dlgY + 52],
+            size: 20, weight: 800, align: "center", fill: C.ink });
+        var rules = ["请在倒计时内完成扫雷", "超时或踩雷都会失败", "点格子后开始倒计时"];
+        for (var ri = 0; ri < rules.length; ri++) {
+            nodes.push({ text: rules[ri], at: [W / 2, dlgY + 82 + ri * 18],
+                size: 11.5, weight: 500, align: "center", fill: C.soft });
+        }
+        var okH = 36, okW = 196, okX = (W - okW) / 2, okY = dlgY + dlgH - 18 - okH;
+        nodes.push({ rect: [okX, okY, okW, okH], r: 10, fill: C.accent,
+            hit: { action: "challengeok" } });
+        nodes.push({ text: "我已知晓", at: [W / 2, okY + 23], size: 12.5, weight: 700,
+            align: "center", fill: "#FFFFFF" });
     }
 
     var out = { height: H, nodes: nodes };
@@ -1277,22 +1413,44 @@ function refresh(input) {
     var id = input.action && input.action.id ? String(input.action.id) : "";
     if (id) apply(st, id);
 
+    // 挑战模式：到点还没清完就判负。放在 apply 之后——这一下若刚好翻完最后一块，
+    // settle 已经记了 win，就别再改；只有还停在 play 才超时。
+    // 用 60 秒的墙钟时间比，不依赖 host 按时刷新：下次任何一次 refresh 都会补判。
+    if (st.state === "play" && st.challenge && st.t0 > 0 && st.now - st.t0 >= CHALLENGE_MS) {
+        st.state = "lose";
+        st.t1 = st.t0 + CHALLENGE_MS;
+        st.timeout = true;
+    }
+
     // 配色跟着存档走（见 load 里那段），默认跟随皮肤。
     // 要放在 apply 之后：点了胶囊才切得动，同一帧就得是新配色。
     C = PALETTES[st.look] || PALETTES.skin;
 
-    // 难度刚换过：最好成绩得从存档里按新难度重取一遍，不然会显示上一档的
-    if (id === "level") st.best = Math.max(0, toInt((input.storage || {})[st.bestKey], 0));
+    // 难度或玩法刚换过：最好成绩得按新的「难度 × 玩法」从存档重取，
+    // 不然会把另一档的成绩显示到这一档上（挑战/常规尤其不能串）。
+    if (id === "level" || id === "challenge" || id === "challengeok"
+        || (st.challengeTip && id.charAt(0) === "k")) {
+        st.best = Math.max(0, toInt((input.storage || {})[st.bestKey], 0));
+    }
 
+    var tag = st.challenge ? "挑战 · " : "";
+    var timedOut = st.challenge && st.state === "lose" && !!st.timeout;
     var summary;
-    if (st.state === "win") {
-        summary = levelName(st.level) + " · 完成 " + clock(st.t1 - st.t0) + "，点格子换一局";
+    if (st.challengeTip) {
+        summary = "挑战 · 规则说明，点「我已知晓」开始";
+    } else if (st.hint) {
+        summary = levelName(st.level) + " · " + st.hint;
+    } else if (st.state === "win") {
+        summary = tag + levelName(st.level) + " · 完成 " + clock(st.t1 - st.t0)
+            + "，点格子直接开新局";
     } else if (st.state === "lose") {
-        summary = levelName(st.level) + " · 踩雷了，点格子重开";
+        summary = timedOut ? tag + levelName(st.level) + " · 超时了，点格子直接开局"
+            : tag + levelName(st.level) + " · 踩雷了，点格子直接开局";
     } else if (st.state === "idle") {
-        summary = levelName(st.level) + " · " + st.mineCount + " 个雷";
+        summary = tag + levelName(st.level) + " · " + (st.challenge ? CHALLENGE_SEC + " 秒内，" : "")
+            + st.mineCount + " 个雷";
     } else {
-        summary = levelName(st.level) + " · 剩 " + st.mineCount + " 雷";
+        summary = tag + levelName(st.level) + " · 剩 " + st.mineCount + " 雷";
     }
 
     var nowMs = st.now;
@@ -1310,11 +1468,18 @@ function refresh(input) {
             boom: st.boom,
             state: st.state,
             mode: st.mode,
+            challenge: st.challenge,
+            challengeTip: st.challengeTip || 0,
+            timeout: timedOut ? 1 : 0,
             t0: st.t0,
             t1: st.t1,
-            bestEasy: st.level === "easy" ? st.best : toInt((input.storage || {}).bestEasy, 0),
-            bestNormal: st.level === "normal" ? st.best : toInt((input.storage || {}).bestNormal, 0),
-            bestHard: st.level === "hard" ? st.best : toInt((input.storage || {}).bestHard, 0)
+            // 六个独立成绩：三档难度 × 常规/挑战。当前这一格写 st.best，其余五格原样保留。
+            bestEasy: bestKeyOf("easy", 0) === st.bestKey ? st.best : toInt((input.storage || {}).bestEasy, 0),
+            bestNormal: bestKeyOf("normal", 0) === st.bestKey ? st.best : toInt((input.storage || {}).bestNormal, 0),
+            bestHard: bestKeyOf("hard", 0) === st.bestKey ? st.best : toInt((input.storage || {}).bestHard, 0),
+            bestChallengeEasy: bestKeyOf("easy", 1) === st.bestKey ? st.best : toInt((input.storage || {}).bestChallengeEasy, 0),
+            bestChallengeNormal: bestKeyOf("normal", 1) === st.bestKey ? st.best : toInt((input.storage || {}).bestChallengeNormal, 0),
+            bestChallengeHard: bestKeyOf("hard", 1) === st.bestKey ? st.best : toInt((input.storage || {}).bestChallengeHard, 0)
         },
         next_refresh_at: Math.floor(nowMs / 1000) + 60
     };
