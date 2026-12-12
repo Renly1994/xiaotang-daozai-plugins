@@ -126,13 +126,18 @@ function rowNodes(y, title, dev, pct, stale, offlineText) {
   return nodes;
 }
 
-function pageCanvas(mouse, kb, offlineMouse, offlineKb, store, mStale, kStale) {
+function pageCanvas(mouse, kb, offlineMouse, offlineKb, store, mStale, kStale, hint) {
   var mPct = mouse && typeof mouse.battery === 'number' ? clamp(mouse.battery, 0, 100) : null;
   var kPct = kb && typeof kb.battery === 'number' ? clamp(kb.battery, 0, 100) : null;
-  var nodes = [{ rect: [0, 0, 387, 120], r: 14, fill: '$card' }];
+  var h = hint ? 136 : 120;
+  var nodes = [{ rect: [0, 0, 387, h], r: 14, fill: '$card' }];
   nodes = nodes.concat(rowNodes(14, '鼠标', mouse, mPct, mStale, offlineMouse));
   nodes = nodes.concat(rowNodes(64, '键盘', kb, kPct, kStale, offlineKb));
-  return { height: 120, nodes: nodes };
+  if (hint) {
+    // 低电量提示直接画在画布里（宿主不会替我们展示 status.alert 到展开页）
+    nodes.push({ text: hint, at: [22, 128], size: 10, weight: 700, fill: '#E5484D', max_width: 343 });
+  }
+  return { height: h, nodes: nodes };
 }
 
 // 闪电只属于「正在充电」：坐标随行高计算，保证落在条与数字之间
@@ -224,7 +229,11 @@ function refresh(input) {
           ],
           observed_at: Math.floor((store.at || Date.now()) / 1000)
         },
-        canvas: pageCanvas(null, null, label, label, store, true, true),
+        // 展开页也要保留这两台的旧读数（此前传 null，两行都退化成「—」）
+        canvas: pageCanvas(
+          oldM === null ? null : { battery: oldM, stale: true },
+          oldK === null ? null : { battery: oldK, stale: true },
+          label, label, store, true, true),
         pinned: { canvas: pinnedCanvas(oldM, oldK, true, true, false, false) },
         storage: store
       };
@@ -276,6 +285,12 @@ function refresh(input) {
     return title + ' ' + pct + '%' + suffix;
   }
 
+  // 低电量提示：只针对新鲜读数，旧读数不提示
+  var lowItems = [];
+  if (mPct !== null && !mStale && mPct < 20) lowItems.push('鼠标 ' + mPct + '%');
+  if (kPct !== null && !kStale && kPct < 20) lowItems.push('键盘 ' + kPct + '%');
+  var lowHint = lowItems.length ? '电量偏低：' + lowItems.join('、') + '，记得补电' : null;
+
   var label = part('鼠标', mPct, mInfo, mouse, mStale) + ' · ' + part('键盘', kPct, kInfo, kb, kStale);
   var summary = shortName(mouse, 'mouse') + ' · ' + shortName(kb, 'keyboard') + ' · ' + (stale ? '旧读数 ' + ageText(parsed.at) : '实时');
 
@@ -295,7 +310,7 @@ function refresh(input) {
       alert: lowPct !== null && lowPct < 20 ? '有设备电量偏低，记得补电' : undefined,
       observed_at: parsed.at ? Math.floor(parsed.at / 1000) : Math.floor(Date.now() / 1000)
     },
-    canvas: pageCanvas(mouse, kb, null, null, nextStorage, mStale, kStale),
+    canvas: pageCanvas(mouse, kb, null, null, nextStorage, mStale, kStale, lowHint),
     pinned: { canvas: pinnedCanvas(mPct, kPct, mStale, kStale, mInfo.bolt && !mStale, kInfo.bolt && !kStale) },
     storage: nextStorage
   };
