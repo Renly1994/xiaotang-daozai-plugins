@@ -1,0 +1,117 @@
+{
+  "id": "ligodie.colorstodo",
+  "name": "分色待办",
+  "author": "LiGodie",
+  "version": "1.0.0",
+  "api": 1,
+  "runtime": "js",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "status",
+  "capabilities": [
+    "status.page",
+    "status.canvas",
+    "action",
+    "storage",
+    "settings",
+    "timer",
+    "island.pinned"
+  ],
+  "dataVersion": 1,
+  "permissions": {},
+  "navigationIcon": {
+    "path": "M6 4.5H18V19.5H6Z M9 9H15 M9 13H15 M9 17H13",
+    "background": "#E26663"
+  },
+  "settings": [
+    {
+      "key": "colors",
+      "label": "颜色标签（顺序即优先级）",
+      "type": "list",
+      "default": "[{\"hex\":\"red\"},{\"hex\":\"yellow\"},{\"hex\":\"blue\"},{\"hex\":\"green\"}]",
+      "maxItems": 8,
+      "item": [
+        { "key": "hex", "label": "颜色", "type": "color", "default": "blue" }
+      ]
+    },
+    {
+      "key": "stat_mode",
+      "label": "标题「已完成」右侧统计口径",
+      "type": "choice",
+      "default": "today",
+      "choices": [
+        { "value": "today", "label": "今日完成事项" },
+        { "value": "total", "label": "总完成事项" }
+      ]
+    },
+    {
+      "key": "countdown_mode",
+      "label": "倒计时显示（未到期事项）",
+      "type": "choice",
+      "default": "window",
+      "choices": [
+        { "value": "window", "label": "仅不足 24 小时显示" },
+        { "value": "all", "label": "全部日期以倒计时显示" },
+        { "value": "off", "label": "不显示倒计时" }
+      ]
+    },
+    {
+      "key": "countdown_soon",
+      "label": "倒计时不足 24 小时时（「不显示倒计时」时无效）",
+      "type": "choice",
+      "default": "normal",
+      "choices": [
+        { "value": "highlight", "label": "突出显示" },
+        { "value": "normal", "label": "正常显示" }
+      ]
+    },
+    {
+      "key": "overdue_mode",
+      "label": "逾期事项显示",
+      "type": "choice",
+      "default": "normal",
+      "choices": [
+        { "value": "highlight", "label": "突出显示" },
+        { "value": "normal", "label": "正常显示" },
+        { "value": "actual", "label": "按真实时间显示" }
+      ]
+    },
+    {
+      "key": "carousel_mode",
+      "label": "状态栏轮播（需开启「在岛上常驻显示」）",
+      "type": "choice",
+      "default": "off",
+      "choices": [
+        { "value": "off", "label": "不轮播" },
+        { "value": "all", "label": "全部待办" },
+        { "value": "pinned", "label": "只轮播置顶" },
+        { "value": "color", "label": "只轮播某个颜色" },
+        { "value": "urgent", "label": "只轮播 24 小时内或逾期" },
+        { "value": "late", "label": "只轮播逾期" }
+      ]
+    },
+    {
+      "key": "carousel_color",
+      "label": "轮播颜色序号（1–8，按上方颜色顺序）",
+      "type": "number",
+      "default": "1",
+      "min": 1,
+      "max": 8,
+      "step": 1
+    }
+  ],
+  "statusLayout": {
+    "components": [
+      { "type": "canvas" }
+    ],
+    "canvasFields": [
+      { "key": "name", "rect": [6, 278, 240, 28], "placeholder": "写点什么，回车添加…", "action": "add" }
+    ],
+    "style": {
+      "accent": "#E26663",
+      "density": "compact",
+      "surface": "card"
+    }
+  },
+  "refreshSeconds": 60
+}
