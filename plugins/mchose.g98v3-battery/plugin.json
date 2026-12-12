@@ -1,8 +1,8 @@
 {
   "id": "mchose.g98v3-battery",
-  "name": "迈从 G98 V3 电量",
+  "name": "键鼠电量",
   "author": "社区维护者",
-  "version": "1.0.0",
+  "version": "1.2.2",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",
@@ -32,6 +32,7 @@
       "accent": "#3B82F6",
       "density": "compact",
       "surface": "plain",
+      "emphasis": "normal",
       "icon": "battery"
     }
   },
