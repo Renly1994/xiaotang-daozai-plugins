@@ -1,14 +1,16 @@
-// 迈从 G98 V3 2.4G 电量 · 岛仔状态页插件
-// 数据来自本机桥接服务（source.read: loopback）：mchose_bridge.py 读接收器 HID 后返回 JSON。
+// 键鼠电量 · 岛仔状态页插件（迈从 G98 V3 键盘 + 罗技 G304X 鼠标）
+// 数据来自本机桥接服务（source.read: loopback）：键鼠电量托盘读取 HID 后返回 JSON。
+// devices 列表现为两台设备：kind 'keyboard'（键盘，列表首位）与 'mouse'（鼠标，HID++）。
+// pinned 为双层胶囊：上行鼠标、下行键盘；details 页两行卡片。
 // refresh 每次从头执行，需要跨次保存的内容放 storage。
 
 var BRIDGE_HINT = 'http://127.0.0.1:17359/status';
-var START_HINT = 'python mchose_bridge.py';
+var START_HINT = '双击「启动键鼠电量托盘.bat」';
 
 function clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }
 
 function levelColor(pct) {
-  if (pct === null) return '$dim';
+  if (pct === null || typeof pct !== 'number') return '$dim';
   if (pct >= 60) return '#4CC38A';
   if (pct >= 25) return '#F5A524';
   return '#E5484D';
@@ -25,38 +27,52 @@ function chargeInfo(dev) {
 
 // 桥接给的原因码 → 用户看得懂的短句
 function offlineLabel(code, fallback) {
-  if (code === 'no-answer') return '键盘休眠，暂无读数';
+  if (code === 'no-answer') return '设备休眠，暂无读数';
   if (code === 'not-connected') return '未检测到接收器';
   if (code === 'open-failed' || code === 'write-failed') return '接收器被占用';
+  if (code === 'no-battery-feature') return '有线设备，无电池';
   return fallback;
 }
 
-// 解析 bridge JSON：{dev, at, offline, broken}
-// dev 为空表示桥接可达但没有读数；broken 表示回包结构不对
+function pickDevice(list, kind) {
+  for (var i = 0; i < list.length; i++) {
+    if (list[i] && list[i].kind === kind) return list[i];
+  }
+  return null;
+}
+
+// 解析 bridge JSON：{mouse, kb, at, offline, broken}
 function parsePayload(source) {
   if (!source || source.status !== 'ready' || !source.text) return null;
   var data;
   try { data = JSON.parse(source.text); } catch (e) { return null; }
   if (!data || !Array.isArray(data.devices)) return null;
-  var kb = null;
-  for (var i = 0; i < data.devices.length; i++) {
-    if (data.devices[i] && data.devices[i].kind === 'keyboard') { kb = data.devices[i]; break; }
-  }
-  if (!kb && data.devices.length) kb = data.devices[0];
+  var kb = pickDevice(data.devices, 'keyboard');
+  var mouse = pickDevice(data.devices, 'mouse');
+  if (!kb && !mouse && data.devices.length) kb = data.devices[0];
   var offline = data.offline && data.offline.length ? data.offline[0] : null;
-  // 只认桥接给的"最近一次真正读到数据"的时刻；缺失采样时间时按没有有效时间处理（走历史读数）
+  // 只认桥接给的"最近一次真正读到数据"的时刻
   var sampled = typeof data.sampled === 'number' && data.sampled > 0 ? data.sampled : 0;
   return {
-    dev: kb,
+    mouse: mouse,
+    kb: kb,
     at: sampled * 1000,
     offline: offline,
-    broken: !kb && !offline
+    broken: !mouse && !kb && !offline
   };
 }
 
-function shortName(dev) {
-  var name = (dev && dev.name) || '迈从 G98 V3';
-  return String(name).replace(/\s*2\.4G$/i, '').replace(/MCHOSE\s+/i, '迈从 ');
+// 罗技接收器读到的名字可能只是「罗技无线设备」，统一成型号名
+var MOUSE_FALLBACK = '罗技 G304X';
+var KB_FALLBACK = '迈从 G98 V3';
+
+function shortName(dev, kind) {
+  var name = (dev && dev.name) || '';
+  name = String(name).replace(/\s*2\.4G$/i, '').replace(/MCHOSE\s+/i, '迈从 ');
+  if (!name || /receiver|罗技无线设备/i.test(name)) {
+    return kind === 'mouse' ? MOUSE_FALLBACK : KB_FALLBACK;
+  }
+  return name;
 }
 
 function ageText(at) {
@@ -69,62 +85,89 @@ function ageText(at) {
   return Math.floor(hours / 24) + ' 天前';
 }
 
-function pageCanvas(dev, at, store, stale) {
-  var live = !!dev;
-  var pct = live && typeof dev.battery === 'number' ? clamp(dev.battery, 0, 100) : null;
-  var hasReading = pct !== null;
-  var info = chargeInfo(dev);
-  var col = stale ? '$dim' : levelColor(pct);
-  var subtitle = hasReading
-    ? ('2.4G 无线 · ' + (stale ? '旧读数' : info.text))
-    : (live ? '2.4G 无线 · 暂无读数' : '接收器未响应');
-
-  var nodes = [
-    { rect: [0, 0, 387, 104], r: 14, fill: '$card' },
-    { rect: [22, 26, 7, 7], r: 3.5, fill: hasReading ? col : '$dim' },
-    { text: live ? shortName(dev) : '迈从 G98 V3', at: [50, 36], size: 15, weight: 700, fill: '$text', max_width: 200 },
-    { text: subtitle, at: [22, 62], size: 11, fill: '$muted', max_width: 210 }
+// 设备小图标：全部用 rect 拼（宿主必定支持），主体用档位色、细节用 $track，
+// 在深色胶囊上读作「带细节的实心图标」，避免依赖未知的背景色做镂空。
+function mouseGlyph(x, y, c, k) {
+  k = k || 1;
+  return [
+    { rect: [x, y, 7 * k, 11 * k], r: 3.5 * k, fill: c },
+    { rect: [x + 3 * k, y + 2 * k, 1.2 * k, 2.6 * k], r: 0.6 * k, fill: '$track' }
   ];
-
-  if (!hasReading) {
-    // 休眠 / 拔掉 / 桥接未启动：显示上次读数，但明确标成旧值
-    var old = store && typeof store.level === 'number' ? store.level : null;
-    nodes.push({ text: old === null ? '—' : '上次 ' + old + '%',
-      at: [365, 42], size: 17, weight: 700, fill: '$dim', align: 'right' });
-    nodes.push({ text: old !== null ? ageText(store.at) : (live ? '' : START_HINT),
-      at: [365, 62], size: 11, fill: '$dim', align: 'right' });
-    nodes.push({ rect: [22, 78, 343, 10], r: 5, fill: '$track' });
-    if (old !== null && old > 0) {
-      nodes.push({ rect: [22, 78, 343 * old / 100, 10], r: 5, fill: '$dim', opacity: 0.35 });
-    }
-    return { height: 104, nodes: nodes };
-  }
-
-  // 读数有值但已过期：灰色历史值，不画闪电
-  nodes.push({ text: String(pct) + '%', at: [365, 42], size: 22, weight: 800, fill: col, align: 'right' });
-  nodes.push({ text: ageText(at), at: [365, 62], size: 11, fill: '$dim', align: 'right' });
-  nodes.push({ rect: [22, 78, 343, 10], r: 5, fill: '$track' });
-  if (pct > 0) {
-    nodes.push({ rect: [22, 78, 343 * pct / 100, 10], r: 5, fill: col, opacity: stale ? 0.35 : 1 });
-  }
-  return { height: 104, nodes: nodes };
 }
 
-// 闪电只属于"正在充电"：已充满 / 未充电 / 未知都不画，避免两种含义混用
-var BOLT_PATH = 'M25.6 7.2 L29 7.2 L27.4 10.4 L29.6 10.4 L24.6 14.8 L26 11.2 L23.6 11.2 Z';
-
-function pinnedCanvas(pct, col, bolt, stale) {
-  var nodes = [{ rect: [2, 7, 50, 8], r: 4, fill: '$track' }];
-  if (pct !== null && pct > 0) {
-    nodes.push({ rect: [2, 7, 50 * pct / 100, 8], r: 4, fill: col, opacity: stale ? 0.35 : 1 });
+function kbGlyph(x, y, c, k) {
+  k = k || 1;
+  var nodes = [{ rect: [x, y + 1.5 * k, 12 * k, 7.5 * k], r: 1.6 * k, fill: c }];
+  for (var i = 0; i < 3; i++) {
+    nodes.push({ rect: [x + (2 + i * 3.1) * k, y + 3.6 * k, 1.8 * k, 1.5 * k], r: 0.6 * k, fill: '$track' });
   }
-  if (bolt) nodes.push({ path: BOLT_PATH, fill: '$text', id: 'bolt' });
+  return nodes;
+}
+
+// 单台设备在详情页里的一行（高 50）：图标 + 标签 + 型号 + 大号百分比 + 状态 + 余量条
+function rowNodes(y, title, dev, pct, stale, offlineText) {
+  var info = chargeInfo(dev);
+  var col = stale ? '$dim' : levelColor(pct);
+  var subtitle;
+  if (pct === null) subtitle = offlineText || (dev ? '暂无读数' : '未连接');
+  else if (stale) subtitle = '旧读数 · ' + info.text;
+  else subtitle = '2.4G 无线 · ' + info.text;
+  var isMouse = title === '鼠标';
+  var nodes = isMouse ? mouseGlyph(22, y + 5, pct === null ? '$dim' : col, 1.2)
+                      : kbGlyph(21, y + 6, pct === null ? '$dim' : col, 1.15);
+  nodes.push({ text: title, at: [46, y + 16], size: 11, fill: '$muted', max_width: 40 });
+  nodes.push({ text: shortName(dev, isMouse ? 'mouse' : 'keyboard'), at: [84, y + 16], size: 13, weight: 700, fill: '$text', max_width: 150 });
+  nodes.push({ text: pct === null ? '—' : (stale ? '旧 ' + pct + '%' : pct + '%'), at: [365, y + 18], size: 18, weight: 800, align: 'right', fill: pct === null ? '$dim' : col });
+  nodes.push({ text: subtitle, at: [46, y + 34], size: 10, fill: '$muted', max_width: 300 });
+  nodes.push({ rect: [22, y + 40, 343, 8], r: 4, fill: '$track' });
+  if (pct !== null && pct > 0) {
+    nodes.push({ rect: [22, y + 40, 343 * pct / 100, 8], r: 4, fill: stale ? '$dim' : col });
+  }
+  return nodes;
+}
+
+function pageCanvas(mouse, kb, offlineMouse, offlineKb, store, stale) {
+  var mPct = mouse && typeof mouse.battery === 'number' ? clamp(mouse.battery, 0, 100) : null;
+  var kPct = kb && typeof kb.battery === 'number' ? clamp(kb.battery, 0, 100) : null;
+  var nodes = [{ rect: [0, 0, 387, 120], r: 14, fill: '$card' }];
+  nodes = nodes.concat(rowNodes(14, '鼠标', mouse, mPct, stale, offlineMouse));
+  nodes = nodes.concat(rowNodes(64, '键盘', kb, kPct, stale, offlineKb));
+  return { height: 120, nodes: nodes };
+}
+
+// 闪电只属于「正在充电」：坐标随行高计算，保证落在条与数字之间
+function boltPath(x, y) {
+  return 'M' + (x + 2.2) + ' ' + (y + 2.4) + ' L' + (x + 6) + ' ' + (y + 2.4) +
+         ' L' + (x + 3.6) + ' ' + (y + 5.6) + ' L' + (x + 6.2) + ' ' + (y + 5.6) +
+         ' L' + (x + 0.4) + ' ' + (y + 10) + ' L' + (x + 2.4) + ' ' + (y + 6.2) +
+         ' L' + (x + 0.6) + ' ' + (y + 6.2) + ' Z';
+}
+
+// 常驻胶囊：双层，每层 11px —— 上行鼠标、下行键盘；图标 + 条 + 数字（充电加闪电）
+function pinnedLayer(y, pct, kind, stale, charging) {
+  var col = stale ? '$dim' : levelColor(pct);
+  var nodes = kind === 'mouse' ? mouseGlyph(3.5, y + 0.2, col, 1) : kbGlyph(1, y + 1.0, col, 1);
+  nodes.push({ rect: [16, y + 4, 54, 4], r: 2, fill: '$track' });
+  if (pct !== null && pct > 0) {
+    nodes.push({ rect: [16, y + 4, 54 * pct / 100, 4], r: 2, fill: stale ? '$dim' : col });
+  }
+  if (charging && !stale) {
+    nodes.push({ path: boltPath(71.2, y + 1), fill: '$text' });
+  }
   nodes.push({
-    text: pct === null ? '—' : (stale ? '旧 ' + pct + '%' : pct + '%'),
-    at: [104, 17], size: stale ? 11 : 13, weight: 700, align: 'right',
+    text: pct === null ? '—' : (stale ? '旧' + pct : pct + '%'),
+    at: [102, y + 9.3], size: 9.5, weight: 700, align: 'right',
     fill: pct === null ? '$dim' : (stale ? '$dim' : col)
   });
-  return { width: 104, height: 22, fit_width: true, nodes: nodes };
+  return nodes;
+}
+
+function pinnedCanvas(mPct, kPct, stale, mCharging, kCharging) {
+  return {
+    width: 104, height: 22, fit_width: true,
+    nodes: pinnedLayer(0, mPct, 'mouse', stale, mCharging)
+      .concat(pinnedLayer(11, kPct, 'keyboard', stale, kCharging))
+  };
 }
 
 function refresh(input) {
@@ -136,70 +179,115 @@ function refresh(input) {
     return {
       status: { state: 'idle', label: '请授权桥接地址', summary: '插件详情 → 授权数据源，填写 ' + BRIDGE_HINT },
       canvas: {
-        height: 104,
+        height: 116,
         nodes: [
-          { rect: [0, 0, 387, 104], r: 14, fill: '$card' },
+          { rect: [0, 0, 387, 116], r: 14, fill: '$card' },
           { text: '还没有授权数据源', at: [22, 44], size: 15, weight: 700, fill: '$text' },
           { text: '插件详情 → 授权数据源 → 填写', at: [22, 68], size: 12, fill: '$muted' },
           { text: BRIDGE_HINT, at: [22, 88], size: 12, fill: '$accent' }
         ]
       },
-      pinned: { canvas: pinnedCanvas(null, '$dim', false, false) },
+      pinned: { canvas: pinnedCanvas(null, null, false, false, false) },
       storage: store
     };
   }
 
-  var dev = parsed && parsed.dev ? parsed.dev : null;
-  if (!dev) {
-    var lastLevel = typeof store.level === 'number' ? store.level : null;
+  var mouse = parsed && parsed.mouse ? parsed.mouse : null;
+  var kb = parsed && parsed.kb ? parsed.kb : null;
+
+  if (!mouse && !kb) {
     var label, summary;
     if (source.status === 'offline') {
       label = '桥接服务未启动';
-      summary = '运行 ' + START_HINT + '（README 有完整步骤），再授权 ' + BRIDGE_HINT;
+      summary = '运行 ' + START_HINT + '，再授权 ' + BRIDGE_HINT;
     } else if (!parsed || parsed.broken) {
       label = '桥接回包异常';
       summary = '检查 ' + BRIDGE_HINT + ' 是否返回 devices 数组';
     } else {
-      label = offlineLabel(parsed.offline && parsed.offline.code, '暂无接收器数据');
+      label = offlineLabel(parsed.offline && parsed.offline.code, '暂无设备数据');
       summary = (parsed.offline && parsed.offline.reason) || '接收器没有回包';
+    }
+    var oldM = typeof store.mouse_level === 'number' ? store.mouse_level : null;
+    var oldK = typeof store.level === 'number' ? store.level : null;
+    // 曾经读到过数据：这次失败多半是采集繁忙/请求超时（瞬时的）。保留上次读数上屏，
+    // 避免宿主因为一次失联把整条电量条撤下，出现"消失十几秒又回来"的闪烁。
+    if (oldM !== null || oldK !== null) {
+      return {
+        status: {
+          state: 'succeeded',
+          label: '鼠标 ' + (oldM === null ? '—' : oldM + '%') +
+                 ' · 键盘 ' + (oldK === null ? '—' : oldK + '%') + '（旧读数）',
+          summary: '桥接暂不可达（' + label + '）· 上次读数 ' + ageText(store.at),
+          metrics: [
+            { label: '鼠标', value: oldM === null ? '未知' : oldM + '%' },
+            { label: '键盘', value: oldK === null ? '未知' : oldK + '%' }
+          ],
+          observed_at: Math.floor((store.at || Date.now()) / 1000)
+        },
+        canvas: pageCanvas(null, null, label, label, store, true),
+        pinned: { canvas: pinnedCanvas(oldM, oldK, true, false, false) },
+        storage: store
+      };
     }
     return {
       status: { state: 'offline', label: label, summary: summary },
-      canvas: pageCanvas(null, 0, store),
-      pinned: { canvas: pinnedCanvas(lastLevel, '$dim', false, true) },
+      canvas: pageCanvas(null, null, label, label, store, true),
+      pinned: { canvas: pinnedCanvas(null, null, true, false, false) },
       storage: store
     };
   }
 
-  var info = chargeInfo(dev);
-  var pct = typeof dev.battery === 'number' ? clamp(dev.battery, 0, 100) : null;
-  // 读数是否过期：超过 30 秒没真正采到新数据就按历史值显示；
-  // 没有采样时间、或采样时间晚于当前时间（系统时间被往回拨）同样按历史读数处理
+  // 读数是否过期：超过 30 秒没真正采到新数据就按历史值显示
   var ageMs = parsed.at ? Date.now() - parsed.at : 0;
-  var stale = pct !== null && (!parsed.at || ageMs > 30000 || ageMs < -5000);
-  var col = stale ? '$dim' : levelColor(pct);
+  var stale = (!parsed.at || ageMs > 30000 || ageMs < -5000);
+
+  var mPct = mouse && typeof mouse.battery === 'number' ? clamp(mouse.battery, 0, 100) : null;
+  var kPct = kb && typeof kb.battery === 'number' ? clamp(kb.battery, 0, 100) : null;
+  var mInfo = chargeInfo(mouse);
+  var kInfo = chargeInfo(kb);
+  var mStale = stale || !mouse || mPct === null;
+  var kStale = stale || !kb || kPct === null;
+
   var nextStorage = {
-    level: pct === null ? (typeof store.level === 'number' ? store.level : null) : pct,
-    at: pct === null ? store.at : (parsed.at || Date.now())
+    level: kPct === null ? (typeof store.level === 'number' ? store.level : null) : kPct,
+    mouse_level: mPct === null ? (typeof store.mouse_level === 'number' ? store.mouse_level : null) : mPct,
+    at: parsed.at || Date.now()
   };
-  var suffix = stale
-    ? ' · 旧读数'
-    : (info.key === 'charging' ? ' · 充电中' : (info.key === 'full' ? ' · 已充满' : ''));
+  // storage 只要有变化，宿主就会回写整个插件文件（约 126 KB，含封面）。数值没变时
+  // 保持 storage 原样，把每 10 秒一次的磁盘写入降到「读数真正变化时」才发生。
+  var changed = nextStorage.level !== (typeof store.level === 'number' ? store.level : null) ||
+                nextStorage.mouse_level !== (typeof store.mouse_level === 'number' ? store.mouse_level : null);
+  if (!changed && store.at) {
+    nextStorage.at = store.at;
+  }
+
+  function part(title, pct, info, dev, isStale) {
+    if (!dev || pct === null) return title + ' 无读数';
+    var suffix = isStale ? '（旧）' : (info.key === 'charging' ? ' 充电中' : (info.key === 'full' ? ' 已充满' : ''));
+    return title + ' ' + pct + '%' + suffix;
+  }
+
+  var label = part('鼠标', mPct, mInfo, mouse, mStale) + ' · ' + part('键盘', kPct, kInfo, kb, kStale);
+  var summary = shortName(mouse, 'mouse') + ' · ' + shortName(kb, 'keyboard') + ' · ' + (stale ? '旧读数 ' + ageText(parsed.at) : '实时');
+
+  var lowPct = null;
+  if (mPct !== null && !mStale) lowPct = mPct;
+  if (kPct !== null && !kStale) lowPct = lowPct === null ? kPct : Math.min(lowPct, kPct);
 
   return {
     status: {
-      state: pct !== null && pct < 20 && !stale ? 'error' : 'succeeded',
-      label: (pct === null ? '键盘无读数' : '键盘 ' + pct + '%') + suffix,
-      summary: shortName(dev) + ' · 2.4G 无线 · ' + (stale ? '旧读数 ' + ageText(parsed.at) : info.text),
+      state: lowPct !== null && lowPct < 20 ? 'error' : 'succeeded',
+      label: label,
+      summary: summary,
       metrics: [
-        { label: '电量', value: pct === null ? '未知' : pct + '%' },
-        { label: '供电', value: stale ? '历史' : info.metric }
+        { label: '鼠标', value: mPct === null ? '未知' : mPct + '%' },
+        { label: '键盘', value: kPct === null ? '未知' : kPct + '%' }
       ],
-      alert: pct !== null && pct < 20 && !stale ? '电量偏低，记得充电' : undefined,
+      alert: lowPct !== null && lowPct < 20 ? '有设备电量偏低，记得补电' : undefined,
       observed_at: parsed.at ? Math.floor(parsed.at / 1000) : Math.floor(Date.now() / 1000)
     },
-    canvas: pageCanvas(dev, parsed.at, nextStorage, stale),
-    pinned: { canvas: pinnedCanvas(pct, col, info.bolt && !stale, stale) },
+    canvas: pageCanvas(mouse, kb, null, null, nextStorage, stale),
+    pinned: { canvas: pinnedCanvas(mPct, kPct, stale, mInfo.bolt && !mStale, kInfo.bolt && !kStale) },
     storage: nextStorage
   };
 }
