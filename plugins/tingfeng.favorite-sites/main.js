@@ -29,7 +29,11 @@ function siteCanvas(sites, page) {
         const index = page * PAGE_SIZE + offset;
         const y = 3 + offset * 33;
         const target = parseLink(site.url);
-        const canOpen = /^https:\/\//i.test(site.url);
+        // Keep invalid host actions copy-only so one legacy favorite cannot invalidate the canvas.
+        const host = /^https:\/\/([a-z0-9.-]+)(?:[/?#]|$)/i.exec(site.url)?.[1].toLowerCase();
+        const canOpen = !!host && !/\.(?:local|localhost|[0-9]+|0x[0-9a-f]*)$/.test(host) &&
+            host.split(".").every(label => !label.startsWith("xn--") &&
+                /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label));
         // 画布宽 387，记录宽 314，左右各留 36.5；三个命中区域互不重叠。
         nodes.push(
             { rect: [36.5, y, 314, 30], r: 7, fill: "$card" },

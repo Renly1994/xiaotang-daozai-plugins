@@ -2,7 +2,7 @@
   "id": "tingfeng.favorite-sites",
   "name": "我的常用网站",
   "author": "tingfeng",
-  "version": "1.5.1",
+  "version": "1.5.2",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",
