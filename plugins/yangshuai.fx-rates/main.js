@@ -33,7 +33,7 @@ const CURRENCY_META = {
 };
 
 const DEFAULT_CODES = ["USD", "JPY", "HKD", "EUR"];
-const directions = DIRECTIONS;
+const DIRECTIONS = ["to_cny", "from_cny", "usd_to_foreign"];
 const MAX_AGE = 24 * 3600;
 const FADE = { ms: 200, ease: "linear" };
 
