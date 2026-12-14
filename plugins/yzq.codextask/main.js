@@ -502,7 +502,7 @@ function nativeQuota(input,settings,now) {
         return a&&a.provider==='Codex'&&(wanted==='*'||a.name===wanted);
     });
     if(!matches.length)return {hint:wanted==='*'?'请在「AI 额度读取权限」授权 Codex 账号':'未找到指定账号，请检查别名与授权'};
-    if(matches.length>1)return {ambiguous:true,hint:'已授权多个账号，请在设置填写唯一的账号别名'};
+    if(matches.length>1)return {ambiguous:true,hint:'已授权多个账号，请点「账号」选择'};
     var account=matches[0],s=account.snapshot;
     var reason={paused:'已暂停',pending:'等待更新',unavailable:'暂不可用',stale:'旧快照'}[account.reason];
     if(!s||!Array.isArray(s.windows)||!num(s.at)||s.at<=0||s.at*1000>now+60000)
@@ -871,22 +871,22 @@ function completionAction(alert,snapshot) {
     return target?'done-'+shortKey(target.id+'@'+alert.completedAt):null;
 }
 // 画布保留可点击的完成记录。阈值状态不记录原生账号名或额度快照。
-function alertsFor(model,old,accountKey,completion) {
+function alertsFor(model,old,accountKey,completion,dismiss) {
     var s=model.settings,now=model.now,view=model.snapshot,prior=old.alerts||{},levels={},warnings=[];
     var thresholds=String(s['quota-alerts']===undefined?'20,10,5':s['quota-alerts']).split(/[,，\s]+/).map(Number)
         .filter(function(v){return v>0&&v<=100;}).sort(function(l,r){return l-r;});
     var context=Number(s['context-alert']===undefined?10:s['context-alert']);
-    function check(id,level,description){
+    function check(id,level,description,quota){
         if(!level)return;
         levels[id]=level;
-        if(!prior.levels||!prior.levels[id]||prior.levels[id]>level)warnings.push({key:id,text:description});
+        if(!prior.levels||!prior.levels[id]||prior.levels[id]>level)warnings.push({key:id,text:description,quota:quota});
     }
     if(view&&!view.quotaStale&&num(view.quotaAt)&&now-view.quotaAt<3600000&&now>=view.quotaAt-60000&&(!model.warning||view.nativeQuota)){
         view.windows.forEach(function(w,i){
             if(!num(w.remainingPct)||w.remainingPct<0||w.remainingPct>100||num(w.resetAt)&&w.resetAt*1000<=now)return;
             var mark=thresholds.find(function(v){return w.remainingPct<=v;});
             var source=view.nativeQuota?'native-'+accountKey:'bridge';
-            check(shortKey([source,w.label,i,w.resetAt].join('/')),mark,'额度 ≤'+mark+'%');
+            check(shortKey([source,w.label,i,w.resetAt].join('/')),mark,'额度 ≤'+mark+'%',true);
         });
     }
     if(!model.warning&&context>0)model.allTasks.forEach(function(t){
@@ -902,7 +902,6 @@ function alertsFor(model,old,accountKey,completion) {
     var scope=shortKey(String(s.project||'*').trim().toLowerCase());
     if(alert&&(alert.kind==='done'?(s['notify-complete']==='false'||!completion||alert.scope!==scope):
         !levels[alert.key]||levels[alert.key]!==prior.levels[alert.key]))alert=null;
-    if(warnings.length&&(!alert||alert.kind!=='done'))alert={kind:'warning',key:warnings[0].key,text:warnings[0].text,until:now+60000};
     if(completion&&completion.count){
         var previous=merging&&active.kind==='done'&&!active.read&&active.scope===scope?active:null;
         var n=completion.count+(previous?previous.count:0);
@@ -910,6 +909,16 @@ function alertsFor(model,old,accountKey,completion) {
         if(alert&&alert.kind==='done'&&alert.completedAt>target.at)target={id:alert.target,at:alert.completedAt};
         alert={kind:'done',scope:scope,count:n,text:n>1?n+' 项已完成':'任务已完成',until:now+60000};
         if(model.native){alert.target=target.id;alert.completedAt=target.at;}
+    }else if(dismiss)alert=null;
+    if(alert&&alert.kind==='done'){
+        // 保留上次已展示的档位，下次按当时的有效读数重新判断，避免补发过期预警。
+        warnings.forEach(function(w){
+            if(!w.quota)return;
+            if(prior.levels&&prior.levels[w.key])levels[w.key]=prior.levels[w.key];
+            else delete levels[w.key];
+        });
+    }else if(warnings.length){
+        alert={kind:'warning',key:warnings[0].key,text:warnings[0].text,until:now+60000};
     }
     return {levels:levels,active:alert};
 }
@@ -1144,8 +1153,7 @@ function renderPlugin(input,isAction) {
         tasks:rows,allTasks:visible,pin:pin,settings:settings,monthDelta:delta,taskPage:index,pages:pages,native:native,stats:stats,binds:{}};
     var completion=snapshot?completionNotice(old,snapshot,all,s,now,warning,feed):null;
     if(native&&!snapshot)model.snapshot=quotaView({windows:[]},input,s,now);
-    var alerts=alertsFor(model,old,accounts.key,completion);
-    if(id==='dismiss-alert'&&!(completion&&completion.count))alerts.active=null;
+    var alerts=alertsFor(model,old,accounts.key,completion,id==='dismiss-alert');
     // 只标记用户实际点到的那一次完成。点击与后一轮完成交错时保留新红点。
     var jump=completionAction(alerts.active,snapshot),prior=old.alerts&&old.alerts.active;
     var openDone=isAction&&jump&&id===jump&&prior&&!completion.count&&prior.target===alerts.active.target&&
@@ -1176,7 +1184,7 @@ function renderPlugin(input,isAction) {
     if(showDonePin||alerts.active&&alerts.active.kind==='warning')output.pinned=brandedPin(alerts.active,model);
     else if(!output.pinned&&pinned)output.pinned=pinned;
     if(openDone)output.openCodexTask={id:alerts.active.target};
-    // 仅助手声明 notice。只在读到新完成事件时提交，常驻、重启和点击都不重发。
+    // 主插件保留旧版 notice 声明以兼容原位升级。仅助手可在开启额外弹窗后提交通知。
     // 原版负责 60 秒限频，弹窗关闭后仍可通过下方的常驻入口打开会话。
     if(jump&&completion&&completion.count&&s['completion-popup']==='true'){
         var finished=completion.latest;

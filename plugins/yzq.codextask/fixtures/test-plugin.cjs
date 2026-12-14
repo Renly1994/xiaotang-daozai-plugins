@@ -50,6 +50,30 @@ test('manifest pre-fills the local endpoint and requests foreground refresh ever
     for (const key of ['quota.read', 'apps.launch', 'timer', 'action']) assert.ok(manifest.capabilities.includes(key));
 });
 
+test('1.11.5 upgrade keeps the legacy switch inert and requires separate quota and app grants', () => {
+    assert.ok(manifest.capabilities.includes('notice'));
+    assert.equal(manifest.settings.find(s=>s.key==='legacy-codex-notice')?.type,'switch');
+    assert.equal(manifest.dataVersion,1);
+    assert.ok(manifest.settings.length<=32);
+    const settings={title:'Old workspace', project, 'notify-complete':'false', 'legacy-codex-notice':'true'};
+    const storage={version:1,pin:true,customStyle:{'row-height':'78'},customColors:{'accent-color':'#CB93FF'}};
+    const input={source:ready(),settings,storage};
+    const updated=invoke(input);
+    for (const key of ['pin','customStyle','customColors']) assert.deepEqual(updated.storage[key],storage[key]);
+    assert.match(text(updated),/Old workspace/);
+    assert.deepEqual(values(updated),['41%']);
+    const quotaOnly={...input,storage:updated.storage,quotaAccounts:[account]};
+    assert.deepEqual(values(invoke(quotaOnly)),['73.5%']);
+    assert.equal(click('start-bridge',quotaOnly).launchApp,undefined);
+    const appOnly={...input,storage:updated.storage,localApps:[app]};
+    assert.deepEqual(values(invoke(appOnly)),['41%']);
+    assert.equal(invoke(appOnly).launchApp,undefined);
+    assert.equal(click('start-bridge',appOnly).launchApp,app.id);
+    const finished={...running,status:'completed',completedAt:T+1000,updatedAt:T+1000};
+    const quiet=invoke({...input,storage:updated.storage,now:T+2000,source:ready({tasks:[finished]},T+2000)});
+    assert(!quiet.notice && !quiet.storage.alerts.active);
+});
+
 test('native Codex quota uses seconds and percentages, never persisting shared data after revocation', () => {
     const source = ready();
     const first = invoke({ source, quotaAccounts: [{ ...account, provider: 'Claude' }, account] });
@@ -190,7 +214,6 @@ function checkAlert(out, count) {
 }
 
 test('old bridge recognizes a late completion with ChatGPT on both canvases and no host notification', () => {
-    assert.ok(!manifest.capabilities.includes('notice'));
     const first = invoke({ source: ready() });
     const task = { ...running, status: 'completed', completedAt: T - 1000 };
     const next = invoke({ now: T + 5000, source: ready({ tasks: [task] }, T + 5000), storage: first.storage,
@@ -368,6 +391,48 @@ test('quota alerts appear on downward crossings only, expire and clear after a r
     assert(!sample(71000,3,low,{},seconds+60).alerts.active);
     assert(!sample(71000,3,low,{},seconds+1000,3600000).alerts.active);
     assert.match(sample(72000,3,low,{'quota-alerts':'13，4'}).alerts.active.text,/4%/);
+});
+
+// A real bridge cursor and a fresh quota reading can advance in the same refresh.
+function quotaWithCompletion(ms, remainingPct, previous, { dismiss=false, age=0, resetAt=seconds+1000, settings={} }={}) {
+    const now=T+ms, events=ms ? [done(1000)] : [];
+    const source=ready({tasks:[], quotaAt:now-age, windows:[{label:'7天',remainingPct,resetAt}],
+        completionEpoch:'boot', completionCursor:events.length, completions:events},now);
+    const input={now,source,settings,storage:previous?.storage};
+    return dismiss ? click('dismiss-alert',input) : invoke(input);
+}
+
+test('a concurrent 22% to 19% crossing is shown once after completion expires or is dismissed', () => {
+    const start=quotaWithCompletion(0,22);
+    const completed=quotaWithCompletion(1000,19,start);
+    checkAlert(completed,1);
+    const waiting=quotaWithCompletion(6000,19,completed);
+    checkAlert(waiting,1);
+    for (const [at,dismiss] of [[61000,false],[11000,true]]) {
+        const shown=quotaWithCompletion(at,19,waiting,{dismiss});
+        assert.equal(shown.storage.alerts.active?.kind,'warning');
+        assert.match(text(shown),/额度 ≤20%/);
+        assert.equal(shown.storage.alerts.active.until,T+at+60000);
+        const repeat=quotaWithCompletion(at+5000,19,shown);
+        assert.equal(repeat.storage.alerts.active.until,shown.storage.alerts.active.until);
+        checkAlert(quotaWithCompletion(at+60000,19,repeat),0);
+        checkAlert(quotaWithCompletion(at+5000,19,shown,{dismiss:true}),0);
+    }
+});
+
+test('deferred quota warnings recheck the current level, validity and settings before display', () => {
+    const completed=quotaWithCompletion(1000,19,quotaWithCompletion(0,22));
+    for (const options of [{age:3600000},{resetAt:seconds+60},{settings:{'quota-alerts':'0'}}])
+        checkAlert(quotaWithCompletion(61000,19,completed,options),0);
+    checkAlert(quotaWithCompletion(61000,22,completed),0);
+    const lower=quotaWithCompletion(6000,9,completed);
+    assert.match(text(quotaWithCompletion(61000,9,lower)),/额度 ≤10%/);
+    const alreadyShown=quotaWithCompletion(0,19);
+    const again=quotaWithCompletion(1000,19,alreadyShown);
+    checkAlert(quotaWithCompletion(61000,19,again),0);
+    const dipped=quotaWithCompletion(6000,9,again);
+    checkAlert(quotaWithCompletion(61000,19,dipped),0);
+    assert.match(text(quotaWithCompletion(61000,9,dipped)),/额度 ≤10%/);
 });
 
 test('context warnings are per live session and require fresh, meaningful context', () => {

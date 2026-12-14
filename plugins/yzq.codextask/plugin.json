@@ -12,6 +12,7 @@
     "settings",
     "storage",
     "timer",
+    "notice",
     "status.page",
     "status.canvas",
     "island.pinned",
@@ -37,14 +38,14 @@
       ]
     },
     {
-      "key": "quota-account",
-      "label": "岛仔 Codex 账号别名（* 匹配唯一授权账号）",
-      "type": "text",
-      "default": "*"
-    },
-    {
       "key": "style-editor",
       "label": "打开样式面板（滑动条 / 预览 / 恢复默认）",
+      "type": "switch",
+      "default": "false"
+    },
+    {
+      "key": "legacy-codex-notice",
+      "label": "旧版通知兼容（仅保留旧设置，已停用）",
       "type": "switch",
       "default": "false"
     },
