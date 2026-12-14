@@ -81,9 +81,9 @@
       "key": "direction",
       "label": "速算方向",
       "type": "choice",
-      "default": "cny_foreign",
+      "default": "from_cny",
       "choices": [
-        { "value": "cny_foreign", "label": "人民币 ↔ 外币" },
+        { "value": "to_cny", "label": "外币 → 人民币" }, { "value": "from_cny", "label": "人民币 → 外币" },
         { "value": "usd_to_foreign", "label": "美元 → 外币" }
       ]
     },
