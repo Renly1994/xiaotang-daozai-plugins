@@ -33,6 +33,7 @@ const CURRENCY_META = {
 };
 
 const DEFAULT_CODES = ["USD", "JPY", "HKD", "EUR"];
+const directions = DIRECTIONS;
 const MAX_AGE = 24 * 3600;
 const FADE = { ms: 200, ease: "linear" };
 
@@ -245,11 +246,11 @@ function buildState(input) {
     const primaryCode = watchCodes[0];
 
     const activeSel = pickChoice(primaryCode, watchCodes, storage?.selection?.active, primaryCode);
-    const directions = ["to_cny", "from_cny", "usd_to_foreign"];
-    const dirSetting = settings.direction === "usd_to_foreign"
+    const directions = DIRECTIONS;
+    const savedDir = storage?.selection?.dir; const savedDirection = typeof savedDir === "string" ? savedDir : savedDir?.value; const dirSetting = settings.direction === "usd_to_foreign"
         ? "usd_to_foreign"
-        : "from_cny";
-    const dirSel = pickChoice(dirSetting, directions, storage?.selection?.dir, "from_cny");
+        : DIRECTIONS.includes(savedDirection) ? savedDirection : "from_cny";
+    const dirSel = pickChoice(dirSetting, DIRECTIONS, savedDir, "from_cny");
 
     const totalPages = Math.max(1, Math.ceil(watchCodes.length / 4));
     let page = Number.isInteger(storage?.page) ? storage.page : 0;
@@ -456,7 +457,7 @@ function toCanvas(state) {
             hit: { action: "toggle-dir" }
         },
         text(converted, 10, 163, 12, { weight: 700, fill: "$accent", max_width: 156 }),
-        text(`方向 ${directions.indexOf(direction) + 1}/3 · 点击切换`, 10, 178, 9.5, { fill: "$muted", max_width: 156 })
+        text(`方向 ${DIRECTIONS.indexOf(direction) + 1}/3 · 点击切换`, 10, 178, 9.5, { fill: "$muted", max_width: 156 })
     );
 
     listCodes.forEach((code, idx) => {
