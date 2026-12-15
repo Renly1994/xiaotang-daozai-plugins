@@ -1,0 +1,30 @@
+{
+  "settings": {
+    "source_alias": "我的手机",
+    "expire_minutes": "5",
+    "digits_only": "false",
+    "ignore_keywords": "-",
+    "max_history": "5",
+    "notify_new": "true",
+    "mask_pinned": "false"
+  },
+  "now": 1797242000000,
+  "storage": {
+    "records": [
+      {
+        "id": "sms-99",
+        "code": "849201",
+        "sender": "支付宝",
+        "raw": "【支付宝】您的验证码是849201",
+        "at": 1797241392
+      }
+    ],
+    "selectedId": "sms-99",
+    "lastNoticeId": "sms-99"
+  },
+  "sources": {
+    "default": {
+      "status": "offline"
+    }
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "settings": {
+    "source_alias": "备用机",
+    "expire_minutes": "5",
+    "digits_only": "false",
+    "ignore_keywords": "-",
+    "max_history": "5",
+    "notify_new": "true",
+    "mask_pinned": "false"
+  },
+  "now": 1797241400000,
+  "storage": null,
+  "sources": {
+    "default": {
+      "status": "ready",
+      "text": "Google verification code: G-739204"
+    }
+  }
+}

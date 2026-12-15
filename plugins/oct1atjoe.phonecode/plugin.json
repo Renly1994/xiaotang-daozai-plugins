@@ -1,0 +1,98 @@
+{
+  "id": "oct1atjoe.phonecode",
+  "name": "手机验证码转发",
+  "titleAccent": "转发",
+  "author": "Oct1AtJoe",
+  "version": "1.0.0",
+  "api": 1,
+  "runtime": "js",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "status",
+  "navigationIcon": {
+    "path": "M4 6 Q4 4 6 4 H18 Q20 4 20 6 V14 Q20 16 18 16 H10 L6 20 V16 H6 Q4 16 4 14 Z M8 10 H9.5 M11.25 10 H12.75 M14.5 10 H16",
+    "background": "#2F80ED"
+  },
+  "capabilities": [
+    "status.page",
+    "status.canvas",
+    "island.pinned",
+    "action",
+    "notice",
+    "settings",
+    "storage",
+    "timer"
+  ],
+  "dataVersion": 1,
+  "permissions": {
+    "source.read": "loopback"
+  },
+  "loopbackDefaultUrl": "http://127.0.0.1:8765/latest",
+  "refreshSeconds": 5,
+  "settings": [
+    {
+      "key": "source_alias",
+      "label": "接收来源名称",
+      "type": "text",
+      "default": "我的手机"
+    },
+    {
+      "key": "expire_minutes",
+      "label": "验证码有效时长",
+      "type": "number",
+      "default": "5",
+      "min": 1,
+      "max": 60,
+      "step": 1,
+      "unit": "分",
+      "precision": 0
+    },
+    {
+      "key": "digits_only",
+      "label": "仅提取纯数字验证码（4–8 位）",
+      "type": "switch",
+      "default": "false"
+    },
+    {
+      "key": "ignore_keywords",
+      "label": "忽略包含关键词的短信（逗号分隔，- 为不忽略）",
+      "type": "text",
+      "default": "-"
+    },
+    {
+      "key": "max_history",
+      "label": "保留最近验证码条数",
+      "type": "number",
+      "default": "5",
+      "min": 1,
+      "max": 10,
+      "step": 1,
+      "unit": "条",
+      "precision": 0
+    },
+    {
+      "key": "notify_new",
+      "label": "收到新验证码时弹出提醒",
+      "type": "switch",
+      "default": "true"
+    },
+    {
+      "key": "mask_pinned",
+      "label": "常驻胶囊打码隐藏验证码（点击仍可复制）",
+      "type": "switch",
+      "default": "false"
+    }
+  ],
+  "statusLayout": {
+    "components": [
+      {
+        "type": "canvas"
+      }
+    ],
+    "style": {
+      "accent": "#2F80ED",
+      "surface": "plain",
+      "density": "compact"
+    }
+  }
+}

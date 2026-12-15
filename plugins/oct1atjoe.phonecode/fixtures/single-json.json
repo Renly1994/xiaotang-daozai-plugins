@@ -1,0 +1,31 @@
+{
+  "settings": {
+    "source_alias": "小米15",
+    "expire_minutes": "5",
+    "digits_only": "false",
+    "ignore_keywords": "退订,营销",
+    "max_history": "5",
+    "notify_new": "true",
+    "mask_pinned": "false"
+  },
+  "now": 1797241400000,
+  "storage": {
+    "records": [
+      {
+        "id": "old-1",
+        "code": "310847",
+        "sender": "微信支付",
+        "raw": "【微信支付】验证码 310847，请勿泄露。",
+        "at": 1797241000
+      }
+    ],
+    "selectedId": "old-1",
+    "lastNoticeId": "old-1"
+  },
+  "sources": {
+    "default": {
+      "status": "ready",
+      "text": "{\"id\":\"sms-99\",\"content\":\"【支付宝】您的验证码是849201，用于登录验证，5分钟内有效。\",\"timestamp\":1797241392}"
+    }
+  }
+}

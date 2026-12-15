@@ -1,0 +1,19 @@
+{
+  "settings": {
+    "source_alias": "主力机",
+    "expire_minutes": "10",
+    "digits_only": "true",
+    "ignore_keywords": "营销,广告",
+    "max_history": "3",
+    "notify_new": "true",
+    "mask_pinned": "true"
+  },
+  "now": 1797241400000,
+  "storage": null,
+  "sources": {
+    "default": {
+      "status": "ready",
+      "text": "[{\"id\":\"ad-1\",\"text\":\"【商城】营销活动满1000减200，验证码998877\"},{\"id\":\"s-2\",\"sender\":\"GitHub\",\"code\":\"AB12CD\",\"text\":\"Your GitHub code is AB12CD\"},{\"id\":\"s-3\",\"sender\":\"招商银行\",\"text\":\"您尾号1234卡动态密码 652904（请勿告知他人）\",\"time\":1797241380}]"
+    }
+  }
+}

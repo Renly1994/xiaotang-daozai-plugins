@@ -1,0 +1,19 @@
+{
+  "settings": {
+    "source_alias": "我的手机",
+    "expire_minutes": "10",
+    "digits_only": "false",
+    "ignore_keywords": "-",
+    "max_history": "5",
+    "notify_new": "true",
+    "mask_pinned": "false"
+  },
+  "now": 1797243100000,
+  "storage": null,
+  "sources": {
+    "default": {
+      "status": "ready",
+      "text": "{\"sender\":\"10690000111\",\"content\":\"10690000111\\n【飞书】验证码：732559，有效期10分钟。如非本人操作，请忽略。\\n\\nSubId: 2\\n2026-12-14 18:11:07\"}"
+    }
+  }
+}

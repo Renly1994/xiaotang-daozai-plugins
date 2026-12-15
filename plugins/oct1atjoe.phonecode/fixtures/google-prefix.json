@@ -1,0 +1,19 @@
+{
+  "settings": {
+    "source_alias": "我的手机",
+    "expire_minutes": "5",
+    "digits_only": "false",
+    "ignore_keywords": "-",
+    "max_history": "5",
+    "notify_new": "true",
+    "mask_pinned": "false"
+  },
+  "now": 1797298100000,
+  "storage": null,
+  "sources": {
+    "default": {
+      "status": "ready",
+      "text": "{\"sender\":\"10690000222\",\"content\":\"10690000222\\n【谷歌信息技术】G-577492 是您的 Google 验证码。请勿与任何人分享此码。\\n\\nSubId: 1\\n2026-12-15 09:27:58\"}"
+    }
+  }
+}
