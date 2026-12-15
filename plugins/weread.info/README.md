@@ -6,10 +6,10 @@
 
 ## 桥接下载与安装
 
-桥接不随插件包分发，单独维护在 <https://github.com/hshdbbxjwi/weread-bridge>。请固定使用 v1.0.0：
+桥接不随插件包分发，单独维护在 <https://github.com/hshdbbxjwi/weread-bridge>。请固定使用 v1.0.1（提交 `a7fa0b0`，兼容 Windows PowerShell 5.1）：
 
 ```powershell
-Invoke-WebRequest -Uri "https://raw.githubusercontent.com/hshdbbxjwi/weread-bridge/v1.0.0/weread-bridge.ps1" -OutFile "weread-bridge.ps1"
+Invoke-WebRequest -Uri "https://raw.githubusercontent.com/hshdbbxjwi/weread-bridge/a7fa0b04697c2a86a18179a7507da092f396bfab/weread-bridge.ps1" -OutFile "weread-bridge.ps1"
 ```
 
 在下载脚本的目录打开 PowerShell，启动时会不回显地提示输入 API Key：
