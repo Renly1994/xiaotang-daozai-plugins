@@ -4,7 +4,6 @@ const TOOL_LABELS = {
 };
 const TODAY = "#69ABFF";
 const TOTAL = "#B4A4FF";
-const OFFSET = 28800000;
 
 function exact(n) {
   return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
@@ -34,12 +33,12 @@ function tile(x, width, label, amount, accent) {
   ];
 }
 
-function pinnedCanvas(today, total, stale, supportsPrimary) {
+function pinnedCanvas(today, total, stale, supportsPrimary, dayMark) {
   const pinned = {
     canvas: {
       width: 149,
       nodes: [
-        text("今", 1, 15, 10, "$muted"),
+        text(dayMark, 1, 15, 10, "$muted"),
         text(today === null ? "—" : compact(today, false), 15, 15, 12, stale ? "$muted" : TODAY, {weight: 650, max_width: 54}),
         { line: [71, 6, 71, 16], stroke: "$track", width: 1 },
         text("总", 79, 15, 10, "$muted"),
@@ -66,6 +65,19 @@ function validTokens(n) {
   return Number.isSafeInteger(n) && n >= 0;
 }
 
+// QuickJS need not provide Intl. The exporter verifies the source calendar.
+// The offset only formats the observation. DST can change it before midnight.
+function sourceWindow(u) {
+  if (u.version !== 2 || typeof u.timeZone !== "string" ||
+      !/^[A-Za-z0-9_+./-]{1,64}$/.test(u.timeZone) ||
+      !Number.isInteger(u.offsetMinutes) || Math.abs(u.offsetMinutes) > 840 ||
+      !Number.isSafeInteger(u.endsAt) || u.endsAt <= u.observedAt ||
+      u.endsAt - u.observedAt > 26 * 3600000) return null;
+  const local = new Date(u.observedAt + u.offsetMinutes * 60000).toISOString();
+  if (local.slice(0, 10) !== u.day) return null;
+  return { day: u.day.slice(5).replace("-", "/"), time: local.slice(11, 16) };
+}
+
 function refresh(input) {
   if (!input.source || input.source.status === "unconfigured") {
     return waiting("等待授权", "在插件详情选择 Token Monitor 的本机用量文件。", "idle");
@@ -80,20 +92,20 @@ function refresh(input) {
     return waiting("暂时无法读取", "等待下一次用量更新。", "offline");
   }
   const now = Number.isSafeInteger(input.now) ? input.now : Date.now();
-  if (usage?.version !== 1 || !validTokens(usage.totalTokens) || !validTokens(usage.allTimeTokens)
+  if (![1, 2].includes(usage?.version) || !validTokens(usage.totalTokens) || !validTokens(usage.allTimeTokens)
     || !Number.isSafeInteger(usage.observedAt) || usage.observedAt < 0
-    || usage.observedAt > now + 60000) {
+    || usage.observedAt > now + 60000 || usage.observedAt >= 253402214400000) {
     return waiting("等待读取用量", "等待 Token Monitor 刷新本机快照。", "idle");
   }
 
-  const todayKey = new Date(now + OFFSET).toISOString().slice(0, 10);
-  const isToday = usage.day === todayKey;
+  const windowInfo = sourceWindow(usage);
+  const isToday = !!windowInfo && now >= usage.observedAt && now < usage.endsAt;
   const today = isToday ? usage.totalTokens : null;
   const total = usage.allTimeTokens;
   const stale = !isToday || now - usage.observedAt > 15 * 60000;
-  const seen = new Date(usage.observedAt + OFFSET).toISOString();
-  const time = isToday ? seen.slice(11, 16) : seen.slice(5, 16).replace("T", " ");
-  const nodes = [...tile(0, 188, "今日", today, TODAY), ...tile(199, 188, "总计", total, TOTAL)];
+  const localDay = isToday && input.today === usage.day;
+  const dayLabel = isToday ? (localDay ? "今日" : "统计日") + " · " + windowInfo.day : "当日用量";
+  const nodes = [...tile(0, 188, dayLabel, today, TODAY), ...tile(199, 188, "总计", total, TOTAL)];
 
   const tools = isToday && Array.isArray(usage.tools) ? usage.tools
     .filter(tool => typeof tool?.id === "string" && validTokens(tool.tokens) && tool.tokens > 0)
@@ -112,11 +124,13 @@ function refresh(input) {
     nodes.push(text(amount, 384, y, 11, "$text", { align: "right", max_width: 82 }));
   }
   const footerY = tools.length ? 90 + tools.length * 16 : 91;
-  nodes.push(text(stale ? "上次快照 · " + time + "  UTC+8" : "UTC+8 · " + time + " 更新",
-    384, footerY, 9, "$muted", { align: "right", max_width: 235 }));
+  const note = !windowInfo ? "缺少有效统计日，请更新导出工具至快照 v2" :
+    (isToday ? (stale ? "上次快照" : "更新") : (now < usage.observedAt ? "请核对时间" : "已跨日，等待刷新")) +
+    " · " + windowInfo.day + " " + windowInfo.time + " · " + usage.timeZone;
+  nodes.push(text(note, 384, footerY, 10, "$muted", { align: "right", max_width: 380 }));
 
   return {
-    pinned: pinnedCanvas(today, total, stale, input.supports_pinned_primary),
+    pinned: pinnedCanvas(today, total, stale, input.supports_pinned_primary, localDay ? "今" : "日"),
     status: { state: stale ? "paused" : "succeeded", label: "Token 用量" },
     canvas: { height: footerY + 4, nodes }
   };
