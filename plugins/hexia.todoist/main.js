@@ -4,9 +4,12 @@
 //   tasks = 设置里的默认筛选；week = 7 天内；all = 全部未完成
 // 展示：独立状态详情页，返回 {status, storage}。
 //   页面内按钮切换筛选档 / 展开更多，数据来自 storage 里的三档快照，不用等下次联网。
+// 计数：Todoist 单次最多返回 50 条，带 next_cursor 时这只是下限，显示成「至少 N 项」，不翻页。
+// 列表：宿主 statusLayout 最多渲染 8 项（硬限制），一屏最多 8 条；每次联网的第一页最多 50 条
+//   都会缓存在快照里，展开到 8 条后可用「看后面 N 条 / 回到开头」逐屏浏览这些已缓存条目。
 
-var CACHE_VERSION = 2;
-var MAX_CACHE = 20;
+var CACHE_VERSION = 3;
+var MAX_CACHE = 50;
 var MAX_ITEMS = 8;
 var STEP = 3;
 
@@ -205,7 +208,10 @@ function readTasks(src, offMin) {
             var t = taskOf(rows[i], offMin);
             if (t) tasks.push(t);
         }
-        return { tasks: sortTasks(tasks), error: "" };
+        // 带 next_cursor 说明还有下一页：本页条数只当下限，不当总数
+        var more = false;
+        if (json && typeof json === "object" && !Array.isArray(json)) more = !!json.next_cursor;
+        return { tasks: sortTasks(tasks), more: more, seen: rows.length, error: "" };
     }
 
     // 错误正文：{error, error_tag, error_code}
@@ -246,6 +252,48 @@ function unpackTasks(rows) {
     return sortTasks(out);
 }
 
+// 每档快照除了明细还要记元数据，断网沿用时不丢总数：
+//   n 上次同步看到的总条数（m=1 时只是下限）；m 响应带 next_cursor；
+//   t / o 上次同步的今天 / 逾期条数；f=1 这份是断网时沿用的旧数据；
+//   list 最多 MAX_CACHE 条明细，供断网和切档展示
+function makeSnap(tasks, n, more, counts, stale) {
+    return {
+        n: n,
+        m: more ? 1 : 0,
+        t: counts.today,
+        o: counts.overdue,
+        f: stale ? 1 : 0,
+        list: packTasks(tasks)
+    };
+}
+
+function snapOf(raw) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    var n = Number(raw.n);
+    if (!Number.isFinite(n) || n < 0) return null;
+    return {
+        n: Math.floor(n),
+        more: !!raw.m,
+        today: Number(raw.t) || 0,
+        overdue: Number(raw.o) || 0,
+        stale: !!raw.f,
+        tasks: unpackTasks(raw.list)
+    };
+}
+
+function pageFromSnap(snap) {
+    if (!snap) return null;
+    return {
+        tasks: snap.tasks,
+        n: snap.n,
+        more: snap.more,
+        today: snap.today,
+        overdue: snap.overdue,
+        stale: snap.stale,
+        cached: snap.tasks.length
+    };
+}
+
 function tabOf(input) {
     var n = Number(input && input.storage && input.storage.tab);
     if (!Number.isFinite(n)) return TAB_TASKS;
@@ -257,6 +305,33 @@ function moreOf(input) {
     var n = Number(input && input.storage && input.storage.more);
     if (!Number.isFinite(n) || n < 0) return 0;
     return Math.min(Math.floor(n), MAX_ITEMS);
+}
+
+function offOf(input) {
+    var n = Number(input && input.storage && input.storage.off);
+    if (!Number.isFinite(n) || n < 0) return 0;
+    return Math.min(Math.floor(n), MAX_CACHE);
+}
+
+function maxOf(settings, more) {
+    return Math.min(MAX_ITEMS, settings.max + more);
+}
+
+// 单屏窗口起点：只能落在已缓存条目内，尾部不越界（最后一屏贴齐末尾）
+function normOff(off, cached, max) {
+    if (cached <= max) return 0;
+    var last = cached - max;
+    if (off < 0) return 0;
+    return off > last ? last : off;
+}
+
+// 下一屏起点；走到末尾后回到开头，循环浏览
+function nextOff(off, cached, max) {
+    if (cached <= max) return 0;
+    var last = cached - max;
+    var nxt = off + max;
+    if (nxt > last) nxt = last;
+    return nxt === off ? 0 : nxt;
 }
 
 // ── 状态页 ──────────────────────────────────────────────────
@@ -294,11 +369,11 @@ function countsOf(tasks, todayNum) {
 
 // list 组件：每项前一个空选框；授权了本机应用就点行启动程序，否则打开该任务的网页
 // 颜色点：逾期红、今天蓝、以后灰
-function listOf(tasks, todayNum, max, appId) {
+function listOf(tasks, todayNum, start, max, appId) {
     var out = [];
-    var show = Math.min(tasks.length, max, MAX_ITEMS);
+    var show = Math.min(tasks.length - start, max, MAX_ITEMS);
     for (var i = 0; i < show; i++) {
-        var t = tasks[i];
+        var t = tasks[start + i];
         var n = dayNum(t.day);
         var item = { label: "□ " + clip(t.content, 26) };
         var detail = detailOf(t, todayNum);
@@ -319,7 +394,7 @@ function tabButtonLabel(tab) {
     return "看默认";
 }
 
-function actionsOf(tab, more, total, max, auth, appId) {
+function actionsOf(tab, off, total, cached, max, auth, appId) {
     if (auth) {
         return [
             { id: "open-token", label: "令牌设置", open: URL_TOKEN },
@@ -327,42 +402,68 @@ function actionsOf(tab, more, total, max, auth, appId) {
         ];
     }
     var list = [{ id: "tab", label: tabButtonLabel(tab) }];
-    if (total > max) list.push({ id: "more", label: "再看 3 条" });
+    if (max < MAX_ITEMS && total > max) {
+        list.push({ id: "more", label: "再看 3 条" });
+    } else if (max >= MAX_ITEMS && cached > max) {
+        var nxt = nextOff(off, cached, max);
+        if (nxt === 0) list.push({ id: "next", label: "回到开头" });
+        else {
+            var fresh = Math.min(nxt + max, cached) - Math.min(off + max, cached);
+            // 宿主限制按钮名 1–6 字：不带空格写作「看后面8条」（fresh 最多 8，共 5 字）
+            list.push({ id: "next", label: "看后面" + fresh + "条" });
+        }
+    }
     list.push(openButton(appId));
     return list.slice(0, 3);
 }
 
-// 标题行：把统计、隐藏条数、倒计时压成一行，省掉独立的摘要行
-function headOf(settings, tasks, todayNum, tab, shown, stale) {
-    var counts = countsOf(tasks, todayNum);
+// 标题行：把总数、统计、位置/隐藏条数、倒计时压成一行，省掉独立的摘要行
+// 有下一页时 n 只是下限：写「至少 N 项」/「N+」；断网沿用旧快照写「缓存」
+// 翻屏到后面时写「第 9–16 项」代替「另 N 项」
+function headOf(settings, page, todayNum, tab, off, shown, stale) {
+    var plus = page.more ? "+" : "";
     var parts = [];
-    parts.push(stale ? "缓存 " + tasks.length + " 项" : tasks.length + " 项待办");
+    if (stale) parts.push(page.more ? "缓存 " + page.n + "+ 项" : "缓存 " + page.n + " 项");
+    else parts.push(page.more ? "至少 " + page.n + " 项" : page.n + " 项待办");
     if (tab !== TAB_TASKS) parts.push(TABS[tab].name);
-    if (counts.overdue > 0) parts.push("逾期 " + counts.overdue);
-    else parts.push("今天 " + counts.today);
-    if (tasks.length > shown) parts.push("另 " + (tasks.length - shown) + " 项");
+    if (page.overdue > 0) parts.push("逾期 " + page.overdue + plus);
+    else parts.push("今天 " + page.today + plus);
+    if (off > 0) parts.push("第 " + (off + 1) + "–" + (off + shown) + " 项");
+    else if (page.n > shown) parts.push("另 " + (page.n - shown) + plus + " 项");
+    // 倒计时放最后：超过 40 字时先去掉它，位置/隐藏条数保留
     var count = countdownOf(settings.target, todayNum);
     if (count) parts.push(count);
-    return clip(parts.join(" · "), 40);
+    // 宿主限制 label 1–40 字：超了从末尾往前去掉不重要的部分，避免截半个词
+    var label = parts.join(" · ");
+    while (Array.from(label).length > 40 && parts.length > 2) {
+        parts.pop();
+        label = parts.join(" · ");
+    }
+    return clip(label, 40);
 }
 
-function pageOf(settings, tasks, todayNum, tab, more, stale, appId) {
-    var max = Math.min(MAX_ITEMS, settings.max + more);
-    var shown = Math.min(tasks.length, max);
+function pageOf(settings, page, todayNum, tab, more, off, stale, appId) {
+    var tasks = page.tasks;
+    var max = maxOf(settings, more);
+    off = normOff(off, tasks.length, max);
+    var shown = Math.min(tasks.length - off, max);
     var status = {
         state: stale ? "offline" : tasks.length ? "succeeded" : "idle",
-        label: headOf(settings, tasks, todayNum, tab, shown, stale),
-        items: listOf(tasks, todayNum, max, appId),
-        actions: actionsOf(tab, more, tasks.length, max, false, appId)
+        label: headOf(settings, page, todayNum, tab, off, shown, stale),
+        items: listOf(tasks, todayNum, off, max, appId),
+        actions: actionsOf(tab, off, tasks.length, tasks.length, max, false, appId)
     };
     if (!tasks.length) status.label = stale ? "缓存为空" : "没有待办";
-    if (stale) status.alert = "暂时连不上 Todoist，显示上次同步的内容";
+    if (stale) {
+        var only = page.cached < page.n ? "（明细只存了前 " + page.cached + " 条）" : "";
+        status.alert = "暂时连不上 Todoist，显示上次同步的内容" + only;
+    }
     return status;
 }
 
 function errorStatus(code, detail, tab, more, appId) {
     var auth = code === "noToken" || code === "badToken";
-    var base = { actions: actionsOf(tab, more, 0, 0, auth, appId) };
+    var base = { actions: actionsOf(tab, 0, 0, 0, 0, auth, appId) };
     if (code === "noToken") {
         base.state = "paused";
         base.label = "等待授权";
@@ -405,21 +506,27 @@ function errorStatus(code, detail, tab, more, appId) {
 
 // ── 岛上常驻（island.pinned）──────────────────────────────────
 // text 最多 12 字，value 最多 24 字。收起时显示在岛体上，随 refresh 更新。
-function pinnedOf(tasks, todayNum) {
-    if (!tasks.length) return { text: "无待办" };
-    var counts = countsOf(tasks, todayNum);
-    var value = counts.overdue > 0 ? "逾期 " + counts.overdue : counts.today > 0 ? "今天 " + counts.today : "";
-    var out = { text: "待办 " + tasks.length };
+// 总数取快照里的 n；有下一页加「+」，断网沿用旧快照加「·缓存」
+function pinnedOf(page) {
+    if (!page || !page.n) return { text: "无待办" };
+    var plus = page.more ? "+" : "";
+    var text = "待办 " + page.n + plus + (page.stale ? "·缓存" : "");
+    var value = "";
+    if (page.overdue > 0) value = "逾期 " + page.overdue + plus;
+    else if (page.today > 0) value = "今天 " + page.today + plus;
+    var out = { text: clip(text, 12) };
     if (value) out.value = clip(value, 24);
     return out;
 }
 
-function pinnedFrom(pages, todayNum) {
+function pinnedFrom(pages) {
     var page = pages && pages["tasks"];
     if (!page) return null;
-    // 令牌问题不给常驻位显示旧数字
-    if (page.error === "noToken" || page.error === "badToken" || page.error === "missing") return null;
-    return pinnedOf(page.tasks, todayNum);
+    if (!page.n) {
+        // 没有缓存（断网 / 令牌问题）不显示数字；确实同步到 0 条才写「无待办」
+        return page.error ? null : { text: "无待办" };
+    }
+    return pinnedOf(page);
 }
 
 // ── 入口 ────────────────────────────────────────────────────
@@ -429,6 +536,7 @@ function refresh(input) {
     var todayNum = todayNumOf(input);
     var tab = tabOf(input);
     var more = moreOf(input);
+    var off = offOf(input);
 
     var nowMs = Number(input && input.now);
     if (!Number.isFinite(nowMs) || nowMs <= 0) nowMs = Date.now();
@@ -436,45 +544,61 @@ function refresh(input) {
     var old = input && input.storage && typeof input.storage === "object" ? input.storage : null;
     var oldTabs = old && old.v === CACHE_VERSION && old.tabs && typeof old.tabs === "object" ? old.tabs : {};
 
-    var off = tzOffsetOf(input);
-    var tabs = {};
+    var tzOff = tzOffsetOf(input);
+    var tabs = { tasks: null, week: null, all: null };
     var pages = {};
 
     for (var i = 0; i < TABS.length; i++) {
         var key = TABS[i].key;
-        var read = readTasks(sourceOf(input, key), off);
-        var tasks = read.tasks;
-        var previous = unpackTasks(oldTabs[key]);
-        var staleOne = false;
-        // 令牌问题不拿旧快照兜底，免得看起来像正常数据
-        var noFallback = read.error === "noToken" || read.error === "badToken";
-        if (read.error && previous.length && !noFallback) {
-            tasks = previous;
-            staleOne = true;
+        var read = readTasks(sourceOf(input, key), tzOff);
+        var prev = snapOf(oldTabs[key]);
+        // 令牌 / 数据源问题不拿旧快照兜底，免得看起来像正常数据
+        var noFallback = read.error === "noToken" || read.error === "badToken" || read.error === "missing";
+        if (read.error) {
+            if (prev && prev.tasks.length && !noFallback) {
+                // 断网沿用旧快照：总数、计数、明细都留着，并标成缓存
+                tabs[key] = makeSnap(prev.tasks, prev.n, prev.more, prev, true);
+                pages[key] = {
+                    tasks: prev.tasks, n: prev.n, more: prev.more, today: prev.today, overdue: prev.overdue,
+                    stale: true, cached: prev.tasks.length, error: read.error, detail: read.detail
+                };
+            } else {
+                pages[key] = {
+                    tasks: [], n: 0, more: false, today: 0, overdue: 0,
+                    stale: false, cached: 0, error: read.error, detail: read.detail
+                };
+            }
+        } else {
+            var tasks = read.tasks;
+            var n = Number.isFinite(read.seen) ? read.seen : tasks.length;
+            var counts = countsOf(tasks, todayNum);
+            tabs[key] = makeSnap(tasks, n, read.more, counts, false);
+            pages[key] = {
+                tasks: tasks, n: n, more: read.more, today: counts.today, overdue: counts.overdue,
+                stale: false, cached: tasks.length, error: ""
+            };
         }
-        tabs[key] = packTasks(tasks);
-        pages[key] = { tasks: tasks, error: read.error, detail: read.detail, stale: staleOne };
     }
 
     var current = pages[TABS[tab].key];
-    var stale = current.stale || (!!current.error && current.tasks.length > 0);
     var appId = appOf(input);
     var status;
+    off = normOff(off, current.tasks.length, maxOf(settings, more));
     if (current.error && !current.tasks.length) {
         status = errorStatus(current.error, current.detail, tab, more, appId);
     } else {
-        status = pageOf(settings, current.tasks, todayNum, tab, more, stale, appId);
+        status = pageOf(settings, current, todayNum, tab, more, off, current.stale, appId);
     }
 
     // 没有令牌或令牌失效时清掉三档快照，避免旧数据被当成有效结果
     if (current.error === "noToken" || current.error === "badToken") {
-        tabs = { tasks: [], week: [], all: [] };
+        tabs = { tasks: null, week: null, all: null };
     }
 
     var out = {
         status: withNote(status, appId),
-        pinned: pinnedFrom(pages, todayNum),
-        storage: { v: CACHE_VERSION, at: nowMs, day: todayOf(input), tab: tab, more: more, tabs: tabs, app: appId }
+        pinned: pinnedFrom(pages),
+        storage: { v: CACHE_VERSION, at: nowMs, day: todayOf(input), tab: tab, more: more, off: off, tabs: tabs, app: appId }
     };
     return out;
 }
@@ -495,23 +619,34 @@ function action(input) {
                 label: "还没有数据",
                 alert: "等这次联网刷新完成后再点",
                 items: [],
-                actions: actionsOf(TAB_TASKS, 0, 0, 0, false, appId)
+                actions: actionsOf(TAB_TASKS, 0, 0, 0, 0, false, appId)
             }
         };
     }
     var tab = tabOf(input);
     var more = moreOf(input);
-    if (id === "tab") tab = (tab + 1) % TABS.length;
-    else if (id === "more") more = Math.min(more + STEP, MAX_ITEMS);
+    var off = offOf(input);
+    if (id === "tab") {
+        tab = (tab + 1) % TABS.length;
+        off = 0;
+    } else if (id === "more") {
+        more = Math.min(more + STEP, MAX_ITEMS);
+        off = 0;
+    }
 
-    var tasks = unpackTasks(st.tabs && st.tabs[TABS[tab].key]);
-    var status = tasks.length
-        ? pageOf(settings, tasks, todayNum, tab, more, false, appId)
+    var page = pageFromSnap(snapOf(st.tabs && st.tabs[TABS[tab].key]));
+    var tasksPage = pageFromSnap(snapOf(st.tabs && st.tabs[TABS[TAB_TASKS].key]));
+    var tasks = page ? page.tasks : [];
+    var max = maxOf(settings, more);
+    off = normOff(off, tasks.length, max);
+    if (id === "next") off = nextOff(off, tasks.length, max);
+    var status = page && tasks.length
+        ? pageOf(settings, page, todayNum, tab, more, off, page.stale, appId)
         : {
             state: "idle",
             label: "这档没有数据",
             items: [],
-            actions: actionsOf(tab, more, 0, 0, false, appId)
+            actions: actionsOf(tab, 0, 0, 0, 0, false, appId)
         };
 
     var nowMs = Number(input && input.now);
@@ -519,8 +654,8 @@ function action(input) {
 
     var out = {
         status: withNote(status, appId),
-        pinned: pinnedOf(unpackTasks(st.tabs && st.tabs[TABS[TAB_TASKS].key]), todayNum),
-        storage: { v: CACHE_VERSION, at: Number(st.at) || nowMs, day: String(st.day || ""), tab: tab, more: more, tabs: st.tabs, app: appId }
+        pinned: tasksPage ? (tasksPage.n ? pinnedOf(tasksPage) : { text: "无待办" }) : null,
+        storage: { v: CACHE_VERSION, at: Number(st.at) || nowMs, day: String(st.day || ""), tab: tab, more: more, off: off, tabs: st.tabs, app: appId }
     };
     // 点列表行或「打开待办」：宿主按授权记录启动本机程序（路径与命令行都在宿主侧）
     if (id === "launch" && appId) out.launchApp = appId;
