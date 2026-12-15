@@ -29,9 +29,11 @@
     "components": [
       { "type": "state" },
       { "type": "progress", "variant": "bar" },
+      { "type": "summary" },
       { "type": "metrics", "columns": 2 },
       { "type": "canvas" },
       { "type": "list" },
+      { "type": "alert" },
       { "type": "badge" },
       { "type": "text" },
       { "type": "updated_at" }

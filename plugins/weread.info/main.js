@@ -1,5 +1,5 @@
 // 微信读书统计 · 独立状态页 + 待办卡片
-// 数据来自本机桥接服务（loopback 数据源 weread-bridge.ps1），桥接把微信读书
+// 数据来自单独分发的本机桥接服务（loopback 数据源），桥接把微信读书
 // 阅读统计接口转成 JSON：
 // { ok, fetchedAt, weekly / monthly / annually / overall: {
 //     readDays, totalReadTime, dayAverageReadTime, compare,
@@ -29,6 +29,8 @@ function refresh(input) {
 
   let data = null;
   let stale = false;
+  let staleReason = "";
+  let staleKind = "offline";
   if (source.status === "ready") {
     try {
       data = JSON.parse(source.text);
@@ -36,21 +38,38 @@ function refresh(input) {
       data = null;
     }
     if (!data || typeof data !== "object") {
-      return withStorage(errorStatus(label, "取数失败", "桥接返回了无法解析的内容"), storage);
-    }
-    if (data.ok !== true) {
-      return withStorage(errorStatus(label, "取数失败", data.error || "微信读书接口返回错误"), storage);
+      data = cachedData(storage);
+      stale = true;
+      staleReason = "桥接返回内容无法解析";
+      staleKind = "error";
+    } else if (data.ok !== true) {
+      staleReason = cleanReason(data.error || "微信读书接口返回错误");
+      staleKind = isAuthError(staleReason) ? "error" : "offline";
+      data = cachedData(storage);
+      stale = true;
+    } else if (data.refresh_error) {
+      // 桥接保留上次成功数据，并在本次刷新失败时附带 refresh_error。
+      stale = true;
+      staleReason = cleanReason(data.refresh_error);
+      staleKind = isAuthError(staleReason) ? "error" : "offline";
     }
   } else {
-    // 数据源不可用：用上次保存的数据降级显示
-    data = storage && storage.data && storage.data.ok === true ? storage.data : null;
-    if (!data) {
-      return withStorage({
-        status: { state: "offline", label: "桥接服务未连接", summary: "请先启动 weread-bridge.ps1，再等待下一次刷新" },
-        card: label + " · 桥接服务未运行"
-      }, storage);
-    }
+    // 数据源不可用：用上次成功数据降级显示，不把失败响应当成新数据保存。
+    data = cachedData(storage);
     stale = true;
+    staleReason = source.status === "offline" ? "桥接服务未连接" : "数据源暂不可用";
+    staleKind = "offline";
+  }
+  if (!data) {
+    return withStorage({
+      status: {
+        state: staleKind,
+        label: "刷新失败",
+        summary: staleReason,
+        alert: ("刷新失败：" + staleReason + "。首次运行需启动桥接并等待成功取数。").slice(0, 120)
+      },
+      card: label + " · 刷新失败：" + cleanReason(staleReason)
+    }, storage);
   }
 
   const m = data[mode] || {};
@@ -59,12 +78,13 @@ function refresh(input) {
   const daily = mode === "weekly" || mode === "monthly";
 
   // ---------- 状态页 ----------
+  const cacheTime = fmtCacheTime(data.fetchedAt);
   const status = {};
-  status.state = stale ? "offline" : total > 0 ? "running" : "idle";
-  status.label = MODE_NAMES[mode] + " " + fmtDur(total) + (stale ? "（未连接）" : "");
+  status.state = stale ? staleKind : total > 0 ? "running" : "idle";
+  status.label = MODE_NAMES[mode] + " " + fmtDur(total) + (stale ? "（缓存）" : "");
 
   const summary = [];
-  if (stale) summary.push("桥接未连接，显示缓存数据");
+  if (stale) summary.push("刷新失败，显示缓存数据");
   if (days > 0) summary.push("阅读 " + days + " 天");
   const avg = Number(m.dayAverageReadTime) || 0;
   if (avg > 0) summary.push("日均 " + fmtMin(avg) + " 分");
@@ -72,7 +92,11 @@ function refresh(input) {
     const c = Math.round(Number(m.compare) * 100);
     summary.push("较上期 " + (c >= 0 ? "+" : "") + c + "%");
   }
+  if (cacheTime) summary.push("缓存 " + cacheTime);
   if (summary.length) status.summary = summary.join(" · ").slice(0, 120);
+  if (stale) {
+    status.alert = ("刷新失败：" + staleReason + (cacheTime ? "；缓存时间 " + cacheTime : "")).slice(0, 120);
+  }
 
   const goal = Math.max(0, Math.round(Number(settings.goal) || 0));
   // today 是宿主给的本地日期（YYYY-MM-DD），但脚本的 Date 运行在 UTC，不能直接 Date.parse
@@ -124,7 +148,10 @@ function refresh(input) {
   const notes = [];
   if (m.preferTimeWord) notes.push(String(m.preferTimeWord));
   if (m.preferCategoryWord) notes.push(String(m.preferCategoryWord));
-  if (notes.length) status.note = notes.join("，").slice(0, 300);
+  if (stale) notes.push("刷新失败：" + staleReason);
+  if (cacheTime) notes.push("缓存时间：" + cacheTime);
+  if (Number(data.retry_after) > 0) notes.push("桥接预计 " + Math.round(Number(data.retry_after)) + " 秒后重试");
+  if (notes.length) status.note = notes.join("；").slice(0, 300);
 
   if (Number(data.fetchedAt) > 0) status.observed_at = Math.round(Number(data.fetchedAt));
 
@@ -137,9 +164,17 @@ function refresh(input) {
   if (settings["show-top"] === "true" && Array.isArray(m.top) && m.top.length) {
     parts.push("《" + cleanTitle(m.top[0].title, 12) + "》" + fmtDur(m.top[0].readTime));
   }
+  if (stale) {
+    parts.push("缓存 " + (shortCacheTime(data.fetchedAt) || "时间未知") + " · 刷新失败");
+  }
   const card = label + " · " + parts.join(" · ");
 
-  const out = { status: status, card: card, storage: { data: data, today: today } };
+  // 失败时保留上次成功缓存；首次没有缓存但桥接给了可用数据时先把数据存下来。
+  let nextStorage = storage;
+  if (!stale || !cachedData(storage)) {
+    nextStorage = { data: stripTransient(data), today: today };
+  }
+  const out = { status: status, card: card, storage: nextStorage };
   if (canvas) out.canvas = canvas;
   return out;
 }
@@ -295,9 +330,42 @@ function fmtTick(v) {
   return Math.abs(v - Math.round(v)) < 1e-9 ? String(Math.round(v)) : String(Math.round(v * 10) / 10);
 }
 
-function errorStatus(label, title, message) {
-  const text = String(message || "未知错误").trim() || "未知错误";
-  return { status: { state: "error", label: title, summary: text.slice(0, 120) }, card: label + " · " + title };
+function cachedData(storage) {
+  return storage && storage.data && storage.data.ok === true ? storage.data : null;
+}
+
+// 桥接/上游错误文字只保留可读摘要，且不超过状态字段限制。
+function cleanReason(s) {
+  const text = String(s || "").replace(/\s+/g, " ").trim();
+  return (text || "未知刷新错误").slice(0, 100);
+}
+
+function isAuthError(s) {
+  return /401|403|鉴权|授权|unauthor|forbidden/i.test(String(s || ""));
+}
+
+// fetchedAt 是 Unix 秒；QuickJS 按 UTC 运行，这里明确标 UTC，避免误读成本地时间。
+function fmtCacheTime(sec) {
+  const n = Number(sec);
+  if (!(n > 0)) return "";
+  const d = new Date(n * 1000);
+  if (!isFinite(d.getTime())) return "";
+  return d.toISOString().slice(0, 16).replace("T", " ") + " UTC";
+}
+
+function shortCacheTime(sec) {
+  const full = fmtCacheTime(sec);
+  return full ? full.slice(5, 16) : "";
+}
+
+// refresh_error / retry_after 是本次刷新状态，不应写进下次复用的成功缓存。
+function stripTransient(data) {
+  const out = {};
+  for (const k in data) {
+    if (k === "refresh_error" || k === "retry_after") continue;
+    out[k] = data[k];
+  }
+  return out;
 }
 
 function withStorage(out, storage) {
