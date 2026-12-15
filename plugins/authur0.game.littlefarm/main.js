@@ -101,7 +101,7 @@ function itemName(G, key) {
 
 /* ---------------- 内容表（未注入 data 时的降级镜像） ---------------- */
 var FALLBACK = {
-  meta: { name: "岛上放置：小牧场", content_version: 1, max_plots: 6, max_animals: 6, start_plots: 2, start_animals: 3, start_coins: 120, start_feed: 20, perfect_crystal_chance: 0.5 },
+  meta: { name: "岛上放置：小牧场", content_version: 1, max_plots: 6, max_animals: 6, start_plots: 2, start_animals: 3, start_coins: 120, start_feed: 20, perfect_crystal_chance: 0.5, rush_minutes: 30, bag_start: 30 },
   crops: [
     { id: "luobo", n: "樱桃萝卜", g: "萝", ic: "luobo", c: "#E8705F", m: 8, p: 12, x: 4, l: 1, s: 0, d: 3, r: 0, tip: "长得最快" },
     { id: "xiaomai", n: "金小麦", g: "麦", ic: "xiaomai", c: "#E8B84B", m: 12, p: 18, x: 6, l: 1, s: 0, d: 5, r: 0, tip: "四季可种" },
@@ -175,7 +175,7 @@ function configOf(set, st, input, now) {
   var pMul = pace === "hard" ? 1.3 : 1;
   var gMul = pace === "easy" ? 0.75 : (pace === "hard" ? 1.25 : 1);
   var offMap = { "6h": 6, "24h": 24, "72h": 72, "7d": 168 };
-  var capH = num(offMap[str(set.offline || "24h")], 24) + upLevel(st, "barn") * 12;
+  var capH = num(offMap[str(set.offline || "24h")], 24);
   return {
     pace: pace,
     priceBase: pMul,
@@ -195,7 +195,7 @@ function configOf(set, st, input, now) {
     growTech: 1 - upLevel(st, "water") * 0.08 - upLevel(st, "clock") * 0.06 - upLevel(st, "green") * 0.10,
     priceTech: 1 + upLevel(st, "lab") * 0.05 + upLevel(st, "fert") * 0.08,
     feedTech: 1 + upLevel(st, "lab") * 0.05,
-    bagCap: 200 + upLevel(st, "barn") * 100,
+    bagCap: num(G.meta && G.meta.bag_start, 30) + upLevel(st, "barn") * 10,
     offlineMs: capH * 3600000,
     tz: (input && input.tz && isFinite(input.tz.offset_minutes)) ? input.tz.offset_minutes : 480
   };
@@ -341,6 +341,7 @@ function achValue(st, t) {
     case "visitors": return st.stats.visitors;
     case "rare": return st.stats.rare;
     case "upgrades": return st.stats.upgrades;
+    case "barn": return upLevel(st, "barn");
     case "streak": return st.stats.streak;
     case "perfect": return st.stats.perfect;
     case "crystals": return st.stats.crystals;
@@ -371,9 +372,8 @@ function bagAdd(st, cfg, key, qty, value) {
   b.q += put; b.v += Math.round(unit * put);
   st.bag[key] = b;
   if (put < qty) {
-    var cash = Math.round(unit * (qty - put));
-    st.coins += cash; st.stats.coins += cash;
-    addLog(st, "仓库满，溢出 " + (qty - put) + " 件自动折现 " + fmt(cash) + " 金", st.last_settle);
+    /* 仓库满：不再折现，溢出部分直接丢失，提示升级 */
+    addLog(st, "仓库已满，「" + (key.indexOf("ap_") === 0 ? "" : "") + "」溢出 " + (qty - put) + " 件丢失，去工坊扩建仓库", st.last_settle);
   }
   return put;
 }
@@ -612,16 +612,19 @@ function act(st, id, cfg, env, input, now) {
       checkAch(st, cfg, now);
       return res.msg;
     }
-    /* 未熟：有水晶则催熟，否则提示 */
-    if (st.crystals < 1) return "还没熟，再等 " + Math.max(1, Math.ceil((pend - now) / 60000)) + " 分钟（可用 1 水晶催熟）";
-    st.crystals -= 1;
+    /* 未熟：催熟水晶按剩余时间计算（每 30 分钟 1 水晶，不足按 1 计） */
+    var leftMin = Math.max(1, Math.ceil((pend - now) / 60000));
+    var rushMin = num(G.meta && G.meta.rush_minutes, 30);
+    var rushCost = Math.max(1, Math.ceil(leftMin / rushMin));
+    if (st.crystals < rushCost) return "还没熟，再等 " + leftMin + " 分钟（催熟需 " + rushCost + " 水晶，每 " + rushMin + " 分钟 1 水晶）";
+    st.crystals -= rushCost;
     var cc = byId(G.crops, pp.crop);
     /* 把播种时间前移，使结束时间 = now，作物即刻成熟 */
     var cc_grow = (cc ? cc.m * 60000 * (pp.gm || 1) : pend - pp.at);
     st.plots[idx].at = now - cc_grow;
-    addLog(st, "用 1 枚水晶催熟了「" + (cc ? cc.n : "作物") + "」", now);
+    addLog(st, "用 " + rushCost + " 枚水晶催熟了「" + (cc ? cc.n : "作物") + "」", now);
     res = harvestOne(st, cfg, env, idx, now);
-    return "催熟成功 · " + res.msg;
+    return "催熟成功（-" + rushCost + " 水晶） · " + res.msg;
   }
 
   /* 点击其他区域（空白处）：取消待确认的铲除/更换 */
@@ -809,7 +812,7 @@ var THEMES = {
   /* 结构色用宿主语义令牌，自动跟随岛仔明暗主题；强调色固定为牧场绿。 */
   meadow: { bg: "$bg", card: "$card", ink: "$text", muted: "$muted", line: "$track",
             accent: "#5E9E6B", accent2: "#8FCB9B", track: "$track", gold: "#E0AE3C",
-            warn: "#D9735B", soft: "$card", head: "#3F7D53", crystal: "#7FB8F5" }
+            warn: "#D9735B", danger: "#E0524D", soft: "$card", head: "#3F7D53", crystal: "#7FB8F5" }
 };
 var N = [], P = {};
 
@@ -934,18 +937,19 @@ function drawHeader(st, cfg, env, now) {
   bar(12, 28, 250, 7, st.xp / need, P.accent2);
   text(fmt(st.xp) + "/" + fmt(need), W - 12, 34, 10, P.muted, { align: "right" });
 
+  var bagFull = bagCount(st) >= cfg.bagCap;
   var cells = [
     { x: 8, l: "金币", v: fmt(st.coins), c: P.gold },
     { x: 101, l: "水晶", v: fmt(st.crystals), c: P.crystal },
     { x: 194, l: "饲料", v: fmt(st.feed) + " 份", c: P.accent2 },
-    { x: 287, l: "仓库", v: fmt(bagCount(st)) + " 件/" + fmt(bagValue(st)) + " 金", c: P.warn }
+    { x: 287, l: "仓库", v: bagFull ? fmt(bagCount(st)) + " 件（已满）" : fmt(bagCount(st)) + " 件/" + fmt(bagValue(st)) + " 金", c: bagFull ? P.danger : P.warn }
   ];
   for (var i = 0; i < cells.length; i++) {
     var c = cells[i];
     card(c.x, 44, 90, 24);
     rect(c.x, 44, 3, 24, c.c, { r: 2 });
     text(c.l, c.x + 8, 53, 8, P.muted);
-    text(c.v, c.x + 8, 63, 9, P.ink, { weight: 700 });
+    text(c.v, c.x + 8, 63, 9, (bagFull && c.l === "仓库") ? P.danger : P.ink, { weight: 700 });
   }
   var v = byId(G.visitors, st.visitor_id);
   var envTxt = env.season.n + "季 · " + env.weather.n + "天 · " + env.date.slice(5);
@@ -1001,9 +1005,13 @@ function drawFarm(st, cfg, env, now) {
       continue;
     }
     p = st.plots[i];
+    var pendTip = p ? plotEnd(p, G, st, env, cfg) : 0;
+    var tipLeft = p && pendTip > now ? Math.max(1, Math.ceil((pendTip - now) / 60000)) : 0;
+    var tipRushMin = num(G.meta && G.meta.rush_minutes, 30);
+    var tipCost = tipLeft ? Math.max(1, Math.ceil(tipLeft / tipRushMin)) : 0;
     /* 地块主体 hit 先 push（数组靠前），铲除按钮 hit 后 push（靠后），
        宿主命中按正序、后者覆盖前者，铲除按钮才能优先命中 */
-    rowHit(x, y, 57, 62, "plot_" + i, p ? (plotEnd(p, G, st, env, cfg) <= now ? "点击收获" : (st.crystals > 0 ? "点击催熟（1 水晶）" : "还没成熟")) : "在这格播下选中作物");
+    rowHit(x, y, 57, 62, "plot_" + i, p ? (pendTip <= now ? "点击收获" : (st.crystals > 0 ? "点击催熟（" + tipCost + " 水晶）" : "还没成熟，催熟需 " + tipCost + " 水晶")) : "在这格播下选中作物");
     if (!p) {
       rect(x + 8, y + 10, 41, 28, P.track, { r: 4 });
       text("＋", x + 28, y + 30, 16, P.muted, { align: "center" });
@@ -1269,8 +1277,9 @@ function drawFooter(st, cfg, env, now) {
     if (p && plotEnd(p, G, st, env, cfg) <= now) ready++;
   }
   var bq = bagCount(st), bv = bagValue(st);
+  var bagFullF = bq >= cfg.bagCap;
   btn(8, 306, 119, 26, "一键收获", "harvest", ready ? "成熟 " + ready + " 格" : "暂无成熟", ready > 0);
-  btn(133, 306, 119, 26, "出售仓库", "sell", bq ? fmt(bq) + " 件 / " + fmt(bv) + " 金" : "仓库是空的", bq > 0);
+  btn(133, 306, 119, 26, "出售仓库", "sell", bagFullF ? fmt(bq) + " 件（已满）" : (bq ? fmt(bq) + " 件 / " + fmt(bv) + " 金" : "仓库是空的"), bq > 0);
   btn(258, 306, 119, 26, "买饲料", "feed", "40 金 / 20 份 · 现有 " + st.feed, st.coins >= 40);
   rect(8, 336, W - 16, 16, P.soft, { r: 4 });
   text(short(st.last_event, 56), 14, 347, 9, P.ink);
