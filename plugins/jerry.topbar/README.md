@@ -14,10 +14,10 @@
 
 ### 安装桥接程序
 
-1. 从发布页下载桥接安装包 `DaozaiTopBar-Bridge-1.0.0-Windows.zip`：
-   https://github.com/linyuwen201314/xiaotang-daozai-plugins/releases/tag/topbar-bridge-1.0.0
-   直接下载：https://github.com/linyuwen201314/xiaotang-daozai-plugins/releases/download/topbar-bridge-1.0.0/DaozaiTopBar-Bridge-1.0.0-Windows.zip
-   安装包 SHA-256：`97461f955506bb9ee92c1152fb822d29cb63ed667f8f6d4cc2d60b0f96291440`
+1. 从发布页下载桥接安装包 `DaozaiTopBar-Bridge-1.0.1-Windows.zip`：
+   https://github.com/linyuwen201314/xiaotang-daozai-plugins/releases/tag/topbar-bridge-1.0.1
+   直接下载：https://github.com/linyuwen201314/xiaotang-daozai-plugins/releases/download/topbar-bridge-1.0.1/DaozaiTopBar-Bridge-1.0.1-Windows.zip
+   安装包 SHA-256：`ccd50e113a63a551edc06bb29b2f4ab95e4266800af79e55920f82b0f45930af`
    解压到任意文件夹，双击 `setup-bridge.cmd`。脚本会把程序安装到 `%LOCALAPPDATA%\DaozaiTopBar`，停止 48735 端口上的旧后台，启动新后台并开启登录自启。
 2. 回到岛仔：「设置 → 插件 → 已安装 → 顶部菜单栏 → 授权数据源」，授权读取地址 `http://127.0.0.1:48735/status`，以及写入路径 `/enable`、`/disable`。
 3. 打开「设置 → 页面管理 → 状态详情」中的「顶部菜单栏」页面，展开岛仔即可看到。第一版启用后状态页默认出现。

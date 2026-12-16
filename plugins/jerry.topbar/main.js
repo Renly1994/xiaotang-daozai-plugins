@@ -24,7 +24,7 @@ const DEFAULT_NAME = "顶部菜单栏";
 const DEFAULT_TARGET_DATE = "2027-01-01";
 const DEFAULT_WALLPAPER_FOLDER = "C:\\Windows\\Web\\Wallpaper\\Windows";
 const PINNED_ICON = "cloud";
-const BRIDGE_URL = "https://github.com/linyuwen201314/xiaotang-daozai-plugins/releases/tag/topbar-bridge-1.0.0";
+const BRIDGE_URL = "https://github.com/linyuwen201314/xiaotang-daozai-plugins/releases/tag/topbar-bridge-1.0.1";
 const NOTE_TEXT = "菜单栏由独立桥接程序 DaozaiTopBar 绘制，插件通过 http://127.0.0.1:48735 控制开关和应用设置。关闭会隐藏菜单栏并归还顶部空间。请先下载并运行桥接安装包（见插件 README），再授权本机地址。修改设置会自动应用，也可点“应用设置”。在插件设置里开启“在岛上常驻显示”后，收起岛仔可看到显示名称和当前状态。";
 const ERROR_TEXT = {
   island_not_found: "没有找到岛仔窗口，请确认岛仔正在运行。",

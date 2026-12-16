@@ -32,7 +32,7 @@ refresh 用时 约 8 ms
 默认输入没有已授权的数据源，输出 `state: "idle"`、`pinned.value: "未连接"`，并提示先运行桥接程序并授权 `http://127.0.0.1:48735/status`。
 
 默认输出中的「安装桥接程序」列表项指向桥接安装包发布页：
-`https://github.com/linyuwen201314/xiaotang-daozai-plugins/releases/tag/topbar-bridge-1.0.0`。
+`https://github.com/linyuwen201314/xiaotang-daozai-plugins/releases/tag/topbar-bridge-1.0.1`。
 
 ### 模拟数据
 
@@ -92,7 +92,8 @@ node ./plugins/jerry.topbar/fixtures/test.cjs
 
 - 源码在 `fixtures/bridge/`，与投稿一起提供，但不进入插件 ZIP（仓库把 `fixtures/` 当开发文件）。
 - 文件：`DaozaiTopBar.ps1`、`TopBarWindow.cs`、`TopBarPopups.cs`、`launch-topbar.vbs`、`bridge.ps1`、`setup.ps1`、`setup-bridge.cmd`、`start-topbar.cmd`、`stop-topbar.cmd`、`enable-startup.cmd`、`disable-startup.cmd`、`README.md`、`LICENSE`。
-- 发布页：`https://github.com/linyuwen201314/xiaotang-daozai-plugins/releases/tag/topbar-bridge-1.0.0`，安装包由 `fixtures/bridge/` 内容生成。
-- 安装包：`DaozaiTopBar-Bridge-1.0.0-Windows.zip`（41,881 字节，SHA-256 `97461f955506bb9ee92c1152fb822d29cb63ed667f8f6d4cc2d60b0f96291440`）。从 ZIP 解压后在临时目录和端口 48739 上再次运行 `setup.ps1` 验证通过（复制、启动、`GET /status` 返回 `ok:true`、`/quit` 停止）。
+- 发布页：`https://github.com/linyuwen201314/xiaotang-daozai-plugins/releases/tag/topbar-bridge-1.0.1`，安装包由 `fixtures/bridge/` 内容生成。
+- 安装包：`DaozaiTopBar-Bridge-1.0.1-Windows.zip`（42,124 字节，SHA-256 `ccd50e113a63a551edc06bb29b2f4ab95e4266800af79e55920f82b0f45930af`）。从 ZIP 解压后在临时目录和端口 48740 上再次运行 `setup.ps1` 验证通过（复制、启动、`GET /status` 返回 `ok:true`、`/quit` 停止）。
+- 安装脚本的登录自启写入用 `Set-ItemProperty`（失败时回退 `reg.exe`），不再对已存在的 `HKCU\...\Run` 键调用 `New-Item`；已在本机实际运行验证自启值写入成功。
 - 桥接程序监听 `127.0.0.1:48735`，支持 `GET /status`、`POST /enable`、`POST /disable`、`POST /quit`；只读取本插件设置记录 `%APPDATA%\Daozai\local-plugins\local-jerry.topbar.json`，并以旧插件 `local-birang.payday.json` 兼容回退。
 - 手动启动/停止方式与登录自启见 `fixtures/bridge/README.md`。

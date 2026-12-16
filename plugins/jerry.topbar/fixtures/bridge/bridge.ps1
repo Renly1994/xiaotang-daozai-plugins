@@ -14,6 +14,16 @@ $quitUrl = 'http://127.0.0.1:48735/quit'
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $runName = 'DaozaiTopBar'
 
+function Set-StartupValue {
+    param([string]$Name, [string]$Value)
+    try {
+        Set-ItemProperty -Path $runKey -Name $Name -Value $Value -ErrorAction Stop
+    } catch {
+        & reg.exe add 'HKCU\Software\Microsoft\Windows\CurrentVersion\Run' /v $Name /t REG_SZ /d $Value /f | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "设置登录自启失败：$Value" }
+    }
+}
+
 function Test-BridgeRunning {
     try {
         $response = Invoke-WebRequest -Uri $statusUrl -UseBasicParsing -TimeoutSec 2
@@ -67,8 +77,7 @@ function Invoke-Stop {
 
 function Enable-BridgeStartup {
     $command = 'wscript.exe "' + $vbs + '"'
-    New-Item -Path $runKey -Force | Out-Null
-    Set-ItemProperty -Path $runKey -Name $runName -Value $command
+    Set-StartupValue -Name $runName -Value $command
     Write-Host "已开启登录自启：$command"
 }
 

@@ -16,7 +16,7 @@
 ### 一键安装包（推荐）
 
 1. 从发布页下载桥接安装包：
-   https://github.com/linyuwen201314/xiaotang-daozai-plugins/releases/tag/topbar-bridge-1.0.0
+   https://github.com/linyuwen201314/xiaotang-daozai-plugins/releases/tag/topbar-bridge-1.0.1
 2. 解压到任意文件夹，双击 `setup-bridge.cmd`。脚本会把程序安装到 `%LOCALAPPDATA%\DaozaiTopBar`，停止 48735 端口上的旧后台，启动新后台并设置登录自启。
 3. 回到岛仔：「设置 → 插件 → 已安装 → 顶部菜单栏 → 授权数据源」，授权读取地址 `http://127.0.0.1:48735/status`，写入路径 `/enable`、`/disable`。
 4. 在「已安装」启用插件；状态页出现后点「开启」显示菜单栏。

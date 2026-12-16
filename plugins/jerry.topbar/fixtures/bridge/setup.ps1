@@ -25,6 +25,16 @@ $sourceFiles = @(
     'disable-startup.cmd'
 )
 
+function Set-StartupValue {
+    param([string]$Name, [string]$Value)
+    try {
+        Set-ItemProperty -Path $runKey -Name $Name -Value $Value -ErrorAction Stop
+    } catch {
+        & reg.exe add 'HKCU\Software\Microsoft\Windows\CurrentVersion\Run' /v $Name /t REG_SZ /d $Value /f | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "设置登录自启失败：$Value" }
+    }
+}
+
 function Get-TopBarStatus {
     try {
         $response = Invoke-WebRequest -Uri $statusUrl -UseBasicParsing -TimeoutSec 2
@@ -101,8 +111,7 @@ if (-not $started) {
 
 if (-not $NoStartup) {
     $command = 'wscript.exe "' + (Join-Path $InstallDir 'launch-topbar.vbs') + '"'
-    New-Item -Path $runKey -Force | Out-Null
-    Set-ItemProperty -Path $runKey -Name $runName -Value $command
+    Set-StartupValue -Name $runName -Value $command
 }
 
 Write-Host ''
