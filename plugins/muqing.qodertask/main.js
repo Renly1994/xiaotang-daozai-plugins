@@ -1,10 +1,40 @@
-/* MIT，保留目录中的 LICENSE。
- * 岛仔 QuickJS 调用 refresh / action；Node 只读桥接需手动启动、Ctrl+C 停止：
- *   node main.js --bridge
- * 可选 --home <Qoder数据目录> --port <端口>，默认 QODER_HOME 或 ~/.qoder-cn。
- * 只读 projects 下最近 45 天更新的会话 JSONL（合计最多 48 个文件、64 个项目目录），不读取 .auth、settings.json 或 IDE 数据库。
- * 只返回会话标识、项目短名、状态与时间、模型名、Token/credits 统计和完成事件，不返回消息正文、工具参数或完整路径。
- * 预填 http://127.0.0.1:17864/qoder 。只展示任务进度与 Token/credits 用量统计，不展示套餐额度或预算。
+/*!
+ * Qoder 任务监控 (muqing.qodertask) — main.js
+ *
+ * MIT License
+ *
+ * Copyright (c) 2026 muqing
+ * Copyright (c) 2026 小唐的Token and Daozai contributors
+ *   (portions adapted from "yzq.codextask · Codex 任务监控" by 小叶不想敲代码,
+ *    https://github.com/Renly1994/xiaotang-daozai-plugins/tree/main/plugins/yzq.codextask)
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ *
+ * 说明：
+ * - 岛仔 QuickJS 调用 refresh / action；Node 只读桥接需手动启动、Ctrl+C 停止：
+ *     node main.js --bridge [--home <Qoder数据目录>] [--port <端口>] [--token-file <配对凭据文件>]
+ *   默认目录为 QODER_HOME 或 ~/.qoder-cn，默认端口 17864。
+ *   桥接默认要求 Bearer 配对凭据（QODER_BRIDGE_TOKEN 或 ~/.daozai-qoder-bridge/token，首次启动自动生成）；
+ *   岛仔通过 loopbackBearer 授权在 GET/POST 中注入该请求头，未授权的本机请求返回 401。
+ * - 只读 projects 下最近 45 天更新的会话 JSONL（最多 48 个文件、64 个项目目录），不读取 .auth、settings.json 或 IDE 数据库。
+ * - 响应只含会话标识、项目短名、状态与时间、模型名、Token/credits 统计与完成事件；不含消息正文、工具参数或完整路径。
+ * - 预填 http://127.0.0.1:17864/qoder 。只展示任务进度与 Token/credits 用量统计，不展示套餐额度或预算。
  */
 var QODER_URL = "http://127.0.0.1:17864/qoder";
 var QODER_LOGO_PATH = "M0 -7.4C-4.09 -7.4 -7.4 -4.09 -7.4 0C-7.4 4.09 -4.09 7.4 0 7.4C4.09 7.4 7.4 4.09 7.4 0C7.4 -4.09 4.09 -7.4 0 -7.4Z M4.1 4.1L7.9 7.9";
@@ -506,10 +536,13 @@ function brandedPin(alert, model) {
 function renderModule(model) {
     var now = model.now, snapshot = model.snapshot, warning = model.warning, tasks = model.tasks || [], all = model.allTasks || tasks, pin = model.pin, a = readAppearance(model.settings), offline = Boolean(warning), nodes = [];
     var p = a.padding, width = 387 - 2 * p, right = 387 - p, header = Math.max(44, a.titleSize + 18), running = offline ? 0 : all.filter(function (t) { return isRunning(t, now); }).length, completed = all.filter(function (t) { return t.status === 'completed'; }).length;
-    var top = offline ? (snapshot ? '来源离线 · 缓存数据' : '等待连接') : running + ' 运行中 · ' + completed + ' 已完成';
+    var coverage = snapshot && snapshot.coverage ? snapshot.coverage : null;
+    var statsState = snapshot ? (!model.stats || (coverage && coverage.status === 'unavailable') ? 'unavailable' : (coverage && coverage.status === 'partial' ? 'partial' : 'complete')) : 'complete';
+    var unavailable = Boolean(snapshot) && Boolean(coverage) && coverage.status === 'unavailable';
+    var top = offline ? (snapshot ? '来源离线 · 缓存数据' : '等待连接') : unavailable ? '会话目录不可用' : running + ' 运行中 · ' + completed + ' 已完成';
     var summaryWidth = Math.min(96, Math.max(64, width - 265));
     var heading = textNode(model.title || 'Qoder', p + 4, header - 18, a.titleSize, '$text', Math.max(64, width - 172 - summaryWidth - 12)); heading.weight = 700; nodes.push(heading);
-    var summary = textNode(top, right - 168, header - 19, a.detail + 1, offline ? '#F0AC83' : '$muted', summaryWidth); summary.align = 'right'; nodes.push(summary);
+    var summary = textNode(top, right - 168, header - 19, a.detail + 1, offline || unavailable ? '#F0AC83' : '$muted', summaryWidth); summary.align = 'right'; nodes.push(summary);
     nodes.push({ rect: [right - 152, 7, 32, 26], r: 6, fill: '$card', hit: { action: 'bridge-help' }, hover: { hint: '启动步骤与授权地址', fill: '$track' } });
     nodes.push(textNode('桥接', right - 146, header - 20, 10, a.accent, 24));
     nodes.push({ rect: [right - 112, 7, 32, 26], r: 6, fill: '$card', hit: { action: 'edit-style' }, hover: { hint: '尺寸、字号、预览与恢复默认', fill: '$track' } });
@@ -522,13 +555,18 @@ function renderModule(model) {
     if (!snapshot) {
         nodes.push(textNode(model.unconfigured ? '连接 Qoder，开始查看任务与用量' : '暂时无法读取任务与用量', p + 4, header + 30, a.size, '$text', width - 8));
         nodes.push(textNode(QODER_URL, p + 4, header + 64, a.detail + 2, a.accent, width - 8));
-        nodes.push(textNode(model.unconfigured ? '启动本机只读桥接，在插件设置「授权数据源」授权此地址' : warning, p + 4, header + 96, a.detail + 1, '$muted', width - 8));
-        return styleOutput({ status: { state: model.unconfigured ? 'idle' : 'offline', label: model.unconfigured ? '待授权' : '数据源离线', summary: top, note: '运行 node main.js --bridge（便捷脚本见源码 fixtures/bridge），再在插件设置授权预填地址。' }, canvas: { height: Math.min(a.panelHeight, Math.max(160, header + 114)), nodes: nodes }, pinned: pinOutput(0, pin, true, model.title, model.now, a) }, a);
+        nodes.push(textNode(model.unconfigured ? '启动桥接后，在插件设置授权此地址并填写配对凭据' : warning, p + 4, header + 96, a.detail + 1, '$muted', width - 8));
+        return styleOutput({ status: { state: model.unconfigured ? 'idle' : 'offline', label: model.unconfigured ? '待授权' : '数据源离线', summary: top, note: '运行 node main.js --bridge（便捷脚本见源码 fixtures/bridge），再在插件设置授权地址与配对凭据（检查桥接.cmd 可查看）。' }, canvas: { height: Math.min(a.panelHeight, Math.max(160, header + 114)), nodes: nodes }, pinned: pinOutput(0, pin, true, model.title, model.now, a) }, a);
     }
     var y0 = header - 3, pages = model.pages || 1, index = model.taskPage || 0;
-    var sum = model.stats && model.stats.day ? model.stats.day.total : null, sumLabel = '用量统计 ›';
-    if (sum) { if (sum.t > 0) sumLabel = '今日 ' + formatTokens(sum.t) + ' ›'; else if (sum.cr > 0) sumLabel = '今日 ' + formatCredits(sum.cr) + ' 额度 ›'; }
-    uiButton(nodes, sumLabel, 'stats-day', p, y0, 112, 23, false, '查看日、周、月 Token / 额度趋势与项目排行');
+    var sum = model.stats && model.stats.day ? model.stats.day.total : null, partial = statsState === 'partial', sumLabel = '用量统计 ›';
+    if (statsState === 'unavailable') sumLabel = '统计不可用 ›';
+    else if (sum) {
+        if (sum.t > 0) sumLabel = '今日 ' + formatTokens(sum.t) + (partial ? '（部分）' : '') + ' ›';
+        else if (sum.cr > 0) sumLabel = '今日 ' + formatCredits(sum.cr) + (partial ? '（部分）' : '') + ' ›';
+        else if (partial) sumLabel = '用量统计（部分）›';
+    }
+    uiButton(nodes, sumLabel, 'stats-day', p, y0, 140, 23, false, statsState === 'unavailable' ? '统计不可用，查看原因' : '查看日、周、月 Token / 额度趋势与项目排行');
     if (pages > 1) {
         uiButton(nodes, '‹', index > 0 ? 'tasks-prev' : null, right - 109, y0, 29, 23, false, '上一页');
         var pageNumber = textNode((index + 1) + ' / ' + pages, right - 54, y0 + 16, 11, '$muted', 46); pageNumber.align = 'center'; nodes.push(pageNumber);
@@ -544,12 +582,15 @@ function renderModule(model) {
         var close = textNode('×', right - 15, header + 19, 16, '$muted', 20); close.align = 'center'; nodes.push(close);
         header += 34;
     }
-    var content = [], showFooter = Boolean(warning || snapshot.error), footerH = showFooter ? a.detail + 15 : 10;
+    var content = [], coverageNote = '';
+    if (coverage && coverage.status === 'unavailable') coverageNote = '统计数据不可用' + (coverage.reasons && coverage.reasons[0] ? '：' + clean(coverage.reasons[0], 60) : '');
+    else if (coverage && coverage.status === 'partial') coverageNote = '部分数据' + (coverage.reasons && coverage.reasons.length ? '：' + clean(coverage.reasons.join('；'), 80) : '');
+    var footerNote = warning || coverageNote || snapshot.error || '', showFooter = Boolean(footerNote), footerH = showFooter ? a.detail + 15 : 10;
     var rowH = taskRowHeight(a), available = Math.max(rowH, a.panelHeight - header - footerH);
     var taskViewport = tasks.length ? Math.min(rowH * tasks.length, available) : 44;
     var y = header, items = tasks.map(function (t) { var info = taskState(t, now, offline); return { label: clean(taskDisplayName(t), 28), detail: clean(info.text + ' · ' + taskElapsed(t, now, offline) + ' · ' + usageSummary(t.turnUsage, t.usage).detail, 80), state: info.state }; });
     function taskBlock() {
-        if (!tasks.length) { content.push(textNode('暂无运行任务', p + 6, y + 26, a.size, '$muted', width - 12)); y += 44; return; }
+        if (!tasks.length) { content.push(textNode(unavailable ? '无法读取 Qoder 会话目录' : '暂无运行任务', p + 6, y + 26, a.size, '$muted', width - 12)); y += 44; return; }
         var start = y, list = [];
         tasks.forEach(function (t) {
             if (a.card) list.push({ rect: [p, y, width, rowH - a.gap], r: a.radius, fill: '$card' });
@@ -559,17 +600,20 @@ function renderModule(model) {
     }
     taskBlock(); y += 6;
     var metrics = [];
-    if (sum) { if (sum.t > 0) metrics.push({ label: '今日 Token', value: formatTokens(sum.t) }); if (sum.cr > 0) metrics.push({ label: '今日 credits', value: formatCredits(sum.cr) }); }
-    var footer = warning || snapshot.error || '任务可见时每 5 秒刷新';
+    if (statsState !== 'unavailable' && sum) {
+        if (sum.t > 0) metrics.push({ label: '今日 Token' + (partial ? '（部分）' : ''), value: formatTokens(sum.t) });
+        if (sum.cr > 0) metrics.push({ label: '今日 credits' + (partial ? '（部分）' : ''), value: formatCredits(sum.cr) });
+    }
+    var footer = footerNote || '任务可见时每 5 秒刷新';
     if (showFooter) { content.push(textNode(footer, p + 6, y + a.detail + 8, a.detail, '$muted', width - 12)); y += footerH; } else y += 10;
     var height = Math.max(150, Math.min(a.panelHeight, y));
     if (y > a.panelHeight) nodes.push({ id: 'page-content', group: content, clip: [0, header, 387, a.panelHeight - header], scroll: { axis: 'y', content: y - header } });
     else nodes = nodes.concat(content);
-    var output = { status: { state: offline ? 'offline' : running ? 'running' : completed ? 'succeeded' : 'idle',
-            label: offline ? '数据源离线' : running ? '任务运行中' : completed ? '近期任务已完成' : '暂无运行任务',
+    var output = { status: { state: offline ? 'offline' : unavailable ? 'error' : running ? 'running' : completed ? 'succeeded' : 'idle',
+            label: offline ? '数据源离线' : unavailable ? '会话目录不可用' : running ? '任务运行中' : completed ? '近期任务已完成' : '暂无运行任务',
             summary: top, metrics: metrics, items: items, note: clean(footer, 120), observed_at: Math.floor(snapshot.observedAt / 1000) },
         canvas: { height: height, nodes: nodes, binds: model.binds || {} }, pinned: pinOutput(running, pin, offline, model.title, model.now, a) };
-    if (warning || snapshot.error) output.status.alert = clean(warning || snapshot.error, 120);
+    if (warning || coverageNote || snapshot.error) output.status.alert = clean(warning || coverageNote || snapshot.error, 120);
     return styleOutput(output, a);
 }
 function launchControl(nodes, app, y, a) {
@@ -591,24 +635,30 @@ function renderBridgeHelp(model, pinned) {
     line('便捷脚本（启动 / 自启动）见源码 fixtures/bridge 目录', 123, 11, '$muted');
     line('方式二 · 插件设置 → 本机应用授权 → 添加 QoderBridge.exe', 143, 11, '$muted');
     launchControl(nodes, model.app, 153, a);
-    line('授权数据源 · 默认地址已预填', 214, 13);
+    line('授权数据源 · 地址与配对凭据', 214, 13);
     line(QODER_URL, 240, 12, a.accent);
     button('复制地址', 282, 218, 88, { copy: QODER_URL });
-    line('在插件设置「授权数据源」确认完整地址并点授权读取', 264, 11, '$muted');
-    line('数据范围', 292, 13);
-    line('只读 Qoder 本机会话记录里的任务状态与 Token / credits 统计，', 313, 11, '$muted');
-    line('不读取凭据、消息正文，也不展示套餐额度。', 331, 11, '$muted');
-    return styleOutput({ status: { state: 'idle', label: '连接与授权', summary: state, note: '启动后回到「Qoder 任务监控」查看任务；桥接只监听本机。' }, canvas: { height: 356, nodes: nodes }, pinned: pinned }, a);
+    line('在插件设置确认地址，并填写配对凭据（Bearer token）', 264, 11, '$muted');
+    line('配对凭据用 检查桥接.cmd 或桥接启动输出查看，每次请求自动校验', 282, 11, '$muted');
+    line('数据范围', 306, 13);
+    line('只读 Qoder 本机会话统计，不读凭据与消息正文，不展示套餐额度。', 327, 11, '$muted');
+    line('撤销授权后岛仔停止读取；停止桥接后接口不可访问。', 345, 11, '$muted');
+    return styleOutput({ status: { state: 'idle', label: '连接与授权', summary: state, note: '启动后回到「Qoder 任务监控」查看任务；桥接只监听本机并校验配对凭据。' }, canvas: { height: 358, nodes: nodes }, pinned: pinned }, a);
 }
 function nonNeg(v) { return num(v) && v >= 0 ? v : 0; }
 function sanitizeAgg(raw) { return { t: nonNeg(raw && raw.t), i: nonNeg(raw && raw.i), c: nonNeg(raw && raw.c), o: nonNeg(raw && raw.o), cr: Math.round(nonNeg(raw && raw.cr) * 100) / 100, r: nonNeg(raw && raw.r) }; }
+function sanitizeProjectList(raw) {
+    var list = [];
+    (Array.isArray(raw) ? raw : []).slice(0, 12).forEach(function (p) { if (!p || typeof p !== 'object') return; var o = sanitizeAgg(p); o.name = clean(p.name, 24) || 'Qoder'; list.push(o); });
+    return list;
+}
 function sanitizeBucket(raw, min, max) {
     if (!raw || typeof raw !== 'object' || !Array.isArray(raw.bars)) return null;
     var length = Math.max(min, Math.min(max, raw.bars.length)), bars = [];
     for (var i = 0; i < length; i++) { var b = raw.bars[i]; bars.push(b && typeof b === 'object' ? sanitizeAgg(b) : null); }
-    var projects = [];
-    (Array.isArray(raw.projects) ? raw.projects : []).slice(0, 12).forEach(function (p) { if (!p || typeof p !== 'object') return; var o = sanitizeAgg(p); o.name = clean(p.name, 24) || 'Qoder'; projects.push(o); });
-    return { key: clean(raw.key, 10), bars: bars, total: sanitizeAgg(raw.total), projects: projects };
+    var byTokens = Array.isArray(raw.projectsByTokens) ? raw.projectsByTokens : raw.projects;
+    var byCredits = Array.isArray(raw.projectsByCredits) ? raw.projectsByCredits : raw.projects;
+    return { key: clean(raw.key, 10), bars: bars, total: sanitizeAgg(raw.total), projectsByTokens: sanitizeProjectList(byTokens), projectsByCredits: sanitizeProjectList(byCredits) };
 }
 function sanitizeStats(raw) {
     if (!raw || typeof raw !== 'object') return null;
@@ -616,19 +666,46 @@ function sanitizeStats(raw) {
     if (!day || !week || !month) return null;
     return { day: day, week: week, month: month };
 }
+function sanitizeCoverage(raw) {
+    if (!raw || typeof raw !== 'object') return { status: 'complete', reasons: [], filesMatched: null, filesSelected: null, filesRead: null, truncatedFiles: 0, deferredFiles: 0 };
+    var status = /^(complete|partial|unavailable)$/.test(raw.status) ? raw.status : 'complete', reasons = [];
+    (Array.isArray(raw.reasons) ? raw.reasons : []).slice(0, 4).forEach(function (r) { var t = clean(r, 80); if (t) reasons.push(t); });
+    return { status: status, reasons: reasons,
+        filesMatched: tokenNumber(raw.filesMatched) === null ? null : Math.round(raw.filesMatched),
+        filesSelected: tokenNumber(raw.filesSelected) === null ? null : Math.round(raw.filesSelected),
+        filesRead: tokenNumber(raw.filesRead) === null ? null : Math.round(raw.filesRead),
+        truncatedFiles: nonNeg(raw.truncatedFiles), deferredFiles: nonNeg(raw.deferredFiles) };
+}
 function renderStats(model, stats, period, metric, pinned) {
     var a = readAppearance(model.settings), nodes = [], tabs = ['day', 'week', 'month'], names = ['今日', '本周', '本月'];
+    var coverage = model.coverage || (model.snapshot && model.snapshot.coverage) || null;
+    var statsState = (!stats || coverage && coverage.status === 'unavailable') ? 'unavailable' : (coverage && coverage.status === 'partial' ? 'partial' : 'complete');
+    var partial = statsState === 'partial';
+    function label(value, x, y, size, color, width, align, weight) { var n = textNode(value, x, y, size, color, width); if (align) n.align = align; if (weight) n.weight = weight; nodes.push(n); return n; }
+    function button(action, value, x, y, w, h, selected, size) { nodes.push({ rect: [x, y, w, h], r: 7, fill: selected ? '$track' : '$card', hit: { action: action }, hover: { fill: '$track' } }); label(value, x + w / 2, y + h / 2 + 4, size || 11, selected ? '$accent' : '$text', w - 4, 'center', selected ? 600 : 400); }
+    label('用量统计', 14, 25, 17, '$text', 84, null, 700);
+    if (partial) {
+        nodes.push({ rect: [82, 8, 36, 18], r: 6, fill: '#F0AC83', opacity: 0.16 });
+        label('部分', 100, 21, 10, '#F0AC83', 32, 'center', 600);
+    }
+    button('home', '返回', 320, 6, 53, 26, false);
+    if (statsState === 'unavailable') {
+        var why = coverage && coverage.reasons && coverage.reasons.length ? coverage.reasons.join('；') : '无法读取 Qoder 会话目录或统计数据';
+        nodes.push({ rect: [12, 42, 363, 143], r: 12, fill: '$card' });
+        label('统计不可用', 26, 82, 18, '#F0AC83', 320, null, 600);
+        label(clean(why, 44), 26, 112, 11, '$muted', 320);
+        label('请检查桥接的 Qoder 数据目录（--home）与读取权限后重试。', 26, 140, 11, '$muted', 320);
+        var noteU = '统计不可用 · 点右上角「桥接」查看启动与授权步骤';
+        label(noteU, 16, 346, 10, '$muted', 355);
+        return styleOutput({ status: { state: 'error', label: '统计不可用', summary: clean(why, 100), metrics: [], note: noteU }, canvas: { height: 250, nodes: nodes }, pinned: pinned }, a);
+    }
     if (tabs.indexOf(period) < 0) period = 'day';
     var isCredits = metric === 'credits', data = stats[period], bars = data.bars;
     var total = data.total || { t: 0, i: 0, c: 0, cr: 0, r: 0 }, sums = { t: 0, i: 0, c: 0 }, peak = 0;
     bars.forEach(function (bar) { if (!bar) return; sums.t += bar.t || 0; sums.i += bar.i || 0; sums.c += bar.c || 0; peak = Math.max(peak, isCredits ? (bar.cr || 0) : (bar.t || 0)); });
     var mainValue = isCredits ? (total.cr || 0) : (total.t || 0), number = mainValue > 0 ? (isCredits ? formatCredits(mainValue) : formatTokens(mainValue)) : '—';
     var rate = sums.i > 0 && sums.c <= sums.i ? Math.round(sums.c * 1000 / sums.i) / 10 + '%' : '—';
-    function label(value, x, y, size, color, width, align, weight) { var n = textNode(value, x, y, size, color, width); if (align) n.align = align; if (weight) n.weight = weight; nodes.push(n); return n; }
-    function button(action, value, x, y, w, h, selected, size) { nodes.push({ rect: [x, y, w, h], r: 7, fill: selected ? '$track' : '$card', hit: { action: action }, hover: { fill: '$track' } }); label(value, x + w / 2, y + h / 2 + 4, size || 11, selected ? '$accent' : '$text', w - 4, 'center', selected ? 600 : 400); }
-    label('用量统计', 14, 25, 17, '$text', 92, null, 700);
-    tabs.forEach(function (p, i) { button('stats-' + p, names[i], 102 + i * 52, 6, 48, 26, period === p); });
-    button('home', '返回', 320, 6, 53, 26, false);
+    tabs.forEach(function (p, i) { button('stats-' + p, names[i], 124 + i * 46, 6, 44, 26, period === p); });
     nodes.push({ rect: [12, 42, 363, 143], r: 12, fill: '$card' });
     label(isCredits ? '额度消耗（credits）' : 'Token 消耗', 26, 64, 11, '$muted', 160);
     button('stats-metric-credits', '额度', 277, 48, 42, 22, isCredits, 10);
@@ -636,7 +713,7 @@ function renderStats(model, stats, period, metric, pinned) {
     label(number, 26, 92, 22, '$text', 190, null, 700);
     label('缓存命中率', 361, 64, 11, '$muted', 94, 'right');
     label(rate, 361, 92, 22, '$accent', 94, 'right', 700);
-    label((isCredits ? 'Token ' + formatTokens(total.t || 0) : 'credits ' + formatCredits(total.cr || 0)) + ' · ' + (total.r || 0) + ' 次请求', 26, 111, 10, '$muted', 300);
+    label((isCredits ? 'Token ' + formatTokens(total.t || 0) : 'credits ' + formatCredits(total.cr || 0)) + ' · ' + (total.r || 0) + ' 次请求' + (partial ? ' · 部分数据' : ''), 26, 111, 10, partial ? '#F0AC83' : '$muted', 310);
     function tick(i) { return period === 'day' ? (i < 10 ? '0' : '') + i + ':00' : period === 'week' ? '周' + ('一二三四五六日'[i]) : (i + 1) + '日'; }
     var step = 337 / bars.length, barWidth = Math.min(25, step * 0.68);
     if (peak > 0) {
@@ -648,7 +725,8 @@ function renderStats(model, stats, period, metric, pinned) {
             if (named) label(tick(i), Math.max(41, Math.min(x, 346)), 176, 9, '$muted', 40, 'center');
         });
     } else label('等待桥接统计用量数据', 193, 140, 12, '$muted', 325, 'center');
-    var ranked = data.projects.slice().sort(function (l, r) { return isCredits ? (r.cr || 0) - (l.cr || 0) : (r.t || 0) - (l.t || 0); }).filter(function (row) { return (isCredits ? row.cr : row.t) > 0; }).slice(0, 10);
+    var sourceList = isCredits ? (data.projectsByCredits || []) : (data.projectsByTokens || []);
+    var ranked = sourceList.slice().sort(function (l, r) { return isCredits ? (r.cr || 0) - (l.cr || 0) : (r.t || 0) - (l.t || 0); }).filter(function (row) { return (isCredits ? row.cr : row.t) > 0; }).slice(0, 10);
     label('项目消耗排行', 16, 208, 13, '$text', 178, null, 600);
     label(ranked.length > 4 ? '滚动查看前 ' + ranked.length + ' 个项目' : '按' + (isCredits ? '额度' : ' Token ') + '排序', 371, 208, 10, '$muted', 190, 'right');
     var rows = [];
@@ -661,11 +739,12 @@ function renderStats(model, stats, period, metric, pinned) {
         var v = textNode(isCredits ? formatCredits(value) : formatTokens(value), 370, y, 11, '$text', 77); v.align = 'right'; rows.push(v);
     });
     if (rows.length) { var list = { id: 'stats-rank-' + period, group: rows, clip: [12, 214, 363, 108] }; if (ranked.length > 4) list.scroll = { axis: 'y', content: ranked.length * 27 + 4 }; nodes.push(list); }
-    else label('暂无项目用量记录', 193, 263, 12, '$muted', 320, 'center');
-    var note = '来自本机 Qoder 会话记录的统计 · 额度单位为 credits';
-    label(note, 16, 346, 10, '$muted', 355);
-    return styleOutput({ status: { state: 'idle', label: '用量统计', summary: names[tabs.indexOf(period)] + ' · ' + number + (isCredits ? ' credits' : ' Token'),
-            metrics: [{ label: isCredits ? '额度消耗' : 'Token 消耗', value: number }, { label: '缓存命中率', value: rate }], note: note },
+    else label(partial ? '部分数据中暂无项目用量记录' : '暂无项目用量记录', 193, 263, 12, '$muted', 320, 'center');
+    var reason = coverage && coverage.reasons && coverage.reasons.length ? coverage.reasons.join('；') : '部分会话未纳入统计';
+    var note = partial ? '部分数据：' + clean(reason, 30) : '来自本机 Qoder 会话记录的统计 · 额度单位为 credits';
+    label(note, 16, 346, 10, partial ? '#F0AC83' : '$muted', 355);
+    return styleOutput({ status: { state: 'idle', label: '用量统计' + (partial ? '（部分）' : ''), summary: names[tabs.indexOf(period)] + ' · ' + number + (isCredits ? ' credits' : ' Token') + (partial ? '（部分）' : ''),
+            metrics: [{ label: isCredits ? '额度消耗' : 'Token 消耗', value: number }, { label: '缓存命中率', value: rate }], note: partial ? clean('部分数据：' + reason, 200) : note },
         canvas: { height: 358, nodes: nodes }, pinned: pinned }, a);
 }
 function refresh(input) {
@@ -683,7 +762,7 @@ function renderPlugin(input, isAction) {
             var data = JSON.parse(source.text);
             if (!data || data.schema !== 1 || !Array.isArray(data.tasks) || !num(data.observedAt)) throw new Error('格式');
             if (data.tasks.length > 24 || Math.abs(now - data.observedAt) > 300000) throw new Error('时效');
-            snapshot = { observedAt: data.observedAt, error: clean(data.error, 80), tasks: [], stats: sanitizeStats(data.stats) };
+            snapshot = { observedAt: data.observedAt, error: clean(data.error, 140), tasks: [], stats: sanitizeStats(data.stats), coverage: sanitizeCoverage(data.coverage) };
             data.tasks.forEach(function (t) {
                 if (!t || typeof t.id !== 'string' || !t.id) return;
                 snapshot.tasks.push({ id: clean(t.id, 64), project: clean(t.project, 32) || 'Qoder', status: clean(t.status, 20), updatedAt: num(t.updatedAt) ? t.updatedAt : 0,
@@ -729,7 +808,8 @@ function renderPlugin(input, isAction) {
     var index = Math.max(0, Math.min(pages - 1, (old.taskPage || 0) + (id === 'tasks-next' ? 1 : id === 'tasks-prev' ? -1 : 0)));
     var rows = visible.slice(index * count, (index + 1) * count);
     var model = { now: now, offset: offset, title: title, snapshot: snapshot, warning: warning, unconfigured: unconfigured, app: bridgeApp(input),
-        tasks: rows, allTasks: visible, pin: pin, settings: settings, taskPage: index, pages: pages, metric: metric, stats: snapshot ? snapshot.stats : null, binds: {} };
+        tasks: rows, allTasks: visible, pin: pin, settings: settings, taskPage: index, pages: pages, metric: metric, stats: snapshot ? snapshot.stats : null,
+        coverage: snapshot ? snapshot.coverage : null, binds: {} };
     var completion = snapshot ? completionNotice(old, snapshot, s, now, warning, feed) : null;
     var alerts = alertsFor(model, old, completion, id === 'dismiss-alert');
     model.alert = alerts.active;
@@ -737,7 +817,7 @@ function renderPlugin(input, isAction) {
     var showDonePin = model.alert && model.alert.kind === 'done' && !model.alert.read && !busy && !warning;
     var output = renderModule(model), pinned = output.pinned;
     if (page === 'bridge-help') output = renderBridgeHelp(model, pinned);
-    if (page.indexOf('stats-') === 0 && model.stats) output = renderStats(model, model.stats, page.slice(6), metric, pinned);
+    if (page.indexOf('stats-') === 0 && snapshot) output = renderStats(model, model.stats, page.slice(6), metric, pinned);
     if (page.indexOf('detail-') === 0) {
         var matches = all.filter(function (t) { return t.key === page.slice(7); });
         if (matches.length === 1) output = renderTaskDetail(model, matches[0], pinned);
@@ -763,15 +843,39 @@ function action(input) {
 }
 // Node 分支与 QuickJS 隔离。只有带 --bridge 的 Node 进程会启动服务。
 function startBridge() {
-    var fs = require("node:fs"), path = require("node:path"), os = require("node:os"), http = require("node:http");
+    var fs = require("node:fs"), path = require("node:path"), os = require("node:os"), http = require("node:http"), crypto = require("node:crypto");
     var args = process.argv.slice(2);
     function option(name, fallback) { var i = args.indexOf(name); return i >= 0 ? args[i + 1] : fallback; }
     var root = path.resolve(option("--home", process.env.QODER_HOME || path.join(os.homedir(), ".qoder-cn")));
     var port = Number(option("--port", "17864"));
     if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("端口必须在1024至65535之间");
     var limits = { fileBytes: 64 * 1024 * 1024, scanBytes: 96 * 1024 * 1024, lineBytes: 4 * 1024 * 1024, files: 48, projects: 64, directoryEntries: 4096, recentDays: 45, maxTasks: 24, staleTurnMs: 1800000 };
-    var bridgeVersion = "1.0.0", cache = new Map(), result, lastScan, lastScanAt = Date.now();
+    var bridgeVersion = "1.1.0", cache = new Map(), result, lastScan, lastScanAt = Date.now();
     var projectsRoot = path.join(root, "projects");
+    var tokenFile = path.resolve(option("--token-file", process.env.QODER_BRIDGE_TOKEN_FILE || path.join(os.homedir(), ".daozai-qoder-bridge", "token")));
+    var token = String(process.env.QODER_BRIDGE_TOKEN || "").trim();
+    if (!token) {
+        try { token = fs.readFileSync(tokenFile, "utf8").trim(); } catch (_) {}
+    }
+    if (!token) {
+        token = crypto.randomBytes(24).toString("hex");
+        try {
+            fs.mkdirSync(path.dirname(tokenFile), { recursive: true });
+            fs.writeFileSync(tokenFile, token + "\n", { encoding: "utf8", mode: 0o600 });
+        } catch (e) {
+            console.error("无法写入配对凭据文件：" + tokenFile + "：" + e.message);
+            process.exitCode = 1;
+            return;
+        }
+    }
+    function authorized(req) {
+        var header = req.headers.authorization;
+        if (typeof header !== "string") return false;
+        var match = /^Bearer[ \t]+([^\s]+)[ \t]*$/i.exec(header);
+        if (!match) return false;
+        var got = Buffer.from(match[1], "utf8"), want = Buffer.from(token, "utf8");
+        return got.length === want.length && crypto.timingSafeEqual(got, want);
+    }
     function pad(n) { return (n < 10 ? "0" : "") + n; }
     function dayKey(d) { return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()); }
     function emptyAgg() { return { t: 0, i: 0, c: 0, o: 0, cr: 0, r: 0 }; }
@@ -803,16 +907,17 @@ function startBridge() {
         if (sameFile && prev.size === stat.size && prev.mtime === stat.mtimeMs) return prev;
         var incremental = sameFile && prev.size >= 0 && stat.size > prev.size;
         var allowance = Math.min(limits.fileBytes, limits.scanBytes - budget.bytesRead);
-        function fresh() { return { id: path.basename(file, ".jsonl").slice(-64), project: "Qoder", model: "", status: "unknown", updatedAt: 0, turnOpen: false, turnStartedAt: null, completedAt: null, usage: emptyAgg(), turnUsage: null, usageAt: 0, contextRemainingPct: null, days: {}, hours: {}, badLines: 0, historyComplete: true }; }
+        function fresh() { return { id: path.basename(file, ".jsonl").slice(-64), project: "Qoder", model: "", status: "unknown", updatedAt: 0, turnOpen: false, turnStartedAt: null, completedAt: null, usage: emptyAgg(), turnUsage: null, usageAt: 0, contextRemainingPct: null, days: {}, hours: {}, badLines: 0, historyComplete: true, truncated: false, deferred: false }; }
         var r = incremental ? JSON.parse(JSON.stringify(prev)) : fresh();
         if (allowance === 0) {
             invalidate(r); r.size = incremental ? prev.size : -1; r.mtime = incremental ? prev.mtime : 0;
-            r.ino = stat.ino; r.dev = stat.dev; cache.set(file, r); budget.deferredFiles++; return r;
+            r.ino = stat.ino; r.dev = stat.dev; r.deferred = true; r.truncated = false; cache.set(file, r); return r;
         }
-        var position = incremental ? prev.size : 0, skipLine = incremental && prev.skipLine === true;
+        r.deferred = false;
+        var position = incremental ? prev.size : 0, skipLine = incremental && prev.skipLine === true, truncated = false;
         var carry = incremental ? Buffer.from(prev.pendingBytes || "", "base64") : Buffer.alloc(0);
         if (stat.size - position > allowance) {
-            invalidate(r); position = stat.size - allowance; skipLine = true; carry = Buffer.alloc(0); budget.truncatedFiles++;
+            invalidate(r); position = stat.size - allowance; skipLine = true; carry = Buffer.alloc(0); truncated = true;
         }
         var readIncremental = incremental;
         function consumeLine(line) {
@@ -885,13 +990,19 @@ function startBridge() {
                 }
             }
         } finally { fs.closeSync(fd); }
-        if (position < stat.size) invalidate(r);
-        budget.filesRead++; budget.maxFileBytes = Math.max(budget.maxFileBytes, fileBytes);
+        if (position < stat.size) { invalidate(r); truncated = true; }
+        r.truncated = truncated;
+        budget.maxFileBytes = Math.max(budget.maxFileBytes, fileBytes);
         r.pendingBytes = carry.toString("base64"); r.skipLine = skipLine;
         r.size = position; r.mtime = position === stat.size ? stat.mtimeMs : 0; r.ino = stat.ino; r.dev = stat.dev;
         cache.set(file, r); return r;
     }
-    function buildPayload(records, now, error) {
+    function buildPayload(records, now, error, coverage) {
+        if (coverage.status === "unavailable") {
+            return { schema: 1, bridgeVersion: bridgeVersion, observedAt: now, error: error,
+                completionEpoch: completionEpoch, completionCursor: completionCursor, completions: [],
+                tasks: [], stats: null, coverage: coverage };
+        }
         var today = new Date(now), todayKey = dayKey(today), monthPrefix = today.getFullYear() + "-" + pad(today.getMonth() + 1) + "-";
         var weekday = (today.getDay() + 6) % 7, weekStart = new Date(today.getFullYear(), today.getMonth(), today.getDate() - weekday);
         var daysInMonth = new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate(), weekKeys = [], monthKeys = [], i;
@@ -925,55 +1036,86 @@ function startBridge() {
         tasks = tasks.slice(0, limits.maxTasks);
         function total(keys) { var sum = emptyAgg(); keys.forEach(function (k) { if (dayAggs[k]) addAgg(sum, dayAggs[k]); }); return roundAgg(sum); }
         function series(keys) { return keys.map(function (k) { return dayAggs[k] ? roundAgg(dayAggs[k]) : null; }); }
-        function projectList(map) {
-            return Object.keys(map).map(function (name) { var o = roundAgg(map[name]); o.name = name; return o; })
-                .sort(function (a, b) { return b.r - a.r || b.t - a.t || b.cr - a.cr; }).slice(0, 12);
+        function projectList(map, metric) {
+            var list = Object.keys(map).map(function (name) { var o = roundAgg(map[name]); o.name = name; return o; });
+            if (metric === "credits") list.sort(function (a, b) { return b.cr - a.cr || b.t - a.t || b.r - a.r || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0); });
+            else list.sort(function (a, b) { return b.t - a.t || b.cr - a.cr || b.r - a.r || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0); });
+            return list.slice(0, 12);
         }
         var dayBars = [], todayHours = hourAggs[todayKey] || new Array(24).fill(null);
         for (i = 0; i < 24; i++) dayBars.push(todayHours[i] ? roundAgg(todayHours[i]) : null);
         var stats = {
-            day: { key: todayKey, bars: dayBars, total: total([todayKey]), projects: projectList(projectAggs.day) },
-            week: { key: dayKey(weekStart), bars: series(weekKeys), total: total(weekKeys), projects: projectList(projectAggs.week) },
-            month: { key: todayKey.slice(0, 7), bars: series(monthKeys), total: total(monthKeys), projects: projectList(projectAggs.month) }
+            day: { key: todayKey, bars: dayBars, total: total([todayKey]), projectsByTokens: projectList(projectAggs.day, "tokens"), projectsByCredits: projectList(projectAggs.day, "credits") },
+            week: { key: dayKey(weekStart), bars: series(weekKeys), total: total(weekKeys), projectsByTokens: projectList(projectAggs.week, "tokens"), projectsByCredits: projectList(projectAggs.week, "credits") },
+            month: { key: todayKey.slice(0, 7), bars: series(monthKeys), total: total(monthKeys), projectsByTokens: projectList(projectAggs.month, "tokens"), projectsByCredits: projectList(projectAggs.month, "credits") }
         };
         return { schema: 1, bridgeVersion: bridgeVersion, observedAt: now, error: error,
             completionEpoch: completionEpoch, completionCursor: completionCursor, completions: completions,
-            tasks: tasks, stats: stats };
+            tasks: tasks, stats: stats, coverage: coverage };
     }
     function scan() {
-        var now = Date.now(), files = [], error = "", cutoff = now - limits.recentDays * 86400000;
+        var now = Date.now(), files = [], cutoff = now - limits.recentDays * 86400000, reasons = [], unavailable = false;
         var budget = { bytesRead: 0, maxFileBytes: 0, filesRead: 0, truncatedFiles: 0, deferredFiles: 0, entriesExamined: 0 };
         var projectDirs = [];
         try {
-            fs.readdirSync(projectsRoot, { withFileTypes: true }).forEach(function (entry) {
-                if (projectDirs.length >= limits.projects || budget.entriesExamined >= limits.directoryEntries) return;
+            var rootEntries = fs.readdirSync(projectsRoot, { withFileTypes: true }), dirs = 0;
+            rootEntries.forEach(function (entry) {
                 budget.entriesExamined++;
-                if (entry.isDirectory()) projectDirs.push(path.join(projectsRoot, entry.name));
+                if (!entry.isDirectory()) return;
+                dirs++;
+                if (projectDirs.length < limits.projects) projectDirs.push(path.join(projectsRoot, entry.name));
             });
-        } catch (_) { error = "未找到 Qoder 会话目录，请确认已在本机使用过 Qoder"; }
-        projectDirs.forEach(function (folder) {
-            try {
-                fs.readdirSync(folder, { withFileTypes: true }).forEach(function (entry) {
-                    if (budget.entriesExamined >= limits.directoryEntries) return;
-                    budget.entriesExamined++;
-                    if (!entry.isFile() || !entry.name.endsWith(".jsonl")) return;
-                    var file = path.join(folder, entry.name);
-                    try {
-                        var stat = fs.lstatSync(file);
-                        if (stat.isFile() && !stat.isSymbolicLink() && stat.mtimeMs >= cutoff) files.push({ file: file, stat: stat });
-                    } catch (_) {}
-                });
-            } catch (_) {}
-        });
-        if (budget.entriesExamined >= limits.directoryEntries) error = "目录枚举达到上限，部分会话未扫描";
+            if (dirs > limits.projects) reasons.push("项目目录超过 " + limits.projects + " 个，仅扫描前 " + limits.projects + " 个");
+            if (budget.entriesExamined > limits.directoryEntries) reasons.push("目录枚举达到上限，部分会话未扫描");
+        } catch (_) { unavailable = true; reasons.push("Qoder 会话目录不存在或不可读"); }
+        var unreadableProjects = 0;
+        if (!unavailable) {
+            projectDirs.forEach(function (folder) {
+                try {
+                    fs.readdirSync(folder, { withFileTypes: true }).forEach(function (entry) {
+                        if (budget.entriesExamined >= limits.directoryEntries) return;
+                        budget.entriesExamined++;
+                        if (!entry.isFile() || !entry.name.endsWith(".jsonl")) return;
+                        var file = path.join(folder, entry.name);
+                        try {
+                            var stat = fs.lstatSync(file);
+                            if (stat.isFile() && !stat.isSymbolicLink() && stat.mtimeMs >= cutoff) files.push({ file: file, stat: stat });
+                        } catch (_) {}
+                    });
+                } catch (_) { unreadableProjects++; }
+            });
+            if (unreadableProjects > 0) reasons.push(unreadableProjects + " 个项目目录不可读，部分会话未扫描");
+        }
         files.sort(function (a, b) { return b.stat.mtimeMs - a.stat.mtimeMs; });
-        var selected = files.slice(0, limits.files), records = [];
-        selected.forEach(function (f) { try { records.push(parseFile(f.file, f.stat, budget)); } catch (_) { error = "部分会话记录读取失败，将在下次重试"; } });
-        lastScan = budget; lastScanAt = now;
+        var filesMatched = files.length;
+        if (filesMatched > limits.files) reasons.push("会话文件超过 " + limits.files + " 个，仅统计最近 " + limits.files + " 个");
+        var selected = unavailable ? [] : files.slice(0, limits.files), records = [];
+        selected.forEach(function (f) {
+            try {
+                var rec = parseFile(f.file, f.stat, budget);
+                if (rec.truncated) budget.truncatedFiles++;
+                if (rec.deferred) budget.deferredFiles++;
+                budget.filesRead++;
+                records.push(rec);
+            } catch (_) { reasons.push("部分会话记录读取失败，将在下次重试"); }
+        });
+        if (budget.deferredFiles > 0) reasons.push("扫描预算用完，" + budget.deferredFiles + " 个文件未读取");
+        if (budget.truncatedFiles > 0) reasons.push("部分会话文件较大或扫描预算受限，仅统计末尾部分");
+        var uniqueReasons = reasons.filter(function (r, i) { return reasons.indexOf(r) === i; });
+        var coverage = {
+            status: unavailable ? "unavailable" : uniqueReasons.length ? "partial" : "complete",
+            reasons: uniqueReasons,
+            filesMatched: filesMatched,
+            filesSelected: selected.length,
+            filesRead: budget.filesRead,
+            truncatedFiles: budget.truncatedFiles,
+            deferredFiles: budget.deferredFiles
+        };
+        lastScan = Object.assign({}, budget, { coverage: coverage.status });
         var keep = new Set(selected.map(function (f) { return f.file; }));
         cache.forEach(function (_, key) { if (!keep.has(key)) cache.delete(key); });
-        if (!error && budget.truncatedFiles > 0) error = "部分会话文件较大，仅统计末尾部分";
-        result = buildPayload(records, now, error);
+        result = buildPayload(records, now, uniqueReasons.join("；"), coverage);
+        lastScanAt = Date.now();
     }
     scan();
     // 文件变动触发采集；1秒轮询兜底。请求时再按需检查，避免双重轮询延迟。
@@ -989,16 +1131,33 @@ function startBridge() {
     } catch (_) {}
     var timer = setInterval(update, 1000);
     var server = http.createServer(function (req, res) {
-        // 禁止网页跨域读取；固定Host防止DNS rebinding。不开放任何写接口。
+        // 禁止网页跨域读取；固定 Host 防止 DNS rebinding；再校验岛仔授权后注入的配对凭据。
         if (req.headers.origin || req.headers.host !== "127.0.0.1:" + port) { res.writeHead(403); res.end(); return; }
-        if (req.method === "GET" && req.url === "/health") { res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" }); res.end(JSON.stringify({ service: "daozai-qoder-bridge", version: bridgeVersion, limits: limits, scan: lastScan, endpoint: "http://127.0.0.1:" + port + "/qoder", pid: process.pid, scanIntervalMs: 1000 })); return; }
+        if (!authorized(req)) {
+            res.writeHead(401, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "WWW-Authenticate": 'Bearer realm="daozai-qoder-bridge"' });
+            res.end('{"error":"unauthorized"}');
+            return;
+        }
+        if (req.method === "GET" && req.url === "/health") {
+            res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+            res.end(JSON.stringify({ service: "daozai-qoder-bridge", version: bridgeVersion, limits: limits, scan: lastScan, endpoint: "http://127.0.0.1:" + port + "/qoder", pid: process.pid, scanIntervalMs: 1000 }));
+            return;
+        }
+        if (req.method === "POST" && req.url === "/ack") {
+            var size = 0, tooBig = false;
+            req.on("data", function (chunk) { size += chunk.length; if (size > 8192) tooBig = true; });
+            req.on("end", function () { if (tooBig) { res.writeHead(413); res.end(); return; } res.writeHead(204, { "Cache-Control": "no-store" }); res.end(); });
+            return;
+        }
         if (req.method !== "GET" || req.url !== "/qoder") { res.writeHead(404); res.end(); return; }
         res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
         if (Date.now() - lastScanAt > 200) update();
         res.end(JSON.stringify(result));
     });
     server.on("error", function (e) { clearInterval(timer); if (scanPending) clearTimeout(scanPending); if (watcher) watcher.close(); console.error("桥接启动失败：" + e.message); process.exitCode = 1; });
-    server.listen(port, "127.0.0.1", function () { console.log("岛仔 Qoder 只读桥接：http://127.0.0.1:" + port + "/qoder\nQoder 目录：" + root + "\nCtrl+C 停止；仅读取本机会话统计，不读取凭据。"); });
+    server.listen(port, "127.0.0.1", function () {
+        console.log("岛仔 Qoder 只读桥接：http://127.0.0.1:" + port + "/qoder\n配对凭据（Bearer token）：" + token + "\n凭据文件：" + tokenFile + "\nQoder 目录：" + root + "\nCtrl+C 停止；仅读取本机会话统计，不读取凭据与消息正文。");
+    });
     function stop() { clearInterval(timer); if (scanPending) clearTimeout(scanPending); if (watcher) watcher.close(); server.close(); }
     process.on("SIGINT", stop); process.on("SIGTERM", stop);
 }

@@ -12,10 +12,26 @@ $lnk = Join-Path $startup "Daozai Qoder Bridge.lnk"
 $endpoint = "http://127.0.0.1:17864/qoder"
 $health = "http://127.0.0.1:17864/health"
 $wscript = Join-Path $env:SystemRoot "System32\wscript.exe"
+if ($env:QODER_BRIDGE_TOKEN_FILE) { $tokenFile = $env:QODER_BRIDGE_TOKEN_FILE } else { $tokenFile = Join-Path $env:USERPROFILE ".daozai-qoder-bridge\token" }
+
+function Get-BridgeToken {
+    if ($env:QODER_BRIDGE_TOKEN) { return [string]$env:QODER_BRIDGE_TOKEN }
+    try {
+        if (Test-Path -LiteralPath $tokenFile) {
+            $t = (Get-Content -LiteralPath $tokenFile -Raw).Trim()
+            if ($t) { return $t }
+        }
+    } catch {
+    }
+    return ""
+}
 
 function Test-Bridge {
     try {
-        $r = Invoke-RestMethod -Uri $health -TimeoutSec 2
+        $token = Get-BridgeToken
+        if (-not $token) { return $false }
+        $headers = @{ Authorization = "Bearer " + $token }
+        $r = Invoke-RestMethod -Uri $health -Headers $headers -TimeoutSec 2
         return ($r.service -eq "daozai-qoder-bridge")
     } catch {
         return $false
@@ -74,7 +90,7 @@ if ($Action -eq "install") {
     } else {
         Start-Process -FilePath $wscript -ArgumentList ('"' + $vbs + '" "' + $node + '"') -WindowStyle Hidden
         $ok = $false
-        for ($i = 0; $i -lt 16; $i++) {
+        for ($i = 0; $i -lt 20; $i++) {
             Start-Sleep -Milliseconds 500
             if (Test-Bridge) { $ok = $true; break }
         }
@@ -85,7 +101,14 @@ if ($Action -eq "install") {
             Write-Output "      Check Node.js and run bridge\启动桥接.cmd once to see errors."
         }
     }
-    Write-Output "Next: authorize http://127.0.0.1:17864/qoder in the plugin settings."
+    $token = Get-BridgeToken
+    if ($token) {
+        Write-Output ("Pairing credential (paste into Daozai authorization): " + $token)
+        Write-Output ("Credential file: " + $tokenFile)
+    } else {
+        Write-Output "Pairing credential file was not created yet. Run bridge\检查桥接.cmd after the bridge starts."
+    }
+    Write-Output "Next: in plugin settings authorize http://127.0.0.1:17864/qoder and enter the pairing credential."
     exit 0
 }
 
@@ -142,7 +165,9 @@ if ($Action -eq "status") {
     } else {
         Write-Output "Autostart: not installed"
     }
-    if (Test-Bridge) { Write-Output "Bridge: running at http://127.0.0.1:17864/qoder" } else { Write-Output "Bridge: not reachable" }
+    if (Test-Bridge) { Write-Output "Bridge: running at http://127.0.0.1:17864/qoder (Bearer credential accepted)" } else { Write-Output "Bridge: not reachable (or credential rejected)" }
+    $token = Get-BridgeToken
+    if ($token) { Write-Output ("Pairing credential: " + $token) } else { Write-Output ("Pairing credential: not found (" + $tokenFile + ")") }
     $procs = @(Get-BridgeProcesses)
     foreach ($p in $procs) { Write-Output ("Process: PID " + $p.ProcessId + " " + $p.CommandLine) }
     exit 0
