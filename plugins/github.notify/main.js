@@ -1159,7 +1159,12 @@ function buildCanvas(state) {
       } else if (state.reposHidden > 0) {
         // 仓库确实有，只是全被屏蔽了，别让用户以为令牌没权限
         nodes.push(text("仓库都被「不监控的仓库」排除了", W / 2, 140, T_TITLE, { align: "center", weight: 700, fill: "$text" }));
-        nodes.push(text("在仓库详情可一键屏蔽，也可在设置名单里统一管理", W / 2, 168, T_META,
+        // 一键屏蔽在插件存储、设置名单在宿主设置，两套互不相通：按能否撤销给不同说明，
+        // 别让用户以为一键屏蔽会回填到设置文本框。
+        const muteHint = state.lastMuted
+          ? "一键屏蔽保存在插件内，点下方可撤销；长期固定请把 owner/repo 填进设置"
+          : "可在仓库详情一键屏蔽（仅存插件内），或把 owner/repo 填进设置名单";
+        nodes.push(text(muteHint, W / 2, 168, T_META,
           { align: "center", fill: "$muted", max_width: W - GUTTER * 4 }));
         if (state.lastMuted) {
           buttonNodes(W / 2 - 72, 188, 144, "撤销最近屏蔽", { action: "unmute-last" },

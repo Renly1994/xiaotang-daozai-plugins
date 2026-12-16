@@ -94,7 +94,7 @@
     },
     {
       "key": "mute_repos",
-      "label": "屏蔽仓库 owner/repo（逗号分隔；也可在仓库详情一键屏蔽）",
+      "label": "固定屏蔽名单 owner/repo（逗号分隔）；仓库页一键屏蔽只存在插件内，不同步到此框",
       "type": "text",
       "default": "-"
     }

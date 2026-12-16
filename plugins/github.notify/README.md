@@ -47,7 +47,7 @@ GitHub 的通知接口只支持**经典令牌**，细粒度令牌（Fine-grained
 - **通知最多显示条数**：1–50，默认 30
 - **仓库最多显示个数**：1–20，默认 8
 - **仓库动态 · 弹提醒**：默认开。关掉后列表里仍然标绿，只是不再弹系统通知
-- **不监控的仓库**：填 `owner/repo`，多个用逗号、顿号或空白分隔（如 `urJackson/xiaotang-daozai-plugins, foo/bar`）。默认 `-` 表示不过滤；也可以在「仓库详情」里点「屏蔽此仓库」，一键屏蔽的名单保存在插件存储中，与本设置合并生效，并可在屏蔽后立即撤销。只影响「仓库」栏的列表、仓库计数和仓库增量提醒，**这些仓库的通知照常显示、照常计数**（通知是 GitHub 推给你的，不按仓库过滤）。
+- **不监控的仓库**：填 `owner/repo`，多个用逗号、顿号或空白分隔（如 `urJackson/xiaotang-daozai-plugins, foo/bar`）。默认 `-` 表示不过滤；也可以在「仓库详情」里点「屏蔽此仓库」，一键屏蔽的名单**单独保存在插件存储中、不会自动写回本设置文本框**，与本设置合并生效，并可在屏蔽后立即撤销。需要长期固定或跨配置保留时，把 `owner/repo` 手动填进本设置即可。只影响「仓库」栏的列表、仓库计数和仓库增量提醒，**这些仓库的通知照常显示、照常计数**（通知是 GitHub 推给你的，不按仓库过滤）。
 
 内容超出可视区时可用滚轮继续往下看，底栏会提示「向下滚查看更多」。
 
@@ -68,4 +68,4 @@ GitHub 的通知接口只支持**经典令牌**，细粒度令牌（Fine-grained
 - **空权限令牌能读到什么**：GitHub 的公开信息（公开仓库列表、公开仓库的 star/fork 数）任何已认证令牌都能读，不需要 scope，所以只给空权限令牌时「仓库」栏照样会有公开仓库；但通知接口强制要求 `notifications`，没有就是 403。
 - **许可**：MIT，见 `LICENSE`。
 
-开发用的假数据与画布快照脚本不在本目录内（投稿只带 `plugin.json`、`main.js`、`mark.svg`、`cover.png`、`README.md`、`LICENSE`），放在仓库同级的 `github.notify-dev/` 便于复现：`node fixtures/mock-test.cjs` 跑场景演示，`node fixtures/regression-review.cjs` 跑 85 项评审修复与边界回归断言，`node fixtures/regression-assert.cjs` 跑 155 项错误态、去重、增量补发、取数时间存储与审查修复断言（含通知正文不超 120 字、错误类别映射与通知图标），`node fixtures/regression-ux.cjs` 跑 26 项交互断言（分段选栏、详情复制、一键屏蔽 / 撤销、每行悬停详情、无效主按钮与刷新热区已移除、增量胶囊与文字预算），`node fixtures/gen-canvas.cjs` 重新生成画布节点树（fail 非 0 即为回归）。
+开发用的假数据与画布快照脚本不在本目录内（投稿只带 `plugin.json`、`main.js`、`mark.svg`、`cover.png`、`README.md`、`LICENSE`），放在仓库同级的 `github.notify-dev/` 便于复现：`node fixtures/mock-test.cjs` 跑场景演示，`node fixtures/regression-review.cjs` 跑 85 项评审修复与边界回归断言，`node fixtures/regression-assert.cjs` 跑 156 项错误态、去重、增量补发、取数时间存储与审查修复断言（含通知正文不超 120 字、错误类别映射与通知图标），`node fixtures/regression-ux.cjs` 跑 27 项交互断言（分段选栏、详情复制、一键屏蔽 / 撤销、每行悬停详情、无效主按钮与刷新热区已移除、增量胶囊与文字预算），`node fixtures/gen-canvas.cjs` 重新生成画布节点树（fail 非 0 即为回归）。
