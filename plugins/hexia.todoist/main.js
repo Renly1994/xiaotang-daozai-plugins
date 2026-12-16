@@ -208,10 +208,12 @@ function readTasks(src, offMin) {
             var t = taskOf(rows[i], offMin);
             if (t) tasks.push(t);
         }
+        // 非空列表却一条有效任务都解析不出：数据不可用，不能当成 0 条
+        if (rows.length && !tasks.length) return { tasks: [], error: "unusable" };
         // 带 next_cursor 说明还有下一页：本页条数只当下限，不当总数
         var more = false;
         if (json && typeof json === "object" && !Array.isArray(json)) more = !!json.next_cursor;
-        return { tasks: sortTasks(tasks), more: more, seen: rows.length, error: "" };
+        return { tasks: sortTasks(tasks), more: more, seen: tasks.length, error: "" };
     }
 
     // 错误正文：{error, error_tag, error_code}
@@ -256,15 +258,31 @@ function unpackTasks(rows) {
 //   n 上次同步看到的总条数（m=1 时只是下限）；m 响应带 next_cursor；
 //   t / o 上次同步的今天 / 逾期条数；f=1 这份是断网时沿用的旧数据；
 //   list 最多 MAX_CACHE 条明细，供断网和切档展示
-function makeSnap(tasks, n, more, counts, stale) {
+//   d 同步当天日期（跨天后不能把旧的小计当今天）；t/o 为 null 表示小计无法算出
+//   a=1 表示这份缓存是数据不可用（非断网）时保留下来的
+function makeSnap(tasks, n, more, counts, stale, day, data) {
+    var t = counts && counts.today !== null && counts.today !== undefined ? counts.today : null;
+    var o = counts && counts.overdue !== null && counts.overdue !== undefined ? counts.overdue : null;
     return {
         n: n,
         m: more ? 1 : 0,
-        t: counts.today,
-        o: counts.overdue,
+        t: t,
+        o: o,
+        d: day || "",
         f: stale ? 1 : 0,
+        a: data ? 1 : 0,
         list: packTasks(tasks)
     };
+}
+
+function numOrNull(v) {
+    if (v === null || v === undefined || v === "") return null;
+    var n = Number(v);
+    return Number.isFinite(n) ? n : null;
+}
+
+function isDataError(code) {
+    return code === "unusable" || code === "badJson" || code === "api";
 }
 
 function snapOf(raw) {
@@ -274,9 +292,11 @@ function snapOf(raw) {
     return {
         n: Math.floor(n),
         more: !!raw.m,
-        today: Number(raw.t) || 0,
-        overdue: Number(raw.o) || 0,
+        today: numOrNull(raw.t),
+        overdue: numOrNull(raw.o),
+        day: typeof raw.d === "string" ? raw.d : "",
         stale: !!raw.f,
+        data: !!raw.a,
         tasks: unpackTasks(raw.list)
     };
 }
@@ -289,9 +309,33 @@ function pageFromSnap(snap) {
         more: snap.more,
         today: snap.today,
         overdue: snap.overdue,
+        day: snap.day,
         stale: snap.stale,
+        data: snap.data,
         cached: snap.tasks.length
     };
+}
+
+// 小计按「当前是哪一天」算：同步当天直接用快照；跨了天且明细完整（缓存条数不少于总数）就按明细重算，
+// 明细不全（如老版本只存了前 20 条）则返回 null，界面不显示今天/逾期
+function countsAfterDay(tasks, n, day, dayStr, todayNum, today, overdue) {
+    if (day === dayStr && today !== null && overdue !== null) {
+        return { today: today, overdue: overdue };
+    }
+    if (tasks.length >= n) return countsOf(tasks, todayNum);
+    return { today: null, overdue: null };
+}
+
+function adjustPageCounts(page, dayStr, todayNum) {
+    if (!page) return page;
+    var c = countsAfterDay(page.tasks, page.n, page.day, dayStr, todayNum, page.today, page.overdue);
+    page.today = c.today;
+    page.overdue = c.overdue;
+    return page;
+}
+
+function countsKnown(page) {
+    return page.today !== null && page.today !== undefined && page.overdue !== null && page.overdue !== undefined;
 }
 
 function tabOf(input) {
@@ -426,8 +470,10 @@ function headOf(settings, page, todayNum, tab, off, shown, stale) {
     if (stale) parts.push(page.more ? "缓存 " + page.n + "+ 项" : "缓存 " + page.n + " 项");
     else parts.push(page.more ? "至少 " + page.n + " 项" : page.n + " 项待办");
     if (tab !== TAB_TASKS) parts.push(TABS[tab].name);
-    if (page.overdue > 0) parts.push("逾期 " + page.overdue + plus);
-    else parts.push("今天 " + page.today + plus);
+    if (countsKnown(page)) {
+        if (page.overdue > 0) parts.push("逾期 " + page.overdue + plus);
+        else parts.push("今天 " + page.today + plus);
+    }
     if (off > 0) parts.push("第 " + (off + 1) + "–" + (off + shown) + " 项");
     else if (page.n > shown) parts.push("另 " + (page.n - shown) + plus + " 项");
     // 倒计时放最后：超过 40 字时先去掉它，位置/隐藏条数保留
@@ -448,7 +494,7 @@ function pageOf(settings, page, todayNum, tab, more, off, stale, appId) {
     off = normOff(off, tasks.length, max);
     var shown = Math.min(tasks.length - off, max);
     var status = {
-        state: stale ? "offline" : tasks.length ? "succeeded" : "idle",
+        state: stale ? (page.data ? "error" : "offline") : tasks.length ? "succeeded" : "idle",
         label: headOf(settings, page, todayNum, tab, off, shown, stale),
         items: listOf(tasks, todayNum, off, max, appId),
         actions: actionsOf(tab, off, tasks.length, tasks.length, max, false, appId)
@@ -456,7 +502,8 @@ function pageOf(settings, page, todayNum, tab, more, off, stale, appId) {
     if (!tasks.length) status.label = stale ? "缓存为空" : "没有待办";
     if (stale) {
         var only = page.cached < page.n ? "（明细只存了前 " + page.cached + " 条）" : "";
-        status.alert = "暂时连不上 Todoist，显示上次同步的内容" + only;
+        var why = page.data ? "Todoist 返回的数据不可用，显示上次同步的内容" : "暂时连不上 Todoist，显示上次同步的内容";
+        status.alert = why + only;
     }
     return status;
 }
@@ -496,6 +543,10 @@ function errorStatus(code, detail, tab, more, appId) {
         base.state = "offline";
         base.label = "没有返回数据";
         base.alert = "Todoist 返回了空内容，稍后自动重试";
+    } else if (code === "unusable") {
+        base.state = "error";
+        base.label = "数据不可用";
+        base.alert = "Todoist 返回的列表里没有可解析的任务，稍后自动重试";
     } else {
         base.state = "error";
         base.label = "返回格式异常";
@@ -512,7 +563,9 @@ function pinnedOf(page) {
     var plus = page.more ? "+" : "";
     var text = "待办 " + page.n + plus + (page.stale ? "·缓存" : "");
     var value = "";
-    if (page.overdue > 0) value = "逾期 " + page.overdue + plus;
+    if (!countsKnown(page)) {
+        // 跨天后小计算不出：只保留总数，不带今天/逾期小计
+    } else if (page.overdue > 0) value = "逾期 " + page.overdue + plus;
     else if (page.today > 0) value = "今天 " + page.today + plus;
     var out = { text: clip(text, 12) };
     if (value) out.value = clip(value, 24);
@@ -545,6 +598,7 @@ function refresh(input) {
     var oldTabs = old && old.v === CACHE_VERSION && old.tabs && typeof old.tabs === "object" ? old.tabs : {};
 
     var tzOff = tzOffsetOf(input);
+    var todayStr = todayOf(input);
     var tabs = { tasks: null, week: null, all: null };
     var pages = {};
 
@@ -556,26 +610,28 @@ function refresh(input) {
         var noFallback = read.error === "noToken" || read.error === "badToken" || read.error === "missing";
         if (read.error) {
             if (prev && prev.tasks.length && !noFallback) {
-                // 断网沿用旧快照：总数、计数、明细都留着，并标成缓存
-                tabs[key] = makeSnap(prev.tasks, prev.n, prev.more, prev, true);
+                // 断网/数据不可用沿用旧快照：总数、明细留着并标缓存；跨天后小计按明细重算，算不出则留空
+                var counts = countsAfterDay(prev.tasks, prev.n, prev.day, todayStr, todayNum, prev.today, prev.overdue);
+                var data = isDataError(read.error);
+                tabs[key] = makeSnap(prev.tasks, prev.n, prev.more, counts, true, todayStr, data);
                 pages[key] = {
-                    tasks: prev.tasks, n: prev.n, more: prev.more, today: prev.today, overdue: prev.overdue,
-                    stale: true, cached: prev.tasks.length, error: read.error, detail: read.detail
+                    tasks: prev.tasks, n: prev.n, more: prev.more, today: counts.today, overdue: counts.overdue,
+                    day: todayStr, stale: true, data: data, cached: prev.tasks.length, error: read.error, detail: read.detail
                 };
             } else {
                 pages[key] = {
                     tasks: [], n: 0, more: false, today: 0, overdue: 0,
-                    stale: false, cached: 0, error: read.error, detail: read.detail
+                    day: todayStr, stale: false, data: false, cached: 0, error: read.error, detail: read.detail
                 };
             }
         } else {
             var tasks = read.tasks;
-            var n = Number.isFinite(read.seen) ? read.seen : tasks.length;
+            var n = tasks.length;
             var counts = countsOf(tasks, todayNum);
-            tabs[key] = makeSnap(tasks, n, read.more, counts, false);
+            tabs[key] = makeSnap(tasks, n, read.more, counts, false, todayStr, false);
             pages[key] = {
                 tasks: tasks, n: n, more: read.more, today: counts.today, overdue: counts.overdue,
-                stale: false, cached: tasks.length, error: ""
+                day: todayStr, stale: false, data: false, cached: tasks.length, error: ""
             };
         }
     }
@@ -598,7 +654,7 @@ function refresh(input) {
     var out = {
         status: withNote(status, appId),
         pinned: pinnedFrom(pages),
-        storage: { v: CACHE_VERSION, at: nowMs, day: todayOf(input), tab: tab, more: more, off: off, tabs: tabs, app: appId }
+        storage: { v: CACHE_VERSION, at: nowMs, day: todayStr, tab: tab, more: more, off: off, tabs: tabs, app: appId }
     };
     return out;
 }
@@ -634,8 +690,9 @@ function action(input) {
         off = 0;
     }
 
-    var page = pageFromSnap(snapOf(st.tabs && st.tabs[TABS[tab].key]));
-    var tasksPage = pageFromSnap(snapOf(st.tabs && st.tabs[TABS[TAB_TASKS].key]));
+    var todayStr = todayOf(input);
+    var page = adjustPageCounts(pageFromSnap(snapOf(st.tabs && st.tabs[TABS[tab].key])), todayStr, todayNum);
+    var tasksPage = adjustPageCounts(pageFromSnap(snapOf(st.tabs && st.tabs[TABS[TAB_TASKS].key])), todayStr, todayNum);
     var tasks = page ? page.tasks : [];
     var max = maxOf(settings, more);
     off = normOff(off, tasks.length, max);
