@@ -1,0 +1,217 @@
+{
+  "id": "jerry.topbar",
+  "name": "顶部菜单栏",
+  "titleAccent": "菜单栏",
+  "navigationIcon": {
+    "path": "M3 4H21V8H3Z M3 11H10V20H3Z M13 11H21V20H13Z",
+    "background": "#3B82F6"
+  },
+  "author": "Jerry",
+  "version": "1.0.0",
+  "api": 1,
+  "runtime": "js",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "status",
+  "capabilities": [
+    "status.page",
+    "action",
+    "browser.open",
+    "settings",
+    "storage",
+    "timer",
+    "island.pinned"
+  ],
+  "dataVersion": 1,
+  "refreshSeconds": 5,
+  "permissions": {
+    "source.read": "loopback",
+    "source.write": "loopback"
+  },
+  "loopbackDefaultUrl": "http://127.0.0.1:48735/status",
+  "writeSources": [
+    {
+      "key": "enable",
+      "path": "/enable"
+    },
+    {
+      "key": "disable",
+      "path": "/disable"
+    }
+  ],
+  "settings": [
+    {
+      "key": "display_name",
+      "label": "显示名称（用于状态页和岛上常驻位）",
+      "type": "text",
+      "default": "顶部菜单栏"
+    },
+    {
+      "key": "target_date",
+      "label": "目标日期（在插件页显示倒计时）",
+      "type": "date",
+      "default": "2027-01-01"
+    },
+    {
+      "key": "bar_style",
+      "label": "菜单栏效果",
+      "type": "choice",
+      "default": "default",
+      "choices": [
+        {
+          "value": "default",
+          "label": "默认"
+        },
+        {
+          "value": "translucent",
+          "label": "半透明"
+        },
+        {
+          "value": "glass_dark",
+          "label": "毛玻璃 · 深"
+        },
+        {
+          "value": "glass_light",
+          "label": "毛玻璃 · 浅"
+        }
+      ]
+    },
+    {
+      "key": "bar_transparency",
+      "label": "菜单栏半透明度（仅半透明/毛玻璃效果）",
+      "type": "number",
+      "default": "30",
+      "min": 0,
+      "max": 100,
+      "step": 1,
+      "unit": "%"
+    },
+    {
+      "key": "bar_frost",
+      "label": "菜单栏磨砂玻璃度（仅半透明/毛玻璃效果）",
+      "type": "number",
+      "default": "0",
+      "min": 0,
+      "max": 100,
+      "step": 1,
+      "unit": "%"
+    },
+    {
+      "key": "avatar_shape",
+      "label": "头像形状",
+      "type": "choice",
+      "default": "circle",
+      "choices": [
+        {
+          "value": "circle",
+          "label": "圆形"
+        },
+        {
+          "value": "rounded",
+          "label": "圆角方形"
+        }
+      ]
+    },
+    {
+      "key": "avatar_path",
+      "label": "头像图片路径（填“默认”使用内置头像）",
+      "type": "text",
+      "default": "默认"
+    },
+    {
+      "key": "show_menus",
+      "label": "显示左侧头像和菜单",
+      "type": "switch",
+      "default": "true"
+    },
+    {
+      "key": "show_clock",
+      "label": "显示时间",
+      "type": "switch",
+      "default": "true"
+    },
+    {
+      "key": "show_date",
+      "label": "显示日期",
+      "type": "switch",
+      "default": "true"
+    },
+    {
+      "key": "show_battery",
+      "label": "显示电池",
+      "type": "switch",
+      "default": "true"
+    },
+    {
+      "key": "show_radio_status",
+      "label": "显示 Wi‑Fi 和蓝牙状态",
+      "type": "switch",
+      "default": "true"
+    },
+    {
+      "key": "show_control_center",
+      "label": "显示快捷控制按钮",
+      "type": "switch",
+      "default": "true"
+    },
+    {
+      "key": "wallpaper_folder",
+      "label": "轮换壁纸文件夹",
+      "type": "text",
+      "default": "C:\\Windows\\Web\\Wallpaper\\Windows"
+    },
+    {
+      "key": "quick_folders",
+      "label": "快速访问文件夹（最多 5 个）",
+      "type": "list",
+      "default": "[]",
+      "maxItems": 5,
+      "item": [
+        {
+          "key": "name",
+          "label": "菜单名称",
+          "type": "text",
+          "default": "文件夹"
+        },
+        {
+          "key": "path",
+          "label": "文件夹路径",
+          "type": "text",
+          "default": "C:\\"
+        }
+      ]
+    }
+  ],
+  "statusLayout": {
+    "components": [
+      {
+        "type": "state"
+      },
+      {
+        "type": "summary"
+      },
+      {
+        "type": "metrics",
+        "columns": 2
+      },
+      {
+        "type": "alert"
+      },
+      {
+        "type": "list"
+      },
+      {
+        "type": "actions"
+      },
+      {
+        "type": "text"
+      }
+    ],
+    "style": {
+      "accent": "#3B82F6",
+      "density": "comfortable",
+      "surface": "card",
+      "emphasis": "normal"
+    }
+  }
+}

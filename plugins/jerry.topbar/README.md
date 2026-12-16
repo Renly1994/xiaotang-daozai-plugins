@@ -1,0 +1,79 @@
+# 顶部菜单栏
+
+## 用途
+
+在 Windows 屏幕顶部显示与岛仔等高的 macOS 风格菜单栏，让最大化窗口、贴靠/半屏窗口和桌面图标排在菜单栏下方；同时在岛仔状态页查看菜单栏开关、高度、效果和当前显示功能，一键开启、关闭或应用设置。
+
+菜单栏左侧有头像和「文件」「编辑」「显示」「前往」「窗口」「帮助」六个菜单，右侧显示 Wi-Fi、蓝牙、电池、快捷控制和日期时间。菜单里的系统操作由本机桥接程序 DaozaiTopBar 完成。
+
+## 启用
+
+安装后在「设置 → 插件 → 已安装」启用。插件本身是岛仔里的状态页、设置和开关；屏幕顶部的菜单栏由独立的本机桥接程序 DaozaiTopBar 绘制，桥接程序不在插件包内，需要另外获取并运行。
+
+本插件按岛仔作者测试版 0.6.77 的插件 SDK 编写，使用独立状态页、回环读写、`island.pinned` 和状态页说明入口 `browser.open`；建议使用 0.6.77 或更新的岛仔。
+
+### 安装桥接程序
+
+1. 从投稿仓库的 `plugins/jerry.topbar/fixtures/bridge/` 取得桥接源码（整个目录一起复制），保存到固定文件夹，例如 `D:\DaozaiTopBar\`：
+   https://github.com/Renly1994/xiaotang-daozai-plugins/tree/main/plugins/jerry.topbar/fixtures/bridge
+2. 双击 `start-topbar.cmd`（或 `launch-topbar.vbs`）启动。需要登录后自动启动时，双击 `enable-startup.cmd`；取消自启双击 `disable-startup.cmd`。日常停止双击 `stop-topbar.cmd`。
+3. 回到岛仔：「设置 → 插件 → 已安装 → 顶部菜单栏 → 授权数据源」，授权读取地址 `http://127.0.0.1:48735/status`，以及写入路径 `/enable`、`/disable`。
+4. 打开「设置 → 页面管理 → 状态详情」中的「顶部菜单栏」页面，展开岛仔即可看到。第一版启用后状态页默认出现。
+
+状态页的「开启」会显示菜单栏并预留顶部空间，「关闭」会隐藏并归还顶部空间；「应用设置」会立即把当前设置 POST 给后台。后台每 2 秒读取本插件的设置，所以通常保存设置后会自动生效。停用插件、关闭状态页或卸载后，岛仔会停止读取和发送数据。
+
+### 需要保持的岛仔设置
+
+`top_bar_on_top=1`（`%APPDATA%\Daozai\settings.txt`）让岛仔保持在菜单栏上方。否则菜单栏占用顶部工作区后，岛仔可能被排到菜单栏下方。建议岛仔停靠在顶部。
+
+### 状态页显示什么
+
+- 菜单栏高度、当前效果、窗口和桌面的位置、已开启显示功能数。
+- 目标日期和倒计时（「目标日期」设置）。
+- 状态页标题和岛上常驻位文字使用「显示名称」设置。
+- 后台未授权、后台离线、找不到岛仔窗口或返回数据异常时会显示对应说明。
+- 状态页提供「安装桥接程序」入口，点击后由岛仔确认目标地址，再交给默认浏览器打开本仓库的桥接说明（`browser.open`，不用于取数）。
+
+### 设置项
+
+| 设置 | 含义 |
+| --- | --- |
+| 显示名称 | 状态页标题和岛上常驻位显示的名称 |
+| 目标日期 | 在状态页显示距离该日期的天数 |
+| 菜单栏效果 | 默认深色 / 半透明 / 毛玻璃 · 深 / 毛玻璃 · 浅 |
+| 菜单栏半透明度、磨砂玻璃度 | 仅半透明和毛玻璃效果生效，0–100% |
+| 头像形状、头像图片路径 | 圆形 / 圆角方形；图片路径或「默认」 |
+| 显示左侧头像和菜单 | 左侧头像与六个菜单的开关 |
+| 显示时间、日期、电池 | 右侧时间、日期、电池的开关 |
+| 显示 Wi-Fi 和蓝牙状态、快捷控制按钮 | 右侧状态项和快捷控制入口的开关 |
+| 轮换壁纸文件夹 | 「显示 → 下一张壁纸」使用的图片文件夹 |
+| 快速访问文件夹 | 最多 5 行，每行包含菜单名称和文件夹路径 |
+
+## 来源与范围
+
+### 数据与权限
+
+- `source.read: loopback`：用户授权后 GET `http://127.0.0.1:48735/status`。读取字段：`enabled、visible、height、islandFound、error、show_menus、show_clock、show_date、show_battery、show_radio_status、show_control_center、bar_style、bar_transparency、bar_frost、avatar_shape`。每次最多读取 128 KiB，请求预算 2 秒。
+- `source.write: loopback`：只在用户点击状态页按钮时 POST。`/enable` 提交当前设置（显示开关、效果、透明度、磨砂、头像形状和路径、壁纸文件夹、快速访问文件夹）；`/disable` 关闭菜单栏。
+- `browser.open`：状态页的「安装桥接程序」列表项使用 `open` 字段，指向本仓库 `plugins/jerry.topbar/fixtures/bridge` 的 HTTPS 页面；只有用户点击并确认后由系统默认浏览器打开，不读取任何网络数据，也不增加联网取数权限。
+- 插件自身不读取本地文件、不发起网络请求，也不直接访问 HTTPS；除用户点击「安装桥接程序」并确认后用默认浏览器打开说明页外，不打开任何外部链接。桥接程序只监听 `127.0.0.1:48735`。
+- 桥接程序每 2 秒读取本插件保存在岛仔本机的设置记录（`%APPDATA%\Daozai\local-plugins\local-jerry.topbar.json`）；找不到时回退读取旧插件 `local-birang.payday.json` 的记录，用于兼容。
+
+### 桥接程序
+
+- 源码在 `fixtures/bridge/`：`DaozaiTopBar.ps1`、`TopBarWindow.cs`、`TopBarPopups.cs`、`launch-topbar.vbs`、`bridge.ps1`、启动/停止/自启 `.cmd`、`README.md` 和 `LICENSE`。`fixtures/` 与 `TESTING.md` 是开发文件，不进入插件 ZIP。
+- 运行环境：Windows 10/11 自带的 Windows PowerShell 5.1 和 .NET Framework 4.x，无需管理员权限。
+- 手动启动：双击 `start-topbar.cmd` 或运行 `launch-topbar.vbs`；手动停止：双击 `stop-topbar.cmd`，它会向 `http://127.0.0.1:48735/quit` 发送退出请求。
+- 后台状态在桥接目录的 `DaozaiTopBar.state.json`，日志在同目录的 `daozai-topbar.log`。
+- 桥接程序实现的功能：Win32 AppBar 预留顶部空间、菜单栏绘制、菜单与弹窗、日历、快捷控制、Wi-Fi/蓝牙无线电、亮度、音量、媒体键、壁纸和深浅色切换等。个别功能依赖硬件和系统接口。
+
+### 已知限制
+
+- 插件不能创建原生窗口、启动进程或直接执行系统操作；它只控制已运行的桥接程序。
+- 菜单栏的六个菜单由桥接程序界面本身响应。当前后台 HTTP 接口只提供 `/status`、`/enable`、`/disable`、`/quit`，插件状态页不能触发菜单项。
+- 回环状态页展开或插件常驻卡片在岛上显示时按 5 秒刷新；两处都不可见或锁屏时，岛仔按至少 60 秒的后台间隔刷新。
+- 「显示名称」用于插件页标题和岛上常驻位；「目标日期」只在插件页显示倒计时；原生菜单栏右侧的日期时间仍是系统当前时间。
+
+### 许可
+
+插件和桥接代码使用 MIT 许可，见 [LICENSE](LICENSE) 与 `fixtures/bridge/LICENSE`。封面由插件作者提供；分发授权以 PR 中作者核对后勾选的声明为准。桥接程序会调用 Windows 的系统接口（AppBar、WinRT 无线电、WMI 亮度、音频、媒体键等），不联网、不上传数据。
