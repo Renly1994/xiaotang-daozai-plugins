@@ -71,7 +71,7 @@ assert.strictEqual(result.storage.lastEnabled, true);
 assert.strictEqual(result.storage.lastHeight, 60);
 assert.ok(result.status.metrics.find(m => m.label === "目标日期").value.includes("还有 9 天"));
 assert.strictEqual(result.status.alert, undefined);
-assert.ok(result.status.items.some(item => item.open && item.open.includes("fixtures/bridge")));
+assert.ok(result.status.items.some(item => item.open && item.open.includes("/releases/tag/topbar-bridge-1.0.0")));
 
 result = plugin.refresh(input({ source: { status: "unconfigured" } }));
 assert.strictEqual(result.status.state, "idle");

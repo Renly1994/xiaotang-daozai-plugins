@@ -13,12 +13,22 @@
 
 ## 安装与启动
 
+### 一键安装包（推荐）
+
+1. 从发布页下载桥接安装包：
+   https://github.com/linyuwen201314/xiaotang-daozai-plugins/releases/tag/topbar-bridge-1.0.0
+2. 解压到任意文件夹，双击 `setup-bridge.cmd`。脚本会把程序安装到 `%LOCALAPPDATA%\DaozaiTopBar`，停止 48735 端口上的旧后台，启动新后台并设置登录自启。
+3. 回到岛仔：「设置 → 插件 → 已安装 → 顶部菜单栏 → 授权数据源」，授权读取地址 `http://127.0.0.1:48735/status`，写入路径 `/enable`、`/disable`。
+4. 在「已安装」启用插件；状态页出现后点「开启」显示菜单栏。
+
+安装后用 `%LOCALAPPDATA%\DaozaiTopBar\stop-topbar.cmd` 停止后台，用 `disable-startup.cmd` 取消登录自启，用 `enable-startup.cmd` 重新开启自启。
+
+### 从源码手动运行
+
 1. 将整个 `fixtures/bridge` 目录复制到一个固定位置，例如 `D:\DaozaiTopBar\`，所有文件放在同一目录。
 2. 双击 `start-topbar.cmd`（等价于运行 `launch-topbar.vbs`）启动后台。
 3. 需要登录 Windows 后自动启动时，双击 `enable-startup.cmd`；取消自启双击 `disable-startup.cmd`。
-4. 确认 `http://127.0.0.1:48735/status` 能返回 JSON。
-5. 回到岛仔：「设置 → 插件 → 已安装 → 顶部菜单栏 → 授权数据源」，授权读取地址 `http://127.0.0.1:48735/status`，写入路径 `/enable`、`/disable`。
-6. 在「已安装」启用插件；状态页出现后点「开启」显示菜单栏。
+4. 确认 `http://127.0.0.1:48735/status` 能返回 JSON，然后按上面的第 3、4 步在岛仔授权并启用。
 
 ## 手动停止
 
@@ -46,6 +56,7 @@
 - `TopBarPopups.cs`：日历、快捷控制面板和自绘下拉菜单。
 - `launch-topbar.vbs`：无控制台窗口启动主程序。
 - `bridge.ps1`、`start-topbar.cmd`、`stop-topbar.cmd`、`enable-startup.cmd`、`disable-startup.cmd`：手动启动、停止和登录自启。
+- `setup.ps1`、`setup-bridge.cmd`：一键安装脚本；复制到固定位置、启动后台并设置登录自启。
 - `DaozaiTopBar.state.json`、`daozai-topbar.log`：首次启动后生成；前者保存开关、菜单栏效果、头像等，后者是运行日志。
 
 ## 来源与许可

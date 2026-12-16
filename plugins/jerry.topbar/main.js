@@ -24,13 +24,13 @@ const DEFAULT_NAME = "顶部菜单栏";
 const DEFAULT_TARGET_DATE = "2027-01-01";
 const DEFAULT_WALLPAPER_FOLDER = "C:\\Windows\\Web\\Wallpaper\\Windows";
 const PINNED_ICON = "cloud";
-const BRIDGE_URL = "https://github.com/Renly1994/xiaotang-daozai-plugins/tree/main/plugins/jerry.topbar/fixtures/bridge";
-const NOTE_TEXT = "菜单栏由独立桥接程序 DaozaiTopBar 绘制，插件通过 http://127.0.0.1:48735 控制开关和应用设置。关闭会隐藏菜单栏并归还顶部空间。桥接源码、安装与启停方法见插件 README 的 fixtures/bridge。修改设置会自动应用，也可点“应用设置”。在插件设置里开启“在岛上常驻显示”后，收起岛仔可看到显示名称和当前状态。";
+const BRIDGE_URL = "https://github.com/linyuwen201314/xiaotang-daozai-plugins/releases/tag/topbar-bridge-1.0.0";
+const NOTE_TEXT = "菜单栏由独立桥接程序 DaozaiTopBar 绘制，插件通过 http://127.0.0.1:48735 控制开关和应用设置。关闭会隐藏菜单栏并归还顶部空间。请先下载并运行桥接安装包（见插件 README），再授权本机地址。修改设置会自动应用，也可点“应用设置”。在插件设置里开启“在岛上常驻显示”后，收起岛仔可看到显示名称和当前状态。";
 const ERROR_TEXT = {
   island_not_found: "没有找到岛仔窗口，请确认岛仔正在运行。",
   monitor_not_found: "无法识别岛仔所在显示器。",
   bar_failed: "菜单栏界面创建失败，请查看小工具日志。",
-  helper_offline: "后台菜单栏程序未运行。请按插件 README 启动桥接程序（launch-topbar.vbs 或 start-topbar.cmd），或重新登录。",
+  helper_offline: "后台菜单栏程序未运行。请按插件 README 运行桥接安装包中的 setup-bridge.cmd，或重新登录。",
   invalid_response: "后台程序返回了无法识别的数据。",
   invalid_action: "这个操作当前不可用。",
   invalid_feature: "菜单栏功能设置无效。",
@@ -278,7 +278,7 @@ function actionsFor(info) {
 function bridgeItems() {
   return [{
     label: "安装桥接程序",
-    detail: "查看桥接源码、启动和停止方法",
+    detail: "下载桥接安装包并查看说明",
     open: BRIDGE_URL
   }];
 }
@@ -355,7 +355,7 @@ function sourceDownStatus(kind, config, storage, nowSeconds) {
   const state = unconfigured ? "idle" : (invalid ? "error" : "offline");
   const summary = unconfigured ? "尚未连接顶部菜单栏后台" : (invalid ? "后台返回了无法识别的数据" : "无法读取顶部菜单栏后台");
   const alertText = unconfigured
-    ? "请先运行桥接程序 DaozaiTopBar，并在插件详情授权本机地址 http://127.0.0.1:48735/status。"
+    ? "请先按 README 安装并运行桥接程序 DaozaiTopBar，再在插件详情授权本机地址 http://127.0.0.1:48735/status。"
     : (invalid ? ERROR_TEXT.invalid_response : ERROR_TEXT.helper_offline);
   const metrics = [
     { label: "后台地址", value: "127.0.0.1:48735" }
