@@ -275,19 +275,37 @@ function num(n) {
 // 通知接口只认经典令牌（notifications 作用域）：细粒度令牌会返回
 // 「Resource not accessible by personal access token」。这条 403 在通知和仓库两个接口都会出现，
 // 所以文案不写死某一个接口，交给画布里的两步指引去说清勾哪个 scope。
+// 限流（含以 403 出现的 rate limit / 风控）：这是暂时状态，绝不能当成撤权去清缓存。
+function isRateLimitText(m) {
+  return /rate limit|too many requests|secondary rate|abuse detection|requests per (hour|minute)|retry-after|请求过于频繁|触发了?限流|访问频率过高/i.test(m);
+}
+// 明确的令牌失效 / 未授权：换令牌前不可能恢复，可以清旧身份数据。
+function isBadTokenText(m) {
+  return /bad credentials|unauthorized|invalid (token|credential|authentication)|token (expired|revoked|invalid)|authentication failed|requires authentication|令牌无效|令牌已过期|未授权/i.test(m);
+}
+// 必须是 GitHub 给出的「具体授权范围 / 资源不可访问 / SSO 未授权」文案。
+// 裸 "forbidden" / 只有状态码不算证据——那可能只是限流或风控，按推断 scope? 处理。
+function isScopeText(m) {
+  return /not accessible by personal access token|resource not accessible|requires?[^\n]{0,40}scope|missing[^\n]{0,30}scope|insufficient[^\n]{0,40}(permission|scope)|does not have[^\n]{0,40}permission|must grant[^\n]{0,30}scope|granted[^\n]{0,20}scope|SAML|single sign-on|权限不足|缺少[^\n]{0,16}权限/i.test(m);
+}
 function friendlyError(msg) {
   const m = String(msg || "");
-  if (/not accessible by personal access token|resource not accessible/i.test(m)) {
+  // 顺序：限流最优先（限流常以 403 出现），再到令牌失效、明确的授权范围问题。
+  if (isRateLimitText(m) || /\b429\b/.test(m)) {
+    return { msg: "请求过于频繁，稍后自动重试，本地列表先保留", kind: "network" };
+  }
+  if (isBadTokenText(m) || /\b401\b/.test(m)) {
+    return { msg: "令牌无效或已过期，请重新授权", kind: "token" };
+  }
+  if (isScopeText(m)) {
     return { msg: "令牌缺少所需权限：经典令牌要勾 notifications（读通知）、repo（读私有仓库）", kind: "scope" };
   }
-  if (/bad credentials/i.test(m)) return { msg: "令牌无效，请检查 GitHub 令牌", kind: "token" };
-  // 宿主有时只回一句状态码（"403 Forbidden" / "HTTP 401"），没有 GitHub 的正文。
-  // 先认 429 / rate limit，再认 401 / 403——限流也会以 403 出现，顺序反了会误判成缺权限。
-  if (/\b429\b|too many requests/i.test(m)) return { msg: "请求过于频繁，稍后再试", kind: "network" };
-  if (/rate limit/i.test(m)) return { msg: "请求过于频繁，稍后再试", kind: "network" };
-  if (/\b401\b|unauthorized/i.test(m)) return { msg: "令牌无效，请检查 GitHub 令牌", kind: "token" };
-  if (/\b403\b|forbidden/i.test(m)) return { msg: "令牌缺少所需权限：经典令牌要勾 notifications（读通知）、repo（读私有仓库）", kind: "scope" };
-  if (/not found/i.test(m)) return { msg: "请求地址不存在", kind: "network" };
+  // 只有 403 / forbidden 状态、没有更具体的正文：可能缺 scope，也可能是暂时限流或风控。
+  // 标成推断的 scope?：可以给权限指引，但不清缓存、不清已见基线、不清上次成功时间，等下一轮重试。
+  if (/\b403\b|forbidden/i.test(m)) {
+    return { msg: "接口暂时拒绝了请求：可能是令牌权限不足（通知需 notifications、仓库需 repo），也可能是暂时限流，稍后自动重试", kind: "scope?" };
+  }
+  if (/\b404\b|not found/i.test(m)) return { msg: "请求地址不存在", kind: "network" };
   return { msg: m, kind: "" };
 }
 // 宿主 0.6.75 起，取数失败会在 source.reason 里给出结构化原因：
@@ -298,15 +316,29 @@ function sourceReason(src) {
   if (!r || typeof r !== "object") return null;
   return { kind: singleLine(r.kind), code: Number(r.code) || 0 };
 }
-function reasonError(r) {
+function reasonError(r, serverMsg) {
   if (!r) return null;
+  const m = String(serverMsg || "");
   if (r.kind === "http_status") {
-    if (r.code === 401) return { msg: "令牌无效或已过期，请重新授权", kind: "token" };
-    // 403 既可能是缺 scope，也可能是暂时限流。两者都建议先看令牌，再等一轮自动重试。
-    if (r.code === 403) return { msg: "令牌缺少所需权限：经典令牌要勾 notifications（读通知）、repo（读私有仓库）；若权限无误则是暂时限流，稍后自动重试", kind: "scope" };
-    if (r.code === 429) return { msg: "请求过于频繁，稍后再试", kind: "network" };
+    // 结构化状态码也要结合响应正文：宿主可能只给 {kind:"http_status",code:403}，
+    // 但限流原因在 message / text 里。顺序与 friendlyError 保持一致。
+    if (r.code === 429 || isRateLimitText(m)) {
+      return { msg: "请求过于频繁，稍后自动重试，本地列表先保留", kind: "network" };
+    }
+    if (r.code === 401 || isBadTokenText(m)) {
+      return { msg: "令牌无效或已过期，请重新授权", kind: "token" };
+    }
+    if (r.code === 403) {
+      // 只有正文明确是授权范围 / 资源不可访问 / 撤权类问题，才按确认 scope 处理（会清旧数据）。
+      if (isScopeText(m)) {
+        return { msg: "令牌缺少所需权限：经典令牌要勾 notifications（读通知）、repo（读私有仓库）", kind: "scope" };
+      }
+      // 其余 403（含无正文、限流文案未被上面截获、风控等）一律是推断 scope?：
+      // 给权限与重试指引，但保留缓存 / 基线 / 成功时间，等宿主下一轮重试。
+      return { msg: "接口暂时拒绝了请求：可能是令牌权限不足（通知需 notifications、仓库需 repo），也可能是暂时限流，稍后自动重试", kind: "scope?" };
+    }
     if (r.code === 404) return { msg: "请求地址不存在", kind: "network" };
-    return { msg: "GitHub 返回 HTTP " + r.code, kind: "network" };
+    return { msg: "GitHub 返回 HTTP " + r.code + "，稍后自动重试", kind: "network" };
   }
   if (/timeout/i.test(r.kind)) return { msg: "请求超时，检查网络或代理", kind: "network" };
   if (/dns|connect|resolve|address/i.test(r.kind)) return { msg: "无法连接 api.github.com，检查网络或代理", kind: "network" };
@@ -500,17 +532,22 @@ function collect(input) {
   } else {
     const p = parseNotifs(nSrc);
     const nMsg = srcMessage(nSrc);
-    const rr = reasonError(sourceReason(nSrc));
+    const serverMsg = p.message || nMsg;
+    const fe = serverMsg ? friendlyError(serverMsg) : null;
+    const rr = reasonError(sourceReason(nSrc), serverMsg);
+    // 具体服务端文案优先于纯状态码推断；两者都没有时才按普通网络抖动兜底。
+    const picked = (fe && fe.kind) ? fe : rr;
     if (p.items.length) {
       allRaw = p.items;
       // 离线但正文里还带着数据：照常展示，同时把宿主给的原因记下来
-      if (rr) { error = rr.msg; errorKind = rr.kind; notifReasoned = true; }
-    } else if (rr) {
-      error = rr.msg; errorKind = rr.kind; notifReasoned = true;
+      if (picked) { error = picked.msg; errorKind = picked.kind; notifReasoned = true; }
+    } else if (picked) {
+      error = picked.msg; errorKind = picked.kind; notifReasoned = true;
+    } else if (fe && fe.msg) {
+      // 有一句看不懂的正文：保留原文案，但不当成「已确认原因」，仍允许另一路反推
+      error = fe.msg; errorKind = "network";
     } else {
-      const fe = friendlyError(p.message || nMsg);
-      error = fe.msg || "网络异常，宿主会自动重试";
-      errorKind = fe.kind || "network";
+      error = "网络异常，宿主会自动重试"; errorKind = "network";
     }
   }
   // 过滤影响列表与系统提醒（关掉的类型不打扰），但不影响 seen 基线：
@@ -565,8 +602,12 @@ function collect(input) {
   } else if (rSrc.status) {
     const p = parseRepos(rSrc);
     repos = p.items;
-    const rr = reasonError(sourceReason(rSrc));
-    if (rr) { repoError = rr.msg; repoErrorKind = rr.kind; repoReasoned = true; }
+    const rMsg = srcMessage(rSrc);
+    const serverMsg = p.message || rMsg;
+    const fe = serverMsg ? friendlyError(serverMsg) : null;
+    const rr = reasonError(sourceReason(rSrc), serverMsg);
+    const picked = (fe && fe.kind) ? fe : rr;
+    if (picked) { repoError = picked.msg; repoErrorKind = picked.kind; repoReasoned = true; }
     else if (!repos.length) { repoError = "网络异常，宿主会自动重试"; repoErrorKind = "network"; }
   }
 
@@ -1037,7 +1078,7 @@ function buildCanvas(state) {
 
   // 品牌块：紫色底 + 包内 GitHub 标识
   nodes.push(rect(GUTTER, 8, 20, 20, 6, ACCENT));
-  nodes.push({ image: "mark.svg", rect: [GUTTER + 3, 11, 14, 14], fit: "contain" });
+  nodes.push({ image: "bell.svg", rect: [GUTTER + 3, 11, 14, 14], fit: "contain" });
   nodes.push(text("GitHub", 38, 22, 12, { weight: 700, fill: "$text" }));
 
   // 头部＝iOS 风格分段控件：滑块带稳定 id，切栏时由宿主补间滑动
@@ -1134,7 +1175,7 @@ function buildCanvas(state) {
     } else {
       // 品牌图标让空态更像一个完整产品，而不是空白报错框
       nodes.push(rect(W / 2 - 20, 78, 40, 40, 11, ACCENT));
-      nodes.push({ image: "mark.svg", rect: [W / 2 - 11, 87, 22, 22], fit: "contain" });
+      nodes.push({ image: "bell.svg", rect: [W / 2 - 11, 87, 22, 22], fit: "contain" });
       // 这一栏本身没出错，但另一栏错了：一行红字说明，而不是把别人的错误整页摆过来
       if (sideErr) {
         const sideMain = String(sideErr).split("：")[0];
@@ -1416,12 +1457,13 @@ function refresh(input) {
     };
   });
 
-  // 只有「确认过的凭据问题」算 cred：noToken（没填）/ scope（服务端明确 403）/ token（401）。
+  // 只有「确认过的凭据问题」算 cred：noToken（没填）/ scope（服务端明确说缺权限或撤权）/ token（401、坏令牌）。
+  // 注意 scope? 是「只有状态码、原因不明的 403」推断，network 包含限流 / 429 / 抖动——这两类都不算 cred。
   const isCred = function (k) { return k === "noToken" || k === "scope" || k === "token"; };
 
   // 缓存写入策略：成功写新、其余一律保留旧，只有「确认过的凭据问题」才清空
-  // （撤权 / 401 / 服务端明确说缺 scope）。scope? 是推断，不能清——一次 500 抖动
-  // 就把 seen 清掉，下一轮会把几十条旧未读全当新通知重弹。
+  // （明确撤权 / 401 / 坏令牌 / 服务端明确说缺 scope）。限流、裸 403、scope? 推断和网络抖动都不能清：
+  // 一次临时限流就把 seen / items / 上次成功时间清掉，下一轮会把几十条旧未读全当新通知重弹。
   let nextInit, nextSeen, nextItems;
   if (state.notifOk) {
     nextInit = true;

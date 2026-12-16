@@ -2,7 +2,7 @@
   "id": "github.notify",
   "name": "GitHub 通知",
   "author": "urJackson",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",
