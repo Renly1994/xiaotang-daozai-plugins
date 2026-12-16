@@ -504,7 +504,10 @@ function settle(st, cfg, env, now) {
       prod += def.y * did;
       a.at += did * interval;
     }
-    if (a.at > now) a.at = now;
+    /* 离线超过上限时（eff < now），把产出锚点推进到 now，跳过超限时段，
+       避免刷新/重开时把同一段离线时间重复结算 */
+    if (eff < now) a.at = now;
+    else if (a.at > now) a.at = now;
   }
   if (prod > 0) addLog(st, "动物产出 " + prod + " 件，已放进仓库", now);
 
@@ -562,20 +565,22 @@ function harvestOne(st, cfg, env, idx, now) {
   var got = bagAdd(st, cfg, crop.id, 1, value);
   st.plots[idx] = null;
   st.stats.harvest++; st.daily.harvest++;
+  var crystal = 0;
   if (q.id === "perfect") {
     st.stats.perfect++;
-    /* 完美收获：有概率掉少量水晶 */
+    /* 完美收获：有概率掉少量水晶（额外奖励，不影响正常记录） */
     var cc = num(G.meta && G.meta.perfect_crystal_chance, 0.5);
     if (cc > 0 && (rnd(st) % 100) < Math.round(cc * 100)) {
-      var cg = 1;
-      st.crystals += cg; st.stats.crystals += cg;
-      return { msg: "收获「" + crop.n + "」· 完美 · 估值 " + fmt(value) + " 金 · 掉落 " + cg + " 枚水晶", got: got, rare: crop.r, value: value, crystal: cg };
+      crystal = 1;
+      st.crystals += crystal; st.stats.crystals += crystal;
     }
   }
   if (crop.r) st.stats.rare++;
   st.dex.c[crop.id] = 1;
   gainXp(st, cfg, crop.x * cfg.xpMul * q.m, now);
-  return { msg: "收获「" + crop.n + "」· " + q.n + " · 估值 " + fmt(value) + " 金", got: got, rare: crop.r, value: value };
+  var hmsg = "收获「" + crop.n + "」· " + q.n + " · 估值 " + fmt(value) + " 金";
+  if (crystal > 0) hmsg += " · 掉落 " + crystal + " 枚水晶";
+  return { msg: hmsg, got: got, rare: crop.r, value: value, crystal: crystal };
 }
 function act(st, id, cfg, env, input, now) {
   var set = input.settings || {};
