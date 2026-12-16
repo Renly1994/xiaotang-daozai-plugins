@@ -1,0 +1,3 @@
+@echo off
+powershell -NoProfile -Command "try { $r = Invoke-RestMethod -Uri 'http://127.0.0.1:17864/health' -TimeoutSec 3; Write-Host ('service=' + $r.service + ' version=' + $r.version + ' filesRead=' + $r.scan.filesRead + ' bytesRead=' + $r.scan.bytesRead + ' truncated=' + $r.scan.truncatedFiles); $q = Invoke-RestMethod -Uri 'http://127.0.0.1:17864/qoder' -TimeoutSec 5; $running = @($q.tasks | Where-Object { $_.status -eq 'running' }).Count; $completed = @($q.tasks | Where-Object { $_.status -eq 'completed' }).Count; Write-Host ('tasks=' + $q.tasks.Count + ' running=' + $running + ' completed=' + $completed + ' daily=' + $q.daily.Count + ' error=' + $q.error) } catch { Write-Host ('bridge not reachable: ' + $_.Exception.Message) }"
+pause
