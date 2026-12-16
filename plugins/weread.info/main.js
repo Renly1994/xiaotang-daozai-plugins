@@ -2,17 +2,19 @@
 // 数据来自单独分发的本机桥接服务（loopback 数据源），桥接把微信读书
 // 阅读统计接口转成 JSON：
 // { ok, fetchedAt, weekly / monthly / annually / overall: {
-//     readDays, totalReadTime, dayAverageReadTime, compare,
+//     period, readDays, totalReadTime, dayAverageReadTime, compare,
 //     readTimes: { 当天0点Unix秒: 秒 }, top: [{ title, readTime }],
 //     readStat: [{ stat, counts }], preferCategoryWord, preferTimeWord,
 //     preferCategory: [{ title, val }] } }
+// period 是快照所属统计周期：weekly=周一日期，monthly=YYYY-MM，annually=YYYY，
+// overall=all。周期不匹配时只显示旧数据，不当成当前周期，也不把今日当成 0。
 // 折线图用 status.canvas 自绘（内置 chart 组件没有坐标轴）。
 
 const MODE_NAMES = { weekly: "本周", monthly: "本月", annually: "今年", overall: "累计" };
+const DAY_MS = 86400000;
 
 function refresh(input) {
   const settings = input.settings || {};
-  const today = input.today || "";
   const storage = input.storage;
   const source = input.source;
 
@@ -22,69 +24,107 @@ function refresh(input) {
 
   if (!source || source.status === "unconfigured") {
     return withStorage({
-      status: { state: "idle", label: "未授权数据源", summary: "在已安装中授权 http://127.0.0.1:8765/weread" },
+      status: { state: "idle", label: "未授权数据源", summary: "在已安装中授权桥接输出的完整本机地址（含 token）" },
       card: label + " · 请在已安装中授权数据源"
     }, storage);
   }
 
-  let data = null;
-  let stale = false;
-  let staleReason = "";
-  let staleKind = "offline";
+  // ---------- 取数：先验证完整性，再决定是否覆盖缓存 ----------
+  let candidate = null;
+  let invalidReason = "";
+  let invalidKind = "error";
   if (source.status === "ready") {
     try {
-      data = JSON.parse(source.text);
+      candidate = JSON.parse(source.text);
     } catch (e) {
-      data = null;
+      candidate = null;
     }
-    if (!data || typeof data !== "object") {
-      data = cachedData(storage);
-      stale = true;
-      staleReason = "桥接返回内容无法解析";
-      staleKind = "error";
-    } else if (data.ok !== true) {
-      staleReason = cleanReason(data.error || "微信读书接口返回错误");
-      staleKind = isAuthError(staleReason) ? "error" : "offline";
-      data = cachedData(storage);
-      stale = true;
-    } else if (data.refresh_error) {
-      // 桥接保留上次成功数据，并在本次刷新失败时附带 refresh_error。
+    if (!candidate || typeof candidate !== "object") {
+      invalidReason = "桥接返回内容无法解析";
+    } else if (candidate.ok !== true) {
+      invalidReason = cleanReason(candidate.error || "微信读书接口返回错误");
+      invalidKind = isAuthError(invalidReason) ? "error" : "offline";
+    } else if (!isCompletePayload(candidate, mode)) {
+      invalidReason = "桥接响应缺少当前周期字段（period / readDays / totalReadTime / readTimes）";
+    }
+  } else {
+    invalidReason = source.status === "offline" ? "桥接服务未连接" : "数据源暂不可用";
+    invalidKind = "offline";
+  }
+
+  let data;
+  let stale = false;
+  let staleReason = invalidReason;
+  let staleKind = invalidKind;
+  if (invalidReason) {
+    data = cachedData(storage, mode);
+    stale = true;
+    if (!data) {
+      return withStorage({
+        status: {
+          state: staleKind,
+          label: "刷新失败",
+          summary: staleReason,
+          alert: ("刷新失败：" + staleReason + "。首次运行需启动桥接并等待完整成功取数。").slice(0, 120)
+        },
+        card: label + " · 刷新失败：" + cleanReason(staleReason)
+      }, storage);
+    }
+  } else {
+    data = candidate;
+    if (data.refresh_error) {
       stale = true;
       staleReason = cleanReason(data.refresh_error);
       staleKind = isAuthError(staleReason) ? "error" : "offline";
     }
-  } else {
-    // 数据源不可用：用上次成功数据降级显示，不把失败响应当成新数据保存。
-    data = cachedData(storage);
-    stale = true;
-    staleReason = source.status === "offline" ? "桥接服务未连接" : "数据源暂不可用";
-    staleKind = "offline";
   }
-  if (!data) {
-    return withStorage({
-      status: {
-        state: staleKind,
-        label: "刷新失败",
-        summary: staleReason,
-        alert: ("刷新失败：" + staleReason + "。首次运行需启动桥接并等待成功取数。").slice(0, 120)
-      },
-      card: label + " · 刷新失败：" + cleanReason(staleReason)
-    }, storage);
+
+  // bucket key 是北京时间当天 0 点；先反推偏移，再推导今日与当前周期。
+  const off = bucketOffset(data);
+  const today = input.today || dateFromMs(input.now, off);
+  const daily = mode === "weekly" || mode === "monthly";
+  const currentP = currentPeriod(mode, today);
+  const sourceP = periodOf(data, mode);
+  const periodMismatch = !!currentP && !!sourceP && currentP !== sourceP;
+
+  // 今日数据只有在来源周期匹配、且快照日期不早于今天时才算真实读数。
+  let todayUnavailable = false;
+  if (daily) {
+    if (periodMismatch) {
+      todayUnavailable = true;
+    } else {
+      const fetchedDate = dateFromMs(Number(data.fetchedAt) * 1000, off);
+      if (today && fetchedDate && fetchedDate < today) todayUnavailable = true;
+    }
   }
+  const oldData = stale || periodMismatch;
 
   const m = data[mode] || {};
   const total = Number(m.totalReadTime) || 0;
   const days = Number(m.readDays) || 0;
-  const daily = mode === "weekly" || mode === "monthly";
+
+  let todaySecs = 0;
+  if (daily && !todayUnavailable && today && m.readTimes) {
+    const t = parseDate(today);
+    if (t !== null) todaySecs = Number(m.readTimes[String(t / 1000 - off)]) || 0;
+  }
 
   // ---------- 状态页 ----------
   const cacheTime = fmtCacheTime(data.fetchedAt);
   const status = {};
-  status.state = stale ? staleKind : total > 0 ? "running" : "idle";
-  status.label = MODE_NAMES[mode] + " " + fmtDur(total) + (stale ? "（缓存）" : "");
+  status.state = oldData ? staleKind : total > 0 ? "running" : "idle";
+
+  const periodText = formatPeriod(sourceP, mode);
+  if (periodMismatch) {
+    status.label = periodText + " " + fmtDur(total) + "（旧数据）";
+  } else {
+    status.label = MODE_NAMES[mode] + " " + fmtDur(total) + (stale ? "（缓存）" : "");
+  }
 
   const summary = [];
   if (stale) summary.push("刷新失败，显示缓存数据");
+  if (periodMismatch) summary.push("来源周期 " + periodText + "，当前 " + formatPeriod(currentP, mode));
+  if (todayUnavailable) summary.push("今日数据未更新，不按 0 分显示");
   if (days > 0) summary.push("阅读 " + days + " 天");
   const avg = Number(m.dayAverageReadTime) || 0;
   if (avg > 0) summary.push("日均 " + fmtMin(avg) + " 分");
@@ -94,22 +134,23 @@ function refresh(input) {
   }
   if (cacheTime) summary.push("缓存 " + cacheTime);
   if (summary.length) status.summary = summary.join(" · ").slice(0, 120);
+
   if (stale) {
     status.alert = ("刷新失败：" + staleReason + (cacheTime ? "；缓存时间 " + cacheTime : "")).slice(0, 120);
+  } else if (periodMismatch) {
+    status.alert = ("来源周期是 " + periodText + "，当前为 " + formatPeriod(currentP, mode) + "；这是旧数据。").slice(0, 120);
+  } else if (todayUnavailable) {
+    status.alert = "今日读数未更新，页面不把缺失数据当作 0。";
   }
 
   const goal = Math.max(0, Math.round(Number(settings.goal) || 0));
-  // today 是宿主给的本地日期（YYYY-MM-DD），但脚本的 Date 运行在 UTC，不能直接 Date.parse
-  const t = parseDate(today);
-  const off = bucketOffset(data);
-  let todaySecs = 0;
-  if (daily && t && m.readTimes) {
-    todaySecs = Number(m.readTimes[String(t / 1000 - off)]) || 0;
-  }
-
   const metrics = [];
   if (daily) {
-    metrics.push({ label: "今日阅读", value: fmtMin(todaySecs) + (goal > 0 ? "/" + goal : "") + " 分" });
+    if (todayUnavailable) {
+      metrics.push({ label: "今日阅读（未更新）", value: "--" + (goal > 0 ? "/" + goal : "") + " 分" });
+    } else {
+      metrics.push({ label: "今日阅读", value: fmtMin(todaySecs) + (goal > 0 ? "/" + goal : "") + " 分" });
+    }
   }
   metrics.push({ label: "阅读天数", value: days + " 天" });
   if (Array.isArray(m.readStat)) {
@@ -122,7 +163,7 @@ function refresh(input) {
   }
   if (metrics.length) status.metrics = metrics;
 
-  if (daily && goal > 0) {
+  if (daily && goal > 0 && !todayUnavailable) {
     status.progress_pct = Math.max(0, Math.min(100, Math.round(todaySecs / 60 / goal * 100)));
   }
 
@@ -132,8 +173,9 @@ function refresh(input) {
     });
   }
 
-  // ---------- 折线图（自绘画布）：把稀疏分桶补齐成连续时间点 ----------
-  const points = buildPoints(m.readTimes, mode, today, off);
+  // ---------- 折线图（自绘画布）：旧周期按来源周期画，不按今天补点 ----------
+  const chartAnchor = periodMismatch ? anchorFromPeriod(sourceP, mode, m, off) : today;
+  const points = buildPoints(m.readTimes, mode, chartAnchor, off, !periodMismatch && !todayUnavailable);
   const canvas = buildChart(points, mode);
   const tags = [];
   if (Array.isArray(m.preferCategory)) {
@@ -146,6 +188,8 @@ function refresh(input) {
   if (tags.length) status.tags = tags;
 
   const notes = [];
+  if (sourceP) notes.push("来源周期：" + periodText);
+  if (currentP) notes.push("当前周期：" + formatPeriod(currentP, mode));
   if (m.preferTimeWord) notes.push(String(m.preferTimeWord));
   if (m.preferCategoryWord) notes.push(String(m.preferCategoryWord));
   if (stale) notes.push("刷新失败：" + staleReason);
@@ -156,36 +200,143 @@ function refresh(input) {
   if (Number(data.fetchedAt) > 0) status.observed_at = Math.round(Number(data.fetchedAt));
 
   // ---------- 待办卡片 ----------
-  const parts = [MODE_NAMES[mode] + " " + fmtDur(total)];
+  const parts = [(periodMismatch ? periodText : MODE_NAMES[mode]) + " " + fmtDur(total)];
+  if (periodMismatch || stale) parts.push("旧数据");
   if (days > 0) parts.push("阅读 " + days + " 天");
   if (daily) {
-    parts.push("今日 " + fmtMin(todaySecs) + (goal > 0 ? "/" + goal : "") + " 分");
+    parts.push(todayUnavailable
+      ? "今日 --" + (goal > 0 ? "/" + goal : "") + " 分"
+      : "今日 " + fmtMin(todaySecs) + (goal > 0 ? "/" + goal : "") + " 分");
   }
   if (settings["show-top"] === "true" && Array.isArray(m.top) && m.top.length) {
     parts.push("《" + cleanTitle(m.top[0].title, 12) + "》" + fmtDur(m.top[0].readTime));
   }
-  if (stale) {
-    parts.push("缓存 " + (shortCacheTime(data.fetchedAt) || "时间未知") + " · 刷新失败");
-  }
+  if (stale) parts.push("缓存 " + (shortCacheTime(data.fetchedAt) || "时间未知") + " · 刷新失败");
   const card = label + " · " + parts.join(" · ");
 
-  // 失败时保留上次成功缓存；首次没有缓存但桥接给了可用数据时先把数据存下来。
-  let nextStorage = storage;
-  if (!stale || !cachedData(storage)) {
-    nextStorage = { data: stripTransient(data), today: today };
-  }
-  const out = { status: status, card: card, storage: nextStorage };
+  // 只有通过完整性验证的数据才可写进 storage；异常响应不会覆盖上次有效缓存。
+  const out = { status: status, card: card, storage: { data: stripTransient(data), today: today } };
   if (canvas) out.canvas = canvas;
   return out;
+}
+
+function isCompletePayload(data, mode) {
+  if (!data || typeof data !== "object") return false;
+  if (data.ok !== true) return false;
+  if (!(Number(data.fetchedAt) > 0)) return false;
+  const m = data[mode];
+  if (!m || typeof m !== "object") return false;
+  if (!isNonEmpty(m.period)) return false;
+  if (!isNonNegative(m.readDays) || !isNonNegative(m.totalReadTime)) return false;
+  if (!m.readTimes || typeof m.readTimes !== "object") return false;
+  return true;
+}
+
+function isNonNegative(v) {
+  const n = Number(v);
+  return isFinite(n) && n >= 0;
+}
+
+function isNonEmpty(v) {
+  return typeof v === "string" && v.trim().length > 0;
+}
+
+function cachedData(storage, mode) {
+  const d = storage && storage.data;
+  return isCompletePayload(d, mode) ? d : null;
+}
+
+function periodOf(data, mode) {
+  const m = data && data[mode];
+  return m && isNonEmpty(m.period) ? String(m.period).trim() : "";
+}
+
+// 当前周期用宿主给的 today（本地日期）计算，周期边界与北京时间分桶一致。
+function currentPeriod(mode, today) {
+  if (mode === "overall") return "all";
+  const t = parseDate(today);
+  if (t === null) return "";
+  const d = new Date(t);
+  const y = d.getUTCFullYear(), mo = d.getUTCMonth();
+  if (mode === "weekly") {
+    const monday = t - ((d.getUTCDay() + 6) % 7) * DAY_MS;
+    return dateUTC(monday);
+  }
+  if (mode === "monthly") return y + "-" + pad2(mo + 1);
+  return String(y);
+}
+
+function formatPeriod(period, mode) {
+  if (!period) return "未知周期";
+  if (mode === "overall") return "累计";
+  if (mode === "weekly") {
+    const t = parseDate(period);
+    if (t === null) return period;
+    const d = new Date(t);
+    return d.getUTCFullYear() + "年" + (d.getUTCMonth() + 1) + "月" + d.getUTCDate() + "日当周";
+  }
+  if (mode === "monthly") {
+    const p = period.split("-");
+    return p.length === 2 ? p[0] + "年" + Number(p[1]) + "月" : period;
+  }
+  return period + "年";
+}
+
+// 旧周期回放时，横轴要按来源周期补点；返回该周期最后一天的 UTC 日期。
+function anchorFromPeriod(period, mode, m, off) {
+  if (mode === "weekly") {
+    const t = parseDate(period);
+    if (t !== null) return dateUTC(t + 6 * DAY_MS);
+  } else if (mode === "monthly") {
+    const p = String(period || "").split("-");
+    if (p.length === 2 && Number(p[0]) > 0 && Number(p[1]) > 0) {
+      return dateUTC(Date.UTC(Number(p[0]), Number(p[1]), 0));
+    }
+  } else if (mode === "annually") {
+    const y = Number(period);
+    if (y > 0) return dateUTC(Date.UTC(y, 11, 31));
+  }
+  return dateFromLastBucket(m, off);
+}
+
+function dateFromLastBucket(m, off) {
+  if (m && m.readTimes) {
+    let last = 0;
+    for (const k in m.readTimes) {
+      const n = Number(k);
+      if (n > last) last = n;
+    }
+    if (last > 0) return dateFromMs((last + off) * 1000, 0);
+  }
+  return "";
+}
+
+function pad2(n) {
+  return n < 10 ? "0" + n : String(n);
+}
+
+function dateUTC(ms) {
+  const d = new Date(ms);
+  if (!isFinite(d.getTime())) return "";
+  return d.toISOString().slice(0, 10);
+}
+
+// ms 是 Unix 毫秒；off 秒是数据分桶相对 UTC 的偏移（北京时间通常是 8 小时）。
+function dateFromMs(ms, off) {
+  const n = Number(ms);
+  if (!(n > 0)) return "";
+  const d = new Date(n + Math.round(Number(off) || 0) * 1000);
+  if (!isFinite(d.getTime())) return "";
+  return d.toISOString().slice(0, 10);
 }
 
 // readTimes 的分桶 key = 用户本地时区当天 0 点的 Unix 秒，而且只含"有记录"的桶。
 // 这里按周期补齐成连续的时间点，横轴才和真实日期对得上。
 // 返回 [{ t, v, label, today }]；v 在周/月模式是"分钟"，在年/总计模式是"小时"。
 // 注意：宿主脚本的 Date 运行在 UTC，所以全部用 UTC 函数 + 反推的时区偏移 off 来算 key。
-function buildPoints(readTimes, mode, today, off) {
+function buildPoints(readTimes, mode, anchor, off, highlightToday) {
   const rt = readTimes && typeof readTimes === "object" ? readTimes : {};
-  const t = parseDate(today);
+  const t = parseDate(anchor);
   if (t === null) return [];
   const d0 = new Date(t);
   const y = d0.getUTCFullYear(), mo = d0.getUTCMonth(), da = d0.getUTCDate();
@@ -196,10 +347,10 @@ function buildPoints(readTimes, mode, today, off) {
   const key = function (yy, mm, dd) { return Math.round(Date.UTC(yy, mm, dd) / 1000) - off; };
   const push = function (yy, mm, dd, label, isToday) {
     const sec = Number(rt[String(key(yy, mm, dd))]) || 0;
-    out.push({ t: key(yy, mm, dd), v: Math.round(sec / unit * 10) / 10, label: label, today: isToday });
+    out.push({ t: key(yy, mm, dd), v: Math.round(sec / unit * 10) / 10, label: label, today: highlightToday && isToday });
   };
   if (mode === "weekly") {
-    // 周一到周日固定 7 个点，今天之后的位置留空
+    // 周一到周日固定 7 个点；旧周期回放时不高亮"今天"。
     for (let i = 0; i < 7; i++) {
       const wd = new Date(Date.UTC(y, mo, da - todayIdx + i)).getUTCDay();
       push(y, mo, da - todayIdx + i, "周" + "日一二三四五六"[wd], i === todayIdx);
@@ -328,10 +479,6 @@ function niceStep(v) {
 
 function fmtTick(v) {
   return Math.abs(v - Math.round(v)) < 1e-9 ? String(Math.round(v)) : String(Math.round(v * 10) / 10);
-}
-
-function cachedData(storage) {
-  return storage && storage.data && storage.data.ok === true ? storage.data : null;
 }
 
 // 桥接/上游错误文字只保留可读摘要，且不超过状态字段限制。
