@@ -9,7 +9,7 @@
 桥接不随插件包分发，单独维护在 <https://github.com/hshdbbxjwi/weread-bridge>。请固定使用 v1.0.2（按提交 SHA 下载）：
 
 ```powershell
-Invoke-WebRequest -Uri "https://raw.githubusercontent.com/hshdbbxjwi/weread-bridge/2c68f7984d7846a42384e876ba7da1ee9f082506/weread-bridge.ps1" -OutFile "weread-bridge.ps1"
+Invoke-WebRequest -Uri "https://raw.githubusercontent.com/hshdbbxjwi/weread-bridge/08691eec575302789f356e5fb0ea8f9c62ad6481/weread-bridge.ps1" -OutFile "weread-bridge.ps1"
 ```
 
 在下载脚本的目录打开 PowerShell，**按正常方式**启动：
