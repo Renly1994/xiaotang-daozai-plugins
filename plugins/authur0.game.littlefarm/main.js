@@ -191,7 +191,7 @@ function configOf(set, st, input, now) {
     autoWater: upLevel(st, "water") > 0,
     autoFert: upLevel(st, "fert") > 0,
     autoFeed: upLevel(st, "autofeed") > 0,
-    greenhouse: upLevel(st, "green") > 0,
+    greenhouse: (function(){ var g = byId(G.upgrades, "green"); return g && upLevel(st, "green") >= g.mx; })(),
     growTech: 1 - upLevel(st, "water") * 0.08 - upLevel(st, "clock") * 0.06 - upLevel(st, "green") * 0.10,
     priceTech: 1 + upLevel(st, "lab") * 0.05 + upLevel(st, "fert") * 0.08,
     feedTech: 1 + upLevel(st, "lab") * 0.05,

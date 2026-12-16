@@ -11,8 +11,8 @@
     "season_minutes": 60,
     "weather_minutes": 20,
     "perfect_crystal_chance": 0.5,
-    "rush_minutes": 30,
-    "bag_start": 30
+    "rush_minutes": 60,
+    "bag_start": 50
   },
   "crops": [
     {
@@ -434,11 +434,11 @@
     {
       "id": "green",
       "n": "玻璃温室",
-      "d": "无视季节限制，生长 -10%",
+      "d": "生长 -10%，满级无视季节限制",
       "cat": "建筑",
       "mx": 2,
-      "b": 900,
-      "k": 3,
+      "b": 1500,
+      "k": 3.2,
       "e": 0.1,
       "l": 5,
       "ic": "green"
