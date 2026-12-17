@@ -7,15 +7,12 @@
                      "bar_transparency":  "45",
                      "bar_frost":  "20",
                      "avatar_shape":  "rounded",
-                     "avatar_path":  "默认",
                      "show_menus":  "true",
                      "show_clock":  "true",
                      "show_date":  "true",
                      "show_battery":  "true",
                      "show_radio_status":  "true",
-                     "show_control_center":  "true",
-                     "wallpaper_folder":  "C:\\Windows\\Web\\Wallpaper\\Windows",
-                     "quick_folders":  "[]"
+                     "show_control_center":  "true"
                  },
     "storage":  null,
     "sources":  {

@@ -39,6 +39,7 @@
       "path": "/disable"
     }
   ],
+  "loopbackBearer": true,
   "settings": [
     {
       "key": "display_name",
@@ -113,12 +114,6 @@
       ]
     },
     {
-      "key": "avatar_path",
-      "label": "头像图片路径（填“默认”使用内置头像）",
-      "type": "text",
-      "default": "默认"
-    },
-    {
       "key": "show_menus",
       "label": "显示左侧头像和菜单",
       "type": "switch",
@@ -153,33 +148,6 @@
       "label": "显示快捷控制按钮",
       "type": "switch",
       "default": "true"
-    },
-    {
-      "key": "wallpaper_folder",
-      "label": "轮换壁纸文件夹",
-      "type": "text",
-      "default": "C:\\Windows\\Web\\Wallpaper\\Windows"
-    },
-    {
-      "key": "quick_folders",
-      "label": "快速访问文件夹（最多 5 个）",
-      "type": "list",
-      "default": "[]",
-      "maxItems": 5,
-      "item": [
-        {
-          "key": "name",
-          "label": "菜单名称",
-          "type": "text",
-          "default": "文件夹"
-        },
-        {
-          "key": "path",
-          "label": "文件夹路径",
-          "type": "text",
-          "default": "C:\\"
-        }
-      ]
     }
   ],
   "statusLayout": {

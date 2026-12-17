@@ -7,10 +7,9 @@ $script:ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $script:LogPath = Join-Path $script:ScriptDir 'daozai-topbar.log'
 $script:StatePath = Join-Path $script:ScriptDir 'DaozaiTopBar.state.json'
 $script:HelpPath = Join-Path $script:ScriptDir 'README.md'
-$script:PluginRecordPaths = @(
-    (Join-Path $env:APPDATA 'Daozai\local-plugins\local-jerry.topbar.json'),
-    (Join-Path $env:APPDATA 'Daozai\local-plugins\local-birang.payday.json')
-)
+$script:PluginRecordPath = Join-Path $env:APPDATA 'Daozai\local-plugins\local-jerry.topbar.json'
+$script:StatusUrl = 'http://127.0.0.1:' + $Port + '/status'
+$script:AllowedHosts = @(('127.0.0.1:' + $Port), ('localhost:' + $Port))
 $script:DaozaiSettingsPath = Join-Path $env:APPDATA 'Daozai\settings.txt'
 
 Add-Type -AssemblyName System.Drawing
@@ -57,6 +56,18 @@ function Convert-ToPercent {
     if ($number -lt 0) { $number = 0 }
     if ($number -gt 100) { $number = 100 }
     return [int][Math]::Round($number)
+}
+
+function New-PairingToken {
+    $bytes = New-Object byte[] 32
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
+    return ([BitConverter]::ToString($bytes) -replace '-', '').ToLowerInvariant()
+}
+
+function Test-PairingToken {
+    param([string]$Value)
+    return ($Value -match '^[0-9a-f]{64}$')
 }
 
 function Initialize-WinRtRadio {
@@ -172,6 +183,7 @@ $script:AvatarShape = 'circle'
 $script:WallpaperFolder = 'C:\Windows\Web\Wallpaper\Windows'
 $script:WallpaperIndex = 0
 $script:QuickFoldersRaw = '[]'
+$script:PairingToken = ''
 $script:LastPluginValues = @{}
 $script:UiShown = $false
 $script:UiSignature = ''
@@ -180,7 +192,7 @@ $script:SettingsDock = 'top'
 $script:SettingsMinimal = $false
 $script:SettingsSize = 100
 $script:SettingsReadAt = [DateTime]::MinValue
-$script:PluginActive = $true
+$script:PluginActive = $false
 $script:PluginSyncAt = [DateTime]::MinValue
 $script:HousekeepingAt = [DateTime]::MinValue
 $script:RadioSyncAt = [DateTime]::MinValue
@@ -252,6 +264,8 @@ function Read-SavedState {
                 $script:LastPluginValues[$property.Name] = [string]$property.Value
             }
         }
+        $token = [string]$state.pairing_token
+        if (Test-PairingToken $token) { $script:PairingToken = $token } else { $script:PairingToken = '' }
     } catch {
         Write-TopBarLog ("state read failed: {0}" -f $_.Exception.Message)
     }
@@ -279,6 +293,7 @@ function Save-State {
             wallpaper_folder = [string]$script:WallpaperFolder
             wallpaper_index = [int]$script:WallpaperIndex
             quick_folders = [string]$script:QuickFoldersRaw
+            pairing_token = [string]$script:PairingToken
             last_plugin_values = $lastValues
         }
         $json = $state | ConvertTo-Json -Compress
@@ -306,6 +321,46 @@ function Get-QuickFolderEntries {
         $result += @{ Name = $name; Path = $path }
     }
     return @($result)
+}
+
+function Add-QuickFolder {
+    param([string]$Path)
+    try {
+        if ([string]::IsNullOrWhiteSpace($Path)) { return }
+        if (-not (Test-Path -LiteralPath $Path -PathType Container)) { return }
+        $items = New-Object System.Collections.ArrayList
+        if (-not [string]::IsNullOrWhiteSpace($script:QuickFoldersRaw)) {
+            try {
+                $parsed = $script:QuickFoldersRaw | ConvertFrom-Json -ErrorAction Stop
+                foreach ($item in @($parsed)) {
+                    if ($null -eq $item) { continue }
+                    $p = [string]$item.path
+                    if ([string]::IsNullOrWhiteSpace($p)) { continue }
+                    $n = [string]$item.name
+                    if ([string]::IsNullOrWhiteSpace($n)) { $n = Split-Path -Leaf ($p.TrimEnd('\', '/')) }
+                    [void]$items.Add([ordered]@{ name = $n; path = $p })
+                }
+            } catch { }
+        }
+        $exists = $false
+        foreach ($item in $items) {
+            if ([string]::Equals([string]$item.path, $Path, [System.StringComparison]::OrdinalIgnoreCase)) { $exists = $true; break }
+        }
+        if ($exists) { return }
+        if ($items.Count -ge 5) {
+            Write-TopBarLog 'quick folder limit reached'
+            return
+        }
+        $name = Split-Path -Leaf ($Path.TrimEnd('\', '/'))
+        if ([string]::IsNullOrWhiteSpace($name)) { $name = $Path }
+        [void]$items.Add([ordered]@{ name = $name; path = $Path })
+        $script:QuickFoldersRaw = [string](ConvertTo-Json -InputObject @($items) -Compress -Depth 4)
+        Save-State
+        Write-TopBarLog ("quick folder added: {0}" -f $Path)
+        Update-TopBarUi
+    } catch {
+        Write-TopBarLog ("quick folder add failed: {0}" -f $_.Exception.Message)
+    }
 }
 
 function Set-NextWallpaper {
@@ -338,19 +393,60 @@ function Set-NextWallpaper {
     }
 }
 
-function Sync-PluginSettings {
-    $recordPath = $null
-    foreach ($candidate in $script:PluginRecordPaths) {
-        if (Test-Path -LiteralPath $candidate) { $recordPath = $candidate; break }
+function Set-PluginInactive {
+    $changed = $false
+    if ($script:PluginActive) { $script:PluginActive = $false; $changed = $true }
+    if ($script:Enabled) { $script:Enabled = $false; $changed = $true }
+    if ($script:LastPluginValues.Count -gt 0) { $script:LastPluginValues = @{}; $changed = $true }
+    if ($changed) {
+        Save-State
+        Write-TopBarLog 'plugin inactive: menu bar disabled'
     }
-    if ($null -eq $recordPath) {
-        $script:PluginActive = $false
+}
+
+function Test-PluginAuthorization {
+    param($Record)
+    if ($null -eq $Record) { return $false }
+    if ($Record.enabled -ne $true) { return $false }
+    if ([string]::IsNullOrWhiteSpace($script:PairingToken)) { return $false }
+    if ($null -eq $Record.package -or $null -eq $Record.package.manifest) { return $false }
+    if ([string]$Record.package.manifest.id -ne 'jerry.topbar') { return $false }
+    $grant = $Record.source_grant
+    if ($null -eq $grant) { return $false }
+    $loopback = $grant.LoopbackActions
+    if ($null -eq $loopback) { return $false }
+    if ([string]$loopback.url -ine $script:StatusUrl) { return $false }
+    if ($loopback.bearer -ne $true) { return $false }
+    $hasEnable = $false
+    $hasDisable = $false
+    foreach ($source in @($loopback.sources)) {
+        if ($null -eq $source) { continue }
+        $key = [string]$source.key
+        $path = [string]$source.path
+        if ($key -eq 'enable' -and $path -eq '/enable') { $hasEnable = $true }
+        if ($key -eq 'disable' -and $path -eq '/disable') { $hasDisable = $true }
+    }
+    return ($hasEnable -and $hasDisable)
+}
+
+function Sync-PluginSettings {
+    if (-not (Test-Path -LiteralPath $script:PluginRecordPath)) {
+        Set-PluginInactive
         return
     }
     try {
-        $record = Get-Content -LiteralPath $recordPath -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json
-        if ($null -eq $record) { return }
-        $script:PluginActive = ($record.enabled -ne $false)
+        $record = Get-Content -LiteralPath $script:PluginRecordPath -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json
+    } catch {
+        Set-PluginInactive
+        return
+    }
+    if ($null -eq $record) { Set-PluginInactive; return }
+    if (-not (Test-PluginAuthorization $record)) {
+        Set-PluginInactive
+        return
+    }
+    $script:PluginActive = $true
+    try {
         if ($null -eq $record.values) { return }
         $rawValues = @{}
         foreach ($property in $record.values.PSObject.Properties) {
@@ -361,8 +457,7 @@ function Sync-PluginSettings {
         $managed = @(
             'show_menus', 'show_clock', 'show_date', 'show_battery', 'show_radio_status',
             'show_control_center', 'bar_style', 'bar_transparency', 'bar_frost',
-            'avatar_path', 'avatar_shape',
-            'wallpaper_folder', 'quick_folders'
+            'avatar_shape'
         )
         $changed = $false
         $seenChanged = $false
@@ -415,28 +510,9 @@ function Sync-PluginSettings {
                         $changed = $true
                     }
                 }
-                'avatar_path' {
-                    $value = if ([string]::IsNullOrWhiteSpace($raw) -or $raw -eq '默认') { '' } else { $raw }
-                    if ($script:AvatarPath -ne $value) { $script:AvatarPath = $value; $changed = $true }
-                }
                 'avatar_shape' {
                     if (@('circle', 'rounded') -contains $raw -and $script:AvatarShape -ne $raw) {
                         $script:AvatarShape = $raw
-                        $changed = $true
-                    }
-                }
-                'wallpaper_folder' {
-                    if (-not [string]::IsNullOrWhiteSpace($raw) -and $script:WallpaperFolder -ne $raw) {
-                        $script:WallpaperFolder = $raw
-                        $script:WallpaperIndex = 0
-                        $changed = $true
-                    }
-                }
-                'quick_folders' {
-                    $valid = $true
-                    try { $null = $raw | ConvertFrom-Json -ErrorAction Stop } catch { $valid = $false }
-                    if ($valid -and $script:QuickFoldersRaw -ne $raw) {
-                        $script:QuickFoldersRaw = $raw
                         $changed = $true
                     }
                 }
@@ -447,10 +523,9 @@ function Sync-PluginSettings {
         if ($changed -or $seenChanged) {
             Save-State
             if ($changed) {
-                Write-TopBarLog ("settings synced from plugin: menus={0} clock={1} date={2} battery={3} radio={4} control={5} style={6} avatar={7}/{8} wallpaper={9} quickFolders={10}" -f
+                Write-TopBarLog ("settings synced from plugin: menus={0} clock={1} date={2} battery={3} radio={4} control={5} style={6} avatarShape={7}" -f
                     $script:ShowMenus, $script:ShowClock, $script:ShowDate, $script:ShowBattery, $script:ShowRadioStatus,
-                    $script:ShowControlCenter, $script:BarStyle, $script:AvatarShape, $script:AvatarPath,
-                    $script:WallpaperFolder, $script:QuickFoldersRaw)
+                    $script:ShowControlCenter, $script:BarStyle, $script:AvatarShape)
             }
         }
     } catch {
@@ -671,6 +746,25 @@ function Handle-Request {
         if ($null -eq $request) { return }
         $method = [string]$request.Method
         $path = [string]$request.Path
+        $remote = $Client.Client.RemoteEndPoint
+        if ($null -ne $remote -and $null -ne $remote.Address -and -not [System.Net.IPAddress]::IsLoopback($remote.Address)) {
+            Send-JsonResponse -Stream $stream -Code 403 -Reason 'Forbidden' -Payload ([ordered]@{ ok = $false; error = 'forbidden' })
+            return
+        }
+        $hostHeader = ''
+        if ($request.Headers.ContainsKey('host')) { $hostHeader = [string]$request.Headers['host'] }
+        if ($script:AllowedHosts -notcontains $hostHeader.ToLowerInvariant()) {
+            Send-JsonResponse -Stream $stream -Code 400 -Reason 'Bad Request' -Payload ([ordered]@{ ok = $false; error = 'invalid_host' })
+            return
+        }
+        $authorization = ''
+        if ($request.Headers.ContainsKey('authorization')) { $authorization = [string]$request.Headers['authorization'] }
+        $expectedAuthorization = 'Bearer ' + $script:PairingToken
+        if ([string]::IsNullOrWhiteSpace($script:PairingToken) -or -not [string]::Equals($authorization, $expectedAuthorization, [System.StringComparison]::Ordinal)) {
+            Write-TopBarLog ("unauthorized request: {0} {1}" -f $method, $path)
+            Send-JsonResponse -Stream $stream -Code 401 -Reason 'Unauthorized' -Payload ([ordered]@{ ok = $false; error = 'unauthorized' })
+            return
+        }
 
         if ($path -eq '/status') {
             if ($method -ne 'GET') {
@@ -711,6 +805,17 @@ function Handle-Request {
             }
 
             if ($path -eq '/enable') {
+                Sync-PluginSettings
+                if (-not $script:PluginActive) {
+                    Send-JsonResponse -Stream $stream -Code 403 -Reason 'Forbidden' -Payload ([ordered]@{ ok = $false; error = 'not_authorized' })
+                    return
+                }
+                foreach ($forbiddenKey in @('avatar_path', 'wallpaper_folder', 'quick_folders')) {
+                    if ($body.ContainsKey($forbiddenKey)) {
+                        Send-JsonResponse -Stream $stream -Code 400 -Reason 'Bad Request' -Payload ([ordered]@{ ok = $false; error = 'invalid_feature' })
+                        return
+                    }
+                }
                 $flags = @{}
                 foreach ($key in @('show_menus', 'show_clock', 'show_date', 'show_battery', 'show_radio_status', 'show_control_center')) {
                     if ($body.ContainsKey($key)) {
@@ -739,24 +844,6 @@ function Handle-Request {
                     }
                     $layout['avatar_shape'] = $shape
                 }
-                if ($body.ContainsKey('avatar_path')) { $layout['avatar_path'] = [string]$body['avatar_path'] }
-                if ($body.ContainsKey('wallpaper_folder')) {
-                    $folder = [string]$body['wallpaper_folder']
-                    if ([string]::IsNullOrWhiteSpace($folder)) {
-                        Send-JsonResponse -Stream $stream -Code 400 -Reason 'Bad Request' -Payload ([ordered]@{ ok = $false; error = 'invalid_feature' })
-                        return
-                    }
-                    $layout['wallpaper_folder'] = $folder
-                }
-                if ($body.ContainsKey('quick_folders')) {
-                    $quick = [string]$body['quick_folders']
-                    try { $null = $quick | ConvertFrom-Json -ErrorAction Stop }
-                    catch {
-                        Send-JsonResponse -Stream $stream -Code 400 -Reason 'Bad Request' -Payload ([ordered]@{ ok = $false; error = 'invalid_feature' })
-                        return
-                    }
-                    $layout['quick_folders'] = $quick
-                }
                 foreach ($key in @('bar_transparency', 'bar_frost')) {
                     if ($body.ContainsKey($key)) {
                         $percent = Convert-ToPercent $body[$key]
@@ -781,16 +868,6 @@ function Handle-Request {
                 if ($layout.ContainsKey('bar_transparency')) { $script:BarTransparency = [int]$layout['bar_transparency'] }
                 if ($layout.ContainsKey('bar_frost')) { $script:BarFrost = [int]$layout['bar_frost'] }
                 if ($layout.ContainsKey('avatar_shape') -and $script:AvatarShape -ne $layout['avatar_shape']) { $script:AvatarShape = [string]$layout['avatar_shape'] }
-                if ($layout.ContainsKey('avatar_path')) {
-                    $newAvatar = [string]$layout['avatar_path']
-                    if ([string]::IsNullOrWhiteSpace($newAvatar) -or $newAvatar -eq '默认') { $newAvatar = '' }
-                    $script:AvatarPath = $newAvatar
-                }
-                if ($layout.ContainsKey('wallpaper_folder') -and $script:WallpaperFolder -ne $layout['wallpaper_folder']) {
-                    $script:WallpaperFolder = [string]$layout['wallpaper_folder']
-                    $script:WallpaperIndex = 0
-                }
-                if ($layout.ContainsKey('quick_folders') -and $script:QuickFoldersRaw -ne $layout['quick_folders']) { $script:QuickFoldersRaw = [string]$layout['quick_folders'] }
                 $script:Enabled = $true
                 Save-State
                 Write-TopBarLog ("enabled: height={0} style={1} menus={2} clock={3} date={4} battery={5} radio={6} control={7}" -f
@@ -827,6 +904,10 @@ function Handle-Request {
 try {
     Read-DaozaiSettings
     Read-SavedState
+    if ([string]::IsNullOrWhiteSpace($script:PairingToken)) {
+        $script:PairingToken = New-PairingToken
+        Save-State
+    }
     [TopBarWindow]::Start()
     Sync-PluginSettings
     $script:HousekeepingAt = (Get-Date).AddMilliseconds(250)
@@ -882,6 +963,22 @@ try {
         }
         if ([TopBarWindow]::ConsumeWallpaperNextRequest()) {
             [void](Set-NextWallpaper)
+        }
+        $pickedWallpaperFolder = [TopBarWindow]::ConsumeWallpaperFolderSelection()
+        if ($pickedWallpaperFolder) {
+            $script:WallpaperFolder = [string]$pickedWallpaperFolder
+            $script:WallpaperIndex = 0
+            Save-State
+            Write-TopBarLog ("wallpaper folder selected: {0}" -f $script:WallpaperFolder)
+            Update-TopBarUi
+        }
+        $pickedQuickFolder = [TopBarWindow]::ConsumeQuickFolderSelection()
+        if ($pickedQuickFolder) { Add-QuickFolder ([string]$pickedQuickFolder) }
+        if ([TopBarWindow]::ConsumeQuickFoldersClear()) {
+            $script:QuickFoldersRaw = '[]'
+            Save-State
+            Write-TopBarLog 'quick folders cleared'
+            Update-TopBarUi
         }
         $radioToggle = [TopBarWindow]::ConsumeRadioToggle()
         if ($radioToggle) {

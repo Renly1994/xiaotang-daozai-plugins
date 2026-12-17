@@ -17,15 +17,12 @@ const settings = {
   bar_transparency: "45",
   bar_frost: "20",
   avatar_shape: "rounded",
-  avatar_path: "默认",
   show_menus: "true",
   show_clock: "true",
   show_date: "true",
   show_battery: "true",
   show_radio_status: "true",
-  show_control_center: "true",
-  wallpaper_folder: "C:\\Windows\\Web\\Wallpaper\\Windows",
-  quick_folders: "[]"
+  show_control_center: "true"
 };
 
 function helper(overrides) {
@@ -71,7 +68,7 @@ assert.strictEqual(result.storage.lastEnabled, true);
 assert.strictEqual(result.storage.lastHeight, 60);
 assert.ok(result.status.metrics.find(m => m.label === "目标日期").value.includes("还有 9 天"));
 assert.strictEqual(result.status.alert, undefined);
-assert.ok(result.status.items.some(item => item.open && item.open.includes("/releases/tag/topbar-bridge-1.0.1")));
+assert.ok(result.status.items.some(item => item.open && item.open.includes("/releases/tag/topbar-bridge-2.0.0")));
 
 result = plugin.refresh(input({ source: { status: "unconfigured" } }));
 assert.strictEqual(result.status.state, "idle");
@@ -114,7 +111,9 @@ assert.strictEqual(outcome.request.body.enabled, true);
 assert.strictEqual(outcome.request.body.bar_style, "translucent");
 assert.strictEqual(outcome.request.body.bar_transparency, 45);
 assert.strictEqual(outcome.request.body.bar_frost, 20);
-assert.strictEqual(outcome.request.body.quick_folders, "[]");
+assert.strictEqual(outcome.request.body.avatar_path, undefined);
+assert.strictEqual(outcome.request.body.wallpaper_folder, undefined);
+assert.strictEqual(outcome.request.body.quick_folders, undefined);
 
 outcome = plugin.action(input({ action: { id: "toggle", form: {} } }));
 assert.strictEqual(outcome.request.key, "disable");
@@ -170,22 +169,13 @@ result = plugin.refresh(input({
     bar_style: "weird",
     bar_transparency: "999",
     bar_frost: "-5",
-    avatar_shape: "x",
-    quick_folders: "{bad",
-    wallpaper_folder: ""
+    avatar_shape: "x"
   }
 }));
 assert.strictEqual(result.status.label, "顶部菜单栏");
 assert.strictEqual(result.status.metrics.find(m => m.label === "菜单栏效果").value, "半透明");
 assert.ok(result.status.metrics.find(m => m.label === "目标日期").value.includes("2027-01-01"));
 assert.ok(result.status.alert && result.status.alert.includes("设置已修改"));
-
-outcome = plugin.action(input({
-  settings: { quick_folders: "{bad" },
-  action: { id: "toggle", form: {} },
-  source: source(helper({ enabled: false, visible: false, height: 0 }))
-}));
-assert.strictEqual(outcome.request.body.quick_folders, "[]");
 
 result = plugin.refresh(input({
   now: Date.parse("2026-12-25T12:00:00Z")

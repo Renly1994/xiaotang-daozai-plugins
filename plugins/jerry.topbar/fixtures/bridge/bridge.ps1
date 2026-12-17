@@ -9,6 +9,7 @@ $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
 $helper = Join-Path $here 'DaozaiTopBar.ps1'
 $vbs = Join-Path $here 'launch-topbar.vbs'
+$statePath = Join-Path $here 'DaozaiTopBar.state.json'
 $statusUrl = 'http://127.0.0.1:48735/status'
 $quitUrl = 'http://127.0.0.1:48735/quit'
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
@@ -24,9 +25,43 @@ function Set-StartupValue {
     }
 }
 
+function Get-PairingToken {
+    if (-not (Test-Path -LiteralPath $statePath)) { return '' }
+    try {
+        $state = Get-Content -LiteralPath $statePath -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json
+        $token = [string]$state.pairing_token
+        if ($token -match '^[0-9a-f]{64}$') { return $token }
+    } catch {
+    }
+    return ''
+}
+
+function Invoke-BridgeRequest {
+    param(
+        [string]$Uri,
+        [string]$RequestMethod = 'GET',
+        [string]$Body = ''
+    )
+    $headers = @{}
+    $token = Get-PairingToken
+    if (-not [string]::IsNullOrWhiteSpace($token)) { $headers['Authorization'] = 'Bearer ' + $token }
+    $arguments = @{
+        Uri = $Uri
+        Method = $RequestMethod
+        Headers = $headers
+        UseBasicParsing = $true
+        TimeoutSec = 2
+    }
+    if ($RequestMethod -ne 'GET') {
+        $arguments['ContentType'] = 'application/json'
+        $arguments['Body'] = $Body
+    }
+    return Invoke-WebRequest @arguments
+}
+
 function Test-BridgeRunning {
     try {
-        $response = Invoke-WebRequest -Uri $statusUrl -UseBasicParsing -TimeoutSec 2
+        $response = Invoke-BridgeRequest -Uri $statusUrl
         return ($response.StatusCode -eq 200)
     } catch {
         return $false
@@ -46,14 +81,14 @@ function Invoke-Start {
     }
     $wscript = Join-Path $env:SystemRoot 'System32\wscript.exe'
     Start-Process -FilePath $wscript -ArgumentList @('"' + $vbs + '"') -WindowStyle Hidden
-    for ($i = 0; $i -lt 30; $i++) {
+    for ($i = 0; $i -lt 40; $i++) {
         Start-Sleep -Milliseconds 300
         if (Test-BridgeRunning) {
             Write-Host '顶部菜单栏后台已启动。'
             return
         }
     }
-    throw '后台没有在 9 秒内启动，请查看同目录的 daozai-topbar.log。'
+    throw '后台没有在 12 秒内启动，请查看同目录的 daozai-topbar.log。'
 }
 
 function Invoke-Stop {
@@ -62,7 +97,7 @@ function Invoke-Stop {
         return
     }
     try {
-        Invoke-WebRequest -Uri $quitUrl -Method Post -ContentType 'application/json' -Body '{"enabled":false}' -UseBasicParsing -TimeoutSec 3 | Out-Null
+        Invoke-BridgeRequest -Uri $quitUrl -RequestMethod 'POST' -Body '{"enabled":false}' | Out-Null
     } catch {
     }
     for ($i = 0; $i -lt 20; $i++) {

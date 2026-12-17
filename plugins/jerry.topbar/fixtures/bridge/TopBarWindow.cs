@@ -23,6 +23,9 @@ public static class TopBarWindow
     private static string _pendingAvatarShape;
     private static string _pendingAvatarPath;
     private static bool _pendingWallpaperNext;
+    private static string _pendingWallpaperFolder;
+    private static string _pendingQuickFolder;
+    private static bool _pendingQuickFoldersClear;
     private static string _pendingRadioToggle;
     private static bool _wifiAvailable;
     private static bool _wifiOn;
@@ -187,6 +190,36 @@ public static class TopBarWindow
         }
     }
 
+    public static string ConsumeWallpaperFolderSelection()
+    {
+        lock (_pendingGate)
+        {
+            string value = _pendingWallpaperFolder;
+            _pendingWallpaperFolder = null;
+            return value;
+        }
+    }
+
+    public static string ConsumeQuickFolderSelection()
+    {
+        lock (_pendingGate)
+        {
+            string value = _pendingQuickFolder;
+            _pendingQuickFolder = null;
+            return value;
+        }
+    }
+
+    public static bool ConsumeQuickFoldersClear()
+    {
+        lock (_pendingGate)
+        {
+            bool value = _pendingQuickFoldersClear;
+            _pendingQuickFoldersClear = false;
+            return value;
+        }
+    }
+
     private static void RequestBarStyle(string style)
     {
         lock (_pendingGate) { _pendingBarStyle = style; }
@@ -205,6 +238,21 @@ public static class TopBarWindow
     private static void RequestWallpaperNext()
     {
         lock (_pendingGate) { _pendingWallpaperNext = true; }
+    }
+
+    private static void RequestWallpaperFolder(string path)
+    {
+        lock (_pendingGate) { _pendingWallpaperFolder = path; }
+    }
+
+    private static void RequestQuickFolder(string path)
+    {
+        lock (_pendingGate) { _pendingQuickFolder = path; }
+    }
+
+    private static void RequestQuickFoldersClear()
+    {
+        lock (_pendingGate) { _pendingQuickFoldersClear = true; }
     }
 
     public static void RequestRadioToggle(string kind)
@@ -1327,6 +1375,7 @@ public static class TopBarWindow
             {
                 entries.Add(Entry("\u5207\u6362\u83dc\u5355\u680f\u4e3b\u9898\uff08\u5f53\u524d\uff1a" + StyleLabel(_barStyle) + "\uff09",
                     delegate { CycleBarStyle(); }, null, true));
+                entries.Add(Entry("\u9009\u62e9\u58c1\u7eb8\u6587\u4ef6\u5939\u2026", delegate { PickWallpaperFolder(); }, null, true));
                 entries.Add(Entry("\u4e0b\u4e00\u5f20\u58c1\u7eb8", delegate { NextWallpaper(); }, null, true));
             }
             else if (hit.Key == "go")
@@ -1345,7 +1394,13 @@ public static class TopBarWindow
                 }
                 if (added == 0)
                 {
-                    entries.Add(Entry("\uff08\u5728\u8bbe\u7f6e\u4e2d\u6dfb\u52a0\u5feb\u901f\u8bbf\u95ee\u6587\u4ef6\u5939\uff09", null, null, false));
+                    entries.Add(Entry("\uff08\u8fd8\u6ca1\u6709\u5feb\u901f\u8bbf\u95ee\u6587\u4ef6\u5939\uff0c\u53ef\u5728\u4e0b\u65b9\u6dfb\u52a0\uff09", null, null, false));
+                }
+                entries.Add(SeparatorEntry());
+                entries.Add(Entry("\u6dfb\u52a0\u5feb\u901f\u8bbf\u95ee\u6587\u4ef6\u5939\u2026", delegate { AddQuickFolder(); }, null, true));
+                if (added > 0)
+                {
+                    entries.Add(Entry("\u6e05\u7a7a\u5feb\u901f\u8bbf\u95ee\u6587\u4ef6\u5939", delegate { ClearQuickFolders(); }, null, true));
                 }
                 entries.Add(SeparatorEntry());
                 entries.Add(Entry("\u56de\u6536\u7ad9", delegate { RunDelayed(delegate { OpenRecycleBin(); }); }, null, true));
@@ -1431,7 +1486,7 @@ public static class TopBarWindow
             string folder = Environment.ExpandEnvironmentVariables(_wallpaperFolder == null ? "" : _wallpaperFolder);
             if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
             {
-                MessageBox.Show("\u8bf7\u5148\u5728\u63d2\u4ef6\u8bbe\u7f6e\u4e2d\u8bbe\u7f6e\u73b0\u5b58\u7684\u8f6e\u6362\u58c1\u7eb8\u6587\u4ef6\u5939\u3002", "\u9876\u90e8\u83dc\u5355\u680f", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show("\u8bf7\u5148\u901a\u8fc7\u300c\u663e\u793a \u2192 \u9009\u62e9\u58c1\u7eb8\u6587\u4ef6\u5939\u2026\u300d\u9009\u62e9\u4e00\u4e2a\u5305\u542b\u56fe\u7247\u7684\u6587\u4ef6\u5939\u3002", "\u9876\u90e8\u83dc\u5355\u680f", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
             bool hasImage = false;
@@ -1450,6 +1505,56 @@ public static class TopBarWindow
                 return;
             }
             RequestWallpaperNext();
+        }
+
+        private void PickWallpaperFolder()
+        {
+            using (FolderBrowserDialog dialog = new FolderBrowserDialog())
+            {
+                dialog.Description = "\u9009\u62e9\u8f6e\u6362\u58c1\u7eb8\u6587\u4ef6\u5939";
+                dialog.ShowNewFolderButton = true;
+                try
+                {
+                    if (!string.IsNullOrWhiteSpace(_wallpaperFolder) && Directory.Exists(_wallpaperFolder))
+                    {
+                        dialog.SelectedPath = _wallpaperFolder;
+                    }
+                    if (dialog.ShowDialog(this) == DialogResult.OK)
+                    {
+                        _wallpaperFolder = dialog.SelectedPath;
+                        Invalidate();
+                        RequestWallpaperFolder(dialog.SelectedPath);
+                    }
+                }
+                catch { }
+            }
+        }
+
+        private void AddQuickFolder()
+        {
+            if (_quickPaths.Length >= 5)
+            {
+                MessageBox.Show("\u6700\u591a\u6dfb\u52a0 5 \u4e2a\u5feb\u901f\u8bbf\u95ee\u6587\u4ef6\u5939\u3002", "\u9876\u90e8\u83dc\u5355\u680f", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            using (FolderBrowserDialog dialog = new FolderBrowserDialog())
+            {
+                dialog.Description = "\u9009\u62e9\u8981\u6dfb\u52a0\u5230\u300c\u524d\u5f80\u300d\u83dc\u5355\u7684\u6587\u4ef6\u5939";
+                dialog.ShowNewFolderButton = true;
+                try
+                {
+                    if (dialog.ShowDialog(this) == DialogResult.OK)
+                    {
+                        RequestQuickFolder(dialog.SelectedPath);
+                    }
+                }
+                catch { }
+            }
+        }
+
+        private void ClearQuickFolders()
+        {
+            RequestQuickFoldersClear();
         }
 
         private static void RunDelayed(MethodInvoker action)

@@ -22,20 +22,20 @@ const BAR_STYLES = ["default", "translucent", "glass_dark", "glass_light"];
 const AVATAR_SHAPES = ["circle", "rounded"];
 const DEFAULT_NAME = "顶部菜单栏";
 const DEFAULT_TARGET_DATE = "2027-01-01";
-const DEFAULT_WALLPAPER_FOLDER = "C:\\Windows\\Web\\Wallpaper\\Windows";
 const PINNED_ICON = "cloud";
-const BRIDGE_URL = "https://github.com/linyuwen201314/xiaotang-daozai-plugins/releases/tag/topbar-bridge-1.0.1";
-const NOTE_TEXT = "菜单栏由独立桥接程序 DaozaiTopBar 绘制，插件通过 http://127.0.0.1:48735 控制开关和应用设置。关闭会隐藏菜单栏并归还顶部空间。请先下载并运行桥接安装包（见插件 README），再授权本机地址。修改设置会自动应用，也可点“应用设置”。在插件设置里开启“在岛上常驻显示”后，收起岛仔可看到显示名称和当前状态。";
+const BRIDGE_URL = "https://github.com/linyuwen201314/xiaotang-daozai-plugins/releases/tag/topbar-bridge-2.0.0";
+const NOTE_TEXT = "菜单栏由独立桥接程序 DaozaiTopBar 绘制，插件通过 http://127.0.0.1:48735 控制开关和应用设置。请先安装并启动桥接程序，再在插件详情授权本机地址和配对凭据。关闭会隐藏菜单栏并归还顶部空间；头像、壁纸文件夹和快速访问文件夹请在菜单栏的菜单里选择。修改设置会自动应用，也可点“应用设置”。在插件设置里开启“在岛上常驻显示”后，收起岛仔可看到显示名称和当前状态。";
 const ERROR_TEXT = {
   island_not_found: "没有找到岛仔窗口，请确认岛仔正在运行。",
   monitor_not_found: "无法识别岛仔所在显示器。",
   bar_failed: "菜单栏界面创建失败，请查看小工具日志。",
-  helper_offline: "后台菜单栏程序未运行。请按插件 README 运行桥接安装包中的 setup-bridge.cmd，或重新登录。",
+  helper_offline: "后台菜单栏程序未运行，或配对凭据未通过校验。请确认桥接程序已安装并启动，并在插件详情授权本机地址和正确的配对凭据。",
   invalid_response: "后台程序返回了无法识别的数据。",
   invalid_action: "这个操作当前不可用。",
   invalid_feature: "菜单栏功能设置无效。",
   invalid_json: "后台程序的请求格式无效。",
   json_required: "后台程序的请求格式无效。",
+  unauthorized: "桥接程序配对凭据无效或未授权。请在插件详情重新授权，并填写桥接程序显示的配对码。",
   not_found: "后台程序没有这个接口。",
   internal_error: "后台程序内部出错。"
 };
@@ -128,18 +128,6 @@ function countdownLabel(days) {
   return "已过 " + (-days) + " 天";
 }
 
-function normalizeQuickFolders(value) {
-  if (typeof value !== "string") return "[]";
-  const raw = value.trim();
-  if (!raw) return "[]";
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? raw : "[]";
-  } catch (error) {
-    return "[]";
-  }
-}
-
 function readConfig(settings) {
   const source = settings && typeof settings === "object" ? settings : {};
   const config = {};
@@ -152,13 +140,6 @@ function readConfig(settings) {
   config.bar_transparency = readNumber(source.bar_transparency, 30, 0, 100);
   config.bar_frost = readNumber(source.bar_frost, 0, 0, 100);
   config.avatar_shape = AVATAR_SHAPES.indexOf(source.avatar_shape) >= 0 ? source.avatar_shape : "circle";
-  config.avatar_path = typeof source.avatar_path === "string" && source.avatar_path.trim()
-    ? source.avatar_path.trim()
-    : "默认";
-  config.wallpaper_folder = typeof source.wallpaper_folder === "string" && source.wallpaper_folder.trim()
-    ? source.wallpaper_folder.trim()
-    : DEFAULT_WALLPAPER_FOLDER;
-  config.quick_folders = normalizeQuickFolders(source.quick_folders);
   return config;
 }
 
@@ -355,7 +336,7 @@ function sourceDownStatus(kind, config, storage, nowSeconds) {
   const state = unconfigured ? "idle" : (invalid ? "error" : "offline");
   const summary = unconfigured ? "尚未连接顶部菜单栏后台" : (invalid ? "后台返回了无法识别的数据" : "无法读取顶部菜单栏后台");
   const alertText = unconfigured
-    ? "请先按 README 安装并运行桥接程序 DaozaiTopBar，再在插件详情授权本机地址 http://127.0.0.1:48735/status。"
+    ? "请先按 README 安装并运行桥接程序 DaozaiTopBar，再在插件详情授权本机地址 http://127.0.0.1:48735/status 和配对凭据。"
     : (invalid ? ERROR_TEXT.invalid_response : ERROR_TEXT.helper_offline);
   const metrics = [
     { label: "后台地址", value: "127.0.0.1:48735" }
@@ -392,9 +373,6 @@ function enableRequest(config) {
   request.bar_transparency = config.bar_transparency;
   request.bar_frost = config.bar_frost;
   request.avatar_shape = config.avatar_shape;
-  request.avatar_path = config.avatar_path;
-  request.wallpaper_folder = config.wallpaper_folder;
-  request.quick_folders = config.quick_folders;
   return request;
 }
 
