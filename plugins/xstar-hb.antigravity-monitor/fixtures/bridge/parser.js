@@ -1,0 +1,264 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+
+const STALE_RUN_MS = 10 * 60 * 1000;
+const STALE_THINK_MS = 6 * 60 * 1000;
+
+const TOOL_STAGES = {
+  run_command: 'command',
+  edit_file: 'editing',
+  write_file: 'editing',
+  read_file: 'reading',
+  search_web: 'searching',
+  invoke_subagent: 'subagent',
+  ask_question: 'waiting',
+  run_workflow: 'workflow',
+  manage_task: 'command'
+};
+
+function parseArgVal(v) {
+  if (typeof v !== 'string') return v;
+  const trimmed = v.trim();
+  if ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith('[') && trimmed.endsWith(']')) ||
+      (trimmed.startsWith('{') && trimmed.endsWith('}'))) {
+    try { return JSON.parse(trimmed); } catch (_) { /* keep raw */ }
+  }
+  return v;
+}
+
+function cleanUserText(raw) {
+  if (!raw) return '';
+  const text = String(raw);
+  const m = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i.exec(text);
+  const body = (m ? m[1] : text)
+    .replace(/@\[conversation:"([^"]+)"\]/gi, '$1 ')
+    .replace(/@\[[^\]]+\]/g, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return body.slice(0, 80);
+}
+
+function formatModel(raw) {
+  if (!raw) return { model: '', effort: '', window: 1000000 };
+  const s = String(raw).trim();
+  let effort = '';
+  const effMatch = /-(minimal|low|medium|high|max)$/i.exec(s);
+  if (effMatch) effort = effMatch[1].toLowerCase();
+  const base = effort ? s.slice(0, -effMatch[0].length) : s;
+  let model = base
+    .replace(/^gemini-4-neon/i, 'Gemini 4 Neon')
+    .replace(/^gemini-4-hydrogen(-tiered)?/i, 'Gemini 4 Hydrogen')
+    .replace(/^gemini-4-carbon/i, 'Gemini 4 Carbon')
+    .replace(/^gemini-(\d+(?:\.\d+)?)-pro/i, 'Gemini $1 Pro')
+    .replace(/^gemini-(\d+(?:\.\d+)?)-flash-lite/i, 'Gemini $1 Flash Lite')
+    .replace(/^gemini-(\d+(?:\.\d+)?)-flash/i, 'Gemini $1 Flash')
+    .replace(/^claude-/i, 'Claude ');
+  const isClaude = /claude/i.test(base);
+  const window = isClaude ? 200000 : 1000000;
+  return { model, effort, window };
+}
+
+const GENERIC_DIRS = new Set(['src', 'bridge', 'plugin', 'app', 'lib', 'dist', 'build', 'scripts', 'docs', 'tests', 'test']);
+
+function inferProject(entries) {
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const calls = entries[i].tool_calls;
+    if (!Array.isArray(calls)) continue;
+    for (const tc of calls) {
+      const args = tc && tc.args && typeof tc.args === 'object' ? tc.args : {};
+      const candidate = parseArgVal(args.Path || args.Cwd || '');
+      if (typeof candidate === 'string' && candidate.length > 3 && !/\.gemini/i.test(candidate)) {
+        const norm = candidate.replace(/\\/g, '/').replace(/\/+$/, '');
+        const parts = norm.split('/').filter(Boolean);
+        if (parts.length >= 2) {
+          const last = parts[parts.length - 1];
+          const isFile = /^\./.test(last) || /\.[a-z0-9]{1,10}$/i.test(last);
+          let idx = isFile ? parts.length - 2 : parts.length - 1;
+          while (idx > 1 && GENERIC_DIRS.has(parts[idx].toLowerCase())) idx -= 1;
+          const dir = parts[idx];
+          if (dir && !/^[a-z]:$/i.test(dir)) return dir.slice(0, 32);
+        }
+      }
+    }
+  }
+  return '';
+}
+
+function parseTs(str) {
+  if (!str) return 0;
+  const ms = Date.parse(str);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function parseTranscript(convId, filePath, mtimeMs, nowMs) {
+  const raw = fs.readFileSync(filePath, 'utf8');
+  if (!raw.trim()) return null;
+
+  const lines = raw.split(/\r?\n/);
+  const entries = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    try { entries.push(JSON.parse(line)); } catch (_) { /* skip partial line */ }
+  }
+  if (entries.length === 0) return null;
+
+  let firstTitle = '';
+  let lastSubstantiveTitle = '';
+  let lastTurnTitle = '';
+  let lastTurnStartMs = 0;
+  let lastTurnIdx = 0;
+  let lastModelRaw = '';
+  let lastFocus = '';
+  let stepsInfo = null;
+  let latestUsage = null;
+  let prevStepTs = 0;
+  let latestSpeed = null;
+  let totalOutputInTurn = 0;
+
+  const childMap = new Map();
+  let pendingRoles = [];
+
+  for (let i = 0; i < entries.length; i += 1) {
+    const e = entries[i];
+    const ts = parseTs(e.created_at);
+
+    if (e.type === 'USER_INPUT') {
+      const t = cleanUserText(e.content);
+      if (t && !firstTitle) firstTitle = t;
+      if (t) lastTurnTitle = t;
+      if (t && t.length >= 12) lastSubstantiveTitle = t;
+      lastTurnStartMs = ts || mtimeMs;
+      lastTurnIdx = i;
+      lastFocus = '';
+      totalOutputInTurn = 0;
+      prevStepTs = ts || 0;
+    }
+
+    if (e.model) lastModelRaw = e.model;
+
+    if (e.type === 'PLANNER_RESPONSE') {
+      const inp = Number(e.input_tokens) || 0;
+      const cache = Number(e.cache_read_tokens) || 0;
+      const out = Number(e.output_tokens) || 0;
+      if (inp + cache + out > 0) {
+        latestUsage = { input: inp, cacheRead: cache, output: out, total: inp + cache + out };
+      }
+      if (i >= lastTurnIdx && out > 0) {
+        totalOutputInTurn += out;
+        if (ts > 0 && prevStepTs > 0 && ts >= prevStepTs) {
+          const dt = Math.max(1, (ts - prevStepTs) / 1000);
+          if (dt <= 300) {
+            const spd = Math.round((out / dt) * 10) / 10;
+            if (spd > 0 && spd <= 500) latestSpeed = spd;
+          }
+        }
+      }
+      if (ts > 0) prevStepTs = ts;
+
+      if (Array.isArray(e.tool_calls)) {
+        for (const tc of e.tool_calls) {
+          const name = tc && tc.name;
+          const args = tc && tc.args && typeof tc.args === 'object' ? tc.args : {};
+          if (name === 'update_focus') {
+            const f = parseArgVal(args.focus);
+            if (typeof f === 'string' && f.trim()) lastFocus = f.trim().slice(0, 60);
+          } else if (name === 'update_steps') {
+            const steps = parseArgVal(args.steps);
+            if (Array.isArray(steps) && steps.length > 0) {
+              const done = steps.filter(s => s && s.status === 'done').length;
+              const cur = steps.find(s => s && s.status === 'in_progress');
+              stepsInfo = { done, total: steps.length, current: cur ? String(cur.title || '').slice(0, 48) : '' };
+            }
+          } else if (name === 'invoke_subagent') {
+            const role = String(parseArgVal(args.Role) || parseArgVal(args.TypeName) || 'Subagent').trim();
+            pendingRoles.push(role);
+          }
+        }
+      }
+    }
+
+    if (e.type === 'GENERIC' && typeof e.content === 'string') {
+      if (ts > 0) prevStepTs = ts;
+      const subMatch = /Created the following subagent:\s*\{[^}]*"conversationId"\s*:\s*"([0-9a-f-]+)"/i.exec(e.content);
+      if (subMatch) {
+        const subId = subMatch[1];
+        const role = pendingRoles.shift() || 'Subagent';
+        childMap.set(subId, { id: subId, role });
+      }
+    }
+  }
+
+  const last = entries[entries.length - 1];
+  const lastTs = parseTs(last.created_at) || mtimeMs;
+  const ageMs = Math.max(0, nowMs - Math.max(lastTs, mtimeMs));
+
+  let hasRunningStep = false;
+  for (let i = entries.length - 1; i >= lastTurnIdx; i -= 1) {
+    if (entries[i].status === 'RUNNING') { hasRunningStep = true; break; }
+  }
+
+  const lastCalls = Array.isArray(last.tool_calls) ? last.tool_calls : [];
+  const lastCallNames = lastCalls.map(t => t && t.name).filter(Boolean);
+
+  let state = 'idle';
+  let stage = 'idle';
+
+  if (lastCallNames.includes('ask_question')) {
+    state = ageMs < 30 * 60 * 1000 ? 'attention' : 'idle';
+    stage = 'waiting';
+  } else if (hasRunningStep && ageMs < STALE_RUN_MS) {
+    state = 'running';
+    stage = TOOL_STAGES[lastCallNames[0]] || 'command';
+  } else if (last.type === 'PLANNER_RESPONSE' && lastCalls.length > 0) {
+    state = ageMs < STALE_RUN_MS ? 'running' : 'idle';
+    stage = TOOL_STAGES[lastCallNames[0]] || 'tool';
+  } else if (last.type === 'USER_INPUT' || last.type === 'GENERIC' || last.type === 'SYSTEM_MESSAGE') {
+    if (ageMs < STALE_THINK_MS) {
+      state = 'running';
+      stage = last.type === 'USER_INPUT' ? 'thinking' : 'generating';
+    } else {
+      state = last.exit_code && last.exit_code !== 0 ? 'error' : 'idle';
+      stage = state === 'error' ? 'error' : 'idle';
+    }
+  } else if (last.type === 'PLANNER_RESPONSE' && lastCalls.length === 0 && last.status === 'DONE') {
+    state = 'done';
+    stage = 'done';
+  }
+
+  const modelInfo = formatModel(lastModelRaw);
+  const contextPct = latestUsage && modelInfo.window > 0
+    ? Math.min(100, Math.round((latestUsage.total / modelInfo.window) * 100))
+    : null;
+
+  const endRef = (state === 'running' || state === 'attention') ? nowMs : lastTs;
+  const elapsed = lastTurnStartMs > 0 ? Math.max(0, Math.round((endRef - lastTurnStartMs) / 1000)) : 0;
+
+  const title = (lastTurnTitle && lastTurnTitle.length >= 12 ? lastTurnTitle : (lastSubstantiveTitle || firstTitle || lastTurnTitle))
+    || ('会话 ' + convId.slice(0, 8));
+
+  return {
+    id: convId,
+    title,
+    focus: (state === 'running' || state === 'attention') ? (lastFocus || (stepsInfo && stepsInfo.current) || '') : '',
+    steps: stepsInfo ? { done: stepsInfo.done, total: stepsInfo.total } : null,
+    project: inferProject(entries),
+    model: modelInfo.model,
+    effort: modelInfo.effort,
+    stage,
+    state,
+    context: contextPct,
+    tokens: latestUsage ? { input: latestUsage.input + latestUsage.cacheRead, output: totalOutputInTurn || latestUsage.output } : null,
+    speed: state === 'running' ? latestSpeed : null,
+    elapsed,
+    updatedAt: Math.max(lastTs, mtimeMs),
+    childRefs: Array.from(childMap.values()),
+    subagents: []
+  };
+}
+
+module.exports = { parseTranscript };
