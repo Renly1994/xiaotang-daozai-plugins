@@ -1,5 +1,7 @@
+Option Explicit
+Dim fso, sh, here
 Set fso = CreateObject("Scripting.FileSystemObject")
-Set sh = CreateObject("WScript.Shell")
-dir = fso.GetParentFolderName(WScript.ScriptFullName)
-cmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File """ & dir & "\monitor.ps1"" -Mode Start"
-sh.Run cmd, 0, False
+Set sh  = CreateObject("WScript.Shell")
+here = fso.GetParentFolderName(WScript.ScriptFullName)
+sh.CurrentDirectory = here
+sh.Run "node.exe ""bridge.js""", 0, False

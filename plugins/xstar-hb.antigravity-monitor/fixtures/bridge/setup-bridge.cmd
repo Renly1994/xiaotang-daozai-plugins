@@ -1,5 +1,5 @@
 @echo off
 chcp 65001 >nul
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0monitor.ps1" -Mode Setup
+node "%~dp0bridge.js" --setup
 echo.
 pause

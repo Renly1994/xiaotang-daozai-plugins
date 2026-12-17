@@ -1,7 +1,6 @@
 'use strict';
 
 const fs = require('node:fs');
-const path = require('node:path');
 
 const STALE_RUN_MS = 10 * 60 * 1000;
 const STALE_THINK_MS = 6 * 60 * 1000;
@@ -17,6 +16,10 @@ const TOOL_STAGES = {
   run_workflow: 'workflow',
   manage_task: 'command'
 };
+
+const GENERIC_DIRS = new Set([
+  'src', 'bridge', 'plugin', 'app', 'lib', 'dist', 'build', 'scripts', 'docs', 'tests', 'test'
+]);
 
 function parseArgVal(v) {
   if (typeof v !== 'string') return v;
@@ -49,7 +52,7 @@ function formatModel(raw) {
   const effMatch = /-(minimal|low|medium|high|max)$/i.exec(s);
   if (effMatch) effort = effMatch[1].toLowerCase();
   const base = effort ? s.slice(0, -effMatch[0].length) : s;
-  let model = base
+  const model = base
     .replace(/^gemini-4-neon/i, 'Gemini 4 Neon')
     .replace(/^gemini-4-hydrogen(-tiered)?/i, 'Gemini 4 Hydrogen')
     .replace(/^gemini-4-carbon/i, 'Gemini 4 Carbon')
@@ -57,12 +60,9 @@ function formatModel(raw) {
     .replace(/^gemini-(\d+(?:\.\d+)?)-flash-lite/i, 'Gemini $1 Flash Lite')
     .replace(/^gemini-(\d+(?:\.\d+)?)-flash/i, 'Gemini $1 Flash')
     .replace(/^claude-/i, 'Claude ');
-  const isClaude = /claude/i.test(base);
-  const window = isClaude ? 200000 : 1000000;
+  const window = /claude/i.test(base) ? 200000 : 1000000;
   return { model, effort, window };
 }
-
-const GENERIC_DIRS = new Set(['src', 'bridge', 'plugin', 'app', 'lib', 'dist', 'build', 'scripts', 'docs', 'tests', 'test']);
 
 function inferProject(entries) {
   for (let i = entries.length - 1; i >= 0; i -= 1) {
@@ -94,9 +94,9 @@ function parseTs(str) {
   return Number.isFinite(ms) ? ms : 0;
 }
 
-function parseTranscript(convId, filePath, mtimeMs, nowMs) {
-  const raw = fs.readFileSync(filePath, 'utf8');
-  if (!raw.trim()) return null;
+function parseTranscriptText(convId, raw, mtimeMs, nowMs, options) {
+  const includeText = Boolean(options && options.includeText);
+  if (!raw || !raw.trim()) return null;
 
   const lines = raw.split(/\r?\n/);
   const entries = [];
@@ -128,14 +128,20 @@ function parseTranscript(convId, filePath, mtimeMs, nowMs) {
     const ts = parseTs(e.created_at);
 
     if (e.type === 'USER_INPUT') {
-      const t = cleanUserText(e.content);
-      if (t && !firstTitle) firstTitle = t;
-      if (t) lastTurnTitle = t;
-      if (t && t.length >= 12) lastSubstantiveTitle = t;
+      if (includeText) {
+        const t = cleanUserText(e.content);
+        if (t && !firstTitle) firstTitle = t;
+        if (t) lastTurnTitle = t;
+        if (t && t.length >= 12) lastSubstantiveTitle = t;
+      }
+      // New turn: always clear previous turn's steps, speed, focus, and output counters
       lastTurnStartMs = ts || mtimeMs;
       lastTurnIdx = i;
       lastFocus = '';
+      stepsInfo = null;
+      latestSpeed = null;
       totalOutputInTurn = 0;
+      pendingRoles = [];
       prevStepTs = ts || 0;
     }
 
@@ -165,30 +171,40 @@ function parseTranscript(convId, filePath, mtimeMs, nowMs) {
           const name = tc && tc.name;
           const args = tc && tc.args && typeof tc.args === 'object' ? tc.args : {};
           if (name === 'update_focus') {
-            const f = parseArgVal(args.focus);
-            if (typeof f === 'string' && f.trim()) lastFocus = f.trim().slice(0, 60);
+            if (includeText) {
+              const f = parseArgVal(args.focus);
+              if (typeof f === 'string' && f.trim()) lastFocus = f.trim().slice(0, 60);
+            }
           } else if (name === 'update_steps') {
             const steps = parseArgVal(args.steps);
             if (Array.isArray(steps) && steps.length > 0) {
               const done = steps.filter(s => s && s.status === 'done').length;
               const cur = steps.find(s => s && s.status === 'in_progress');
-              stepsInfo = { done, total: steps.length, current: cur ? String(cur.title || '').slice(0, 48) : '' };
+              stepsInfo = {
+                done,
+                total: steps.length,
+                current: (includeText && cur) ? String(cur.title || '').slice(0, 48) : ''
+              };
             }
           } else if (name === 'invoke_subagent') {
-            const role = String(parseArgVal(args.Role) || parseArgVal(args.TypeName) || 'Subagent').trim();
+            const role = includeText
+              ? String(parseArgVal(args.Role) || parseArgVal(args.TypeName) || '').trim()
+              : '';
             pendingRoles.push(role);
           }
         }
       }
     }
 
-    if (e.type === 'GENERIC' && typeof e.content === 'string') {
+    if (e.type === 'GENERIC') {
       if (ts > 0) prevStepTs = ts;
-      const subMatch = /Created the following subagent:\s*\{[^}]*"conversationId"\s*:\s*"([0-9a-f-]+)"/i.exec(e.content);
-      if (subMatch) {
-        const subId = subMatch[1];
-        const role = pendingRoles.shift() || 'Subagent';
-        childMap.set(subId, { id: subId, role });
+      if (typeof e.content === 'string') {
+        const subMatch = /Created the following subagent:\s*\{[^}]*"conversationId"\s*:\s*"([0-9a-f-]+)"/i.exec(e.content);
+        if (subMatch) {
+          const subId = subMatch[1];
+          const role = pendingRoles.shift() || '';
+          childMap.set(subId, { id: subId, role });
+        }
       }
     }
   }
@@ -196,23 +212,28 @@ function parseTranscript(convId, filePath, mtimeMs, nowMs) {
   const last = entries[entries.length - 1];
   const lastTs = parseTs(last.created_at) || mtimeMs;
   const ageMs = Math.max(0, nowMs - Math.max(lastTs, mtimeMs));
-
-  let hasRunningStep = false;
-  for (let i = entries.length - 1; i >= lastTurnIdx; i -= 1) {
-    if (entries[i].status === 'RUNNING') { hasRunningStep = true; break; }
-  }
-
   const lastCalls = Array.isArray(last.tool_calls) ? last.tool_calls : [];
   const lastCallNames = lastCalls.map(t => t && t.name).filter(Boolean);
 
+  // Determine final state of this turn: terminal DONE response ALWAYS takes precedence
+  // over earlier RUNNING tool records in the same turn.
   let state = 'idle';
   let stage = 'idle';
 
-  if (lastCallNames.includes('ask_question')) {
+  const isTerminalDone = last.type === 'PLANNER_RESPONSE' && lastCalls.length === 0 && last.status === 'DONE';
+  const isTerminalError = last.status === 'ERROR' || (last.type === 'PLANNER_RESPONSE' && last.status === 'FAILED');
+
+  if (isTerminalDone) {
+    state = 'done';
+    stage = 'done';
+  } else if (isTerminalError) {
+    state = 'error';
+    stage = 'error';
+  } else if (lastCallNames.includes('ask_question')) {
     state = ageMs < 30 * 60 * 1000 ? 'attention' : 'idle';
     stage = 'waiting';
-  } else if (hasRunningStep && ageMs < STALE_RUN_MS) {
-    state = 'running';
+  } else if (last.status === 'RUNNING') {
+    state = ageMs < STALE_RUN_MS ? 'running' : 'idle';
     stage = TOOL_STAGES[lastCallNames[0]] || 'command';
   } else if (last.type === 'PLANNER_RESPONSE' && lastCalls.length > 0) {
     state = ageMs < STALE_RUN_MS ? 'running' : 'idle';
@@ -222,12 +243,9 @@ function parseTranscript(convId, filePath, mtimeMs, nowMs) {
       state = 'running';
       stage = last.type === 'USER_INPUT' ? 'thinking' : 'generating';
     } else {
-      state = last.exit_code && last.exit_code !== 0 ? 'error' : 'idle';
+      state = (last.exit_code && last.exit_code !== 0) ? 'error' : 'idle';
       stage = state === 'error' ? 'error' : 'idle';
     }
-  } else if (last.type === 'PLANNER_RESPONSE' && lastCalls.length === 0 && last.status === 'DONE') {
-    state = 'done';
-    stage = 'done';
   }
 
   const modelInfo = formatModel(lastModelRaw);
@@ -238,15 +256,18 @@ function parseTranscript(convId, filePath, mtimeMs, nowMs) {
   const endRef = (state === 'running' || state === 'attention') ? nowMs : lastTs;
   const elapsed = lastTurnStartMs > 0 ? Math.max(0, Math.round((endRef - lastTurnStartMs) / 1000)) : 0;
 
-  const title = (lastTurnTitle && lastTurnTitle.length >= 12 ? lastTurnTitle : (lastSubstantiveTitle || firstTitle || lastTurnTitle))
-    || ('会话 ' + convId.slice(0, 8));
+  const safeId = String(convId || '').replace(/[^a-zA-Z0-9-]/g, '').slice(0, 8) || 'task';
+  const title = includeText
+    ? ((lastTurnTitle && lastTurnTitle.length >= 12 ? lastTurnTitle : (lastSubstantiveTitle || firstTitle || lastTurnTitle)) || ('会话 ' + safeId))
+    : ('会话 ' + safeId);
 
   return {
-    id: convId,
+    id: safeId,
+    fullId: convId,
     title,
-    focus: (state === 'running' || state === 'attention') ? (lastFocus || (stepsInfo && stepsInfo.current) || '') : '',
+    focus: (includeText && (state === 'running' || state === 'attention')) ? (lastFocus || (stepsInfo && stepsInfo.current) || '') : '',
     steps: stepsInfo ? { done: stepsInfo.done, total: stepsInfo.total } : null,
-    project: inferProject(entries),
+    project: includeText ? inferProject(entries) : '',
     model: modelInfo.model,
     effort: modelInfo.effort,
     stage,
@@ -255,10 +276,15 @@ function parseTranscript(convId, filePath, mtimeMs, nowMs) {
     tokens: latestUsage ? { input: latestUsage.input + latestUsage.cacheRead, output: totalOutputInTurn || latestUsage.output } : null,
     speed: state === 'running' ? latestSpeed : null,
     elapsed,
-    updatedAt: Math.max(lastTs, mtimeMs),
+    updatedAt: Math.round(Math.max(lastTs, mtimeMs)),
     childRefs: Array.from(childMap.values()),
     subagents: []
   };
 }
 
-module.exports = { parseTranscript };
+function parseTranscript(convId, filePath, mtimeMs, nowMs, options) {
+  const raw = fs.readFileSync(filePath, 'utf8');
+  return parseTranscriptText(convId, raw, mtimeMs, nowMs, options);
+}
+
+module.exports = { parseTranscript, parseTranscriptText };

@@ -2,6 +2,7 @@
 
 const W = 387;
 const STALE_MS = 3 * 60 * 1000;
+const FUTURE_SKEW_MS = 60 * 1000;
 const COLOR = {
   accent: "#7C6CF6",
   cyan: "#38BDF8",
@@ -30,6 +31,10 @@ const STAGE_LABEL = {
 function num(v, fallback) {
   const n = Number(v);
   return Number.isFinite(n) ? n : fallback;
+}
+
+function validTimestamp(v) {
+  return typeof v === "number" && Number.isSafeInteger(v) && v > 0 && v < 253402214400000;
 }
 
 function readSettings(input) {
@@ -91,20 +96,20 @@ function drawRing(nodes, cx, cy, r, state, pct, label) {
   }
 }
 
-function waitingView(title, note, state, storage) {
+function waitingView(title, note, state, storage, pinLayout) {
   const hist = (storage && Array.isArray(storage.history)) ? storage.history.slice(-24) : [];
+  const pinNodes = [
+    { circle: [11, 11, 6.5], stroke: "$track", width: 1.8 },
+    { text: "AG", at: [11, 13.5], size: 6.5, weight: 700, align: "center", fill: "$muted" }
+  ];
+  let pinWidth = 26;
+  if (pinLayout !== "minimal") {
+    pinNodes.push({ text: title, at: [23, 14.5], size: 10.5, fill: "$muted", max_width: 64 });
+    pinWidth = 90;
+  }
   return {
     status: { state: state || "idle", label: title, note: note },
-    pinned: {
-      canvas: {
-        width: 82,
-        nodes: [
-          { circle: [11, 11, 6.5], stroke: "$track", width: 1.8 },
-          { text: "AG", at: [11, 13.5], size: 6.5, weight: 700, align: "center", fill: "$muted" },
-          { text: title, at: [23, 14.5], size: 10.5, fill: "$muted", max_width: 56 }
-        ]
-      }
-    },
+    pinned: { canvas: { width: pinWidth, nodes: pinNodes } },
     canvas: {
       height: 76,
       nodes: [
@@ -162,49 +167,78 @@ function refresh(input) {
   const data = input || {};
   const settings = readSettings(data);
   const storage = (data.storage && typeof data.storage === "object") ? data.storage : {};
-  const nowMs = num(data.now, Date.now());
+  const nowMs = validTimestamp(data.now) ? data.now : Date.now();
   const tzMin = Number.isFinite(Number(data.tz)) ? Number(data.tz) : 480;
 
   if (!data.source || data.source.status === "unconfigured") {
-    return waitingView("等待授权", "先运行桥接器，再到设置授权 progress.json", "idle", storage);
+    return waitingView("等待授权", "先运行桥接器，再到设置授权 progress.json", "idle", storage, settings.pinLayout);
   }
   if (data.source.status !== "ready" || !data.source.text) {
-    return waitingView("来源不可用", "请确认桥接器正在运行且 progress.json 可读", "offline", storage);
+    return waitingView("来源不可用", "请确认桥接器正在运行且 progress.json 可读", "offline", storage, settings.pinLayout);
   }
 
   let snap;
   try { snap = JSON.parse(data.source.text); } catch (_) {
-    return waitingView("快照格式无效", "等待桥接器重新写入 progress.json", "offline", storage);
+    return waitingView("快照无效", "progress.json 解析失败，等待桥接器重写", "offline", storage, settings.pinLayout);
+  }
+  if (!snap || typeof snap !== "object" || !Array.isArray(snap.tasks)) {
+    return waitingView("快照无效", "progress.json 结构不完整，请检查桥接器版本", "offline", storage, settings.pinLayout);
   }
 
-  const updatedAt = num(snap && snap.updatedAt, 0);
-  const isStale = updatedAt > 0 && (nowMs - updatedAt > STALE_MS);
-  const rawTasks = Array.isArray(snap && snap.tasks) ? snap.tasks : [];
+  // Strict timestamp validation: reject missing, non-integer, <=0, or future timestamps.
+  const updatedAt = snap.updatedAt;
+  if (!validTimestamp(updatedAt) || updatedAt > nowMs + FUTURE_SKEW_MS) {
+    return waitingView("快照无效", "缺少有效时间戳或快照时间在未来，请核对本机时间与桥接器", "offline", storage, settings.pinLayout);
+  }
 
+  // Unified stale handling: never present expired snapshot values as live in detail or pinned capsule.
+  if (nowMs - updatedAt > STALE_MS) {
+    return waitingView("快照已过期", "上次更新 " + fmtClock(updatedAt, tzMin) + "，桥接器可能已停止", "offline", storage, settings.pinLayout);
+  }
+
+  const rawTasks = snap.tasks;
   const keepDoneMs = settings.keepDoneMin * 60 * 1000;
   const tasks = [];
   for (let i = 0; i < rawTasks.length; i += 1) {
     const t = rawTasks[i];
     if (!t || typeof t !== "object") continue;
-    let st = String(t.state || "idle");
-    if (isStale && (st === "running" || st === "attention")) st = "idle";
-    const age = updatedAt > 0 ? Math.max(0, nowMs - num(t.updatedAt, updatedAt)) : 0;
+    const st = String(t.state || "idle");
+    const taskTs = validTimestamp(t.updatedAt) ? Math.min(t.updatedAt, updatedAt) : updatedAt;
+    const age = Math.max(0, nowMs - taskTs);
     if ((st === "done" || st === "idle") && keepDoneMs === 0) continue;
     if ((st === "done" || st === "idle") && age > keepDoneMs) continue;
+
+    const cleanSubs = [];
+    if (Array.isArray(t.subagents)) {
+      for (let si = 0; si < t.subagents.length; si += 1) {
+        const sub = t.subagents[si];
+        if (!sub || typeof sub !== "object") continue;
+        cleanSubs.push({
+          title: String(sub.title || ("子代理 #" + (cleanSubs.length + 1))),
+          stage: String(sub.stage || sub.state || "idle"),
+          state: String(sub.state || "idle"),
+          elapsed: num(sub.elapsed, 0)
+        });
+      }
+    }
+
+    const rawCtx = (t.context !== null && t.context !== undefined && t.context !== "") ? num(t.context, NaN) : NaN;
     tasks.push({
       id: String(t.id || i),
-      title: String(t.title || "未命名会话"),
+      title: String(t.title || ("会话 #" + (i + 1))),
       focus: String(t.focus || ""),
-      steps: (t.steps && num(t.steps.total, 0) > 0) ? { done: num(t.steps.done, 0), total: num(t.steps.total, 0) } : null,
+      steps: (t.steps && typeof t.steps === "object" && num(t.steps.total, 0) > 0)
+        ? { done: Math.max(0, num(t.steps.done, 0)), total: Math.max(1, num(t.steps.total, 1)) }
+        : null,
       project: String(t.project || ""),
       model: String(t.model || ""),
       effort: String(t.effort || ""),
       stage: String(t.stage || st),
       state: st,
-      context: t.context !== null && t.context !== undefined ? Math.max(0, Math.min(100, Math.round(num(t.context, 0)))) : null,
+      context: Number.isFinite(rawCtx) ? Math.max(0, Math.min(100, Math.round(rawCtx))) : null,
       speed: (st === "running" && num(t.speed, 0) > 0) ? num(t.speed, 0) : null,
       elapsed: num(t.elapsed, 0),
-      subagents: Array.isArray(t.subagents) ? t.subagents : []
+      subagents: cleanSubs
     });
   }
 
@@ -237,8 +271,9 @@ function refresh(input) {
   if (summary.running > 0) headParts.push(summary.running + " 在跑");
   if (summary.attention > 0) headParts.push(summary.attention + " 等待");
   if (summary.done > 0) headParts.push(summary.done + " 完成");
-  const headText = isStale ? "桥接器已停止刷新" : (headParts.length ? headParts.join(" · ") : "当前无活跃任务");
-  nodes.push({ circle: [6, 10, 3.5], fill: isStale ? COLOR.warn : (summary.running > 0 ? COLOR.accent : COLOR.done) });
+  if (summary.error > 0) headParts.push(summary.error + " 出错");
+  const headText = headParts.length ? headParts.join(" · ") : "当前无活跃任务";
+  nodes.push({ circle: [6, 10, 3.5], fill: summary.running > 0 ? COLOR.accent : (summary.attention > 0 ? COLOR.warn : COLOR.done) });
   nodes.push({ text: headText, at: [15, 14], size: 11.5, weight: 650, fill: "$text", max_width: 230 });
   const rightHead = summary.totalSpeed > 0
     ? (summary.totalSpeed.toFixed(1) + " t/s")
@@ -284,7 +319,7 @@ function refresh(input) {
         const sub = subs[si];
         const sy = y + 48 + si * 18;
         nodes.push({ circle: [48, sy + 6, 2.8], fill: stateColor(sub.state) });
-        nodes.push({ text: String(sub.title || "Subagent"), at: [56, sy + 10], size: 9.5, fill: "$text", max_width: 210 });
+        nodes.push({ text: sub.title, at: [56, sy + 10], size: 9.5, fill: "$text", max_width: 210 });
         const sMeta = (STAGE_LABEL[sub.stage] || sub.stage) + (sub.elapsed ? (" · " + fmtElapsed(sub.elapsed)) : "");
         nodes.push({ text: sMeta, at: [W - 10, sy + 10], size: 9, align: "right", fill: "$muted", max_width: 110 });
       }
@@ -314,13 +349,13 @@ function refresh(input) {
     y += chartH + 6;
   }
 
-  const footer = "更新 " + fmtClock(updatedAt || nowMs, tzMin) + " · 活跃窗口内 " + rawTasks.length + " 个会话";
+  const footer = "更新 " + fmtClock(updatedAt, tzMin) + " · 活跃窗口内 " + rawTasks.length + " 个会话";
   nodes.push({ text: footer, at: [W - 2, y + 10], size: 9.5, align: "right", fill: "$dim", max_width: W - 4 });
   y += 16;
 
   return {
     status: {
-      state: isStale ? "offline" : (summary.running > 0 ? "running" : "succeeded"),
+      state: summary.running > 0 ? "running" : "succeeded",
       label: "Antigravity 任务监控",
       note: headText
     },
