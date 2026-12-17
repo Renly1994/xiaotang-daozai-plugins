@@ -125,7 +125,9 @@ function detailTemperature(current, target) {
 function drawDetails(printer, now, offset) {
     var binds = {};
     var mismatch = modelMismatch(printer);
-    var slots = Array.isArray(printer.slots) ? printer.slots : [];
+    var slots = Array.isArray(printer.slots) ? printer.slots.filter(function (slot) {
+        return slot && typeof slot.label === "string" && /^\d+[A-D]$/.test(slot.label);
+    }) : [];
     var selected = slots.find(function (slot) { return slot.selected; });
     var box = (selected || slots[0])?.label.slice(0, -1);
     var visibleSlots = slots.filter(function (slot) { return slot.label.slice(0, -1) === box; }).slice(0, 4);
@@ -167,14 +169,16 @@ function drawDetails(printer, now, offset) {
         nodes.push(textNode(metric[1], x, y + 15, 12, "#F2F9FC", 600));
     });
     if (hasCfs) {
-        var note = printer.state === "offline" ? " · 最後讀數" : selected ? " · 選用 " + selected.label : "";
+        var cfsStale = printer.cfsSeenAt ? now / 1000 - printer.cfsSeenAt > 30 : printer.state === "offline";
+        var note = cfsStale ? " · 最後讀數" : selected ? " · 選用 " + selected.label : "";
         nodes.push({ rect: [36, 231, 315, 1], fill: "#355462" });
         nodes.push(textNode("CFS 耗材" + note, 36, 246, 11, "#D7EFF2", 600));
         visibleSlots.forEach(function (slot, i) {
             var x = 36 + i * 79;
-            var active = slot.selected && printer.state !== "offline";
+            var active = slot.selected && !cfsStale;
             nodes.push({ rect: [x, 259, 74, 37], r: 6, fill: active ? "#21484A" : "#1B333D", stroke: active ? "#62E9CD" : "#355462" });
-            nodes.push({ circle: [x + 13, 277, 5], fill: slot.color || "#71818D", stroke: "#D7EFF2" });
+            nodes.push({ circle: [x + 13, 277, 5], fill: typeof slot.color === "string" && /^#[0-9a-f]{6}$/i.test(slot.color)
+                ? slot.color : "#71818D", stroke: "#D7EFF2" });
             nodes.push(textNode(slot.label, x + 24, 271, 10, active ? "#62E9CD" : "#D7EFF2", 700));
             nodes.push(textNode(shorten(slot.material || "—", 7), x + 24, 285, 10, "#F2F9FC", 600));
         });
