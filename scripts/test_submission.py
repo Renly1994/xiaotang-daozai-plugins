@@ -313,6 +313,16 @@ def test_owner_output_is_accepted(owner, capabilities):
     submission.check_script(status_manifest(owner=owner, capabilities=capabilities))
 
 
+def test_christmas_capability_is_reserved_for_the_builtin_plugin():
+    manifest = {"id": "daozai.christmas-desktop", "owner": "status",
+                "capabilities": ["status.page", "settings", "appearance.christmas"], "permissions": {}}
+    submission.check_script(manifest)
+    with pytest.raises(ValueError, match="官方圣诞桌面"):
+        submission.check_script({**manifest, "id": "example.christmas"})
+    with pytest.raises(ValueError, match="官方圣诞桌面"):
+        submission.check_script({**manifest, "permissions": {"source.read": "loopback"}})
+
+
 def test_input_state_accepts_resident_and_status_plugins():
     submission.check_script(status_manifest(capabilities=["status.page", "input.state"]))
     submission.check_script(status_manifest(owner="pages", capabilities=["island.pinned", "settings", "input.state"]))
@@ -785,3 +795,57 @@ def test_rejects_attachment_size(plugin, kind, count, byte_limit, expected):
 def test_rejects_invalid_attachments(plugin, fields, extras, expected):
     with pytest.raises(ValueError, match=expected):
         plugin(fields=fields, extras=extras)
+
+
+def appearance(entry, capability):
+    return dict(runtime="assets", owner="appearance", entry=entry,
+                capabilities=[capability], dataVersion=1, settings=[])
+
+
+def test_calendar_supports_marker_with_optional_canvas_and_no_data_access(plugin):
+    plugin(fields={"owner": "calendar", "capabilities": [
+        "calendar.marker", "status.page", "status.canvas", "island.pinned", "settings", "timer", "storage"]})
+    for extra in ({"capabilities": ["status.page"]}, {"capabilities": ["calendar.marker", "card"]},
+                  {"permissions": {"source.read": "file"}}, {"network": {"hosts": ["a.test"]}}):
+        with pytest.raises(ValueError):
+            submission.check_script(status_manifest(**dict({"owner": "calendar", "capabilities": ["calendar.marker"]}, **extra)))
+
+
+def test_wireless_read_only_even_when_loopback_has_actions():
+    with pytest.raises(ValueError, match="本机只读来源"):
+        submission.check_script(status_manifest(owner="wireless", capabilities=["wireless.devices"],
+            permissions={"source.read": "loopback", "source.write": "loopback"}))
+
+
+def test_pet_body_packs_only_referenced_sheets(plugin):
+    clip = {"image": "idle.png", "animation": {"frameWidth": 1, "frameHeight": 1,
+            "columns": 1, "frameCount": 1, "fps": 12, "loop": True}}
+    data = {"version": 1, "states": {"idle": clip, "hover": clip}}
+    _, files = plugin(fields=appearance("body.json", "appearance.pet-body"),
+                      extras={"body.json": json.dumps(data).encode(), "idle.png": COVER})
+    assert set(files) == {"plugin.json", "cover.png", "body.json", "idle.png"}
+
+
+@pytest.mark.parametrize("clip", [{"image": "../idle.png"}, {"image": "cover.png"},
+                                  {"image": "idle.png", "animation": {"frameWidth": 2,
+                                   "frameHeight": 1, "columns": 1, "frameCount": 1, "fps": 12, "loop": True}}])
+def test_pet_body_blocks_invalid_sheet(plugin, clip):
+    with pytest.raises(ValueError, match="角色"):
+        plugin(fields=appearance("body.json", "appearance.pet-body"), extras={"idle.png": COVER,
+               "body.json": json.dumps({"version": 1, "states": {"idle": clip}}).encode()})
+
+
+@pytest.mark.parametrize("data", [{"active": "#aabbcc"}, {"version": 2, "island": {
+    "highlight": {"mode": "segment", "colors": ["#DDDDDD"]}}, "expanded": {
+    "opacity": {"from": 0.5, "to": 1, "driver": "line", "easing": "pulse"}}}])
+def test_lyrics_accepts_classic_and_composable_styles(plugin, data):
+    plugin(fields=appearance("lyrics.json", "appearance.lyrics"),
+           extras={"lyrics.json": json.dumps(data).encode()})
+
+
+@pytest.mark.parametrize("surface", [{}, {"base": "bad"}, {"highlight": {"mode": "line", "colors": []}},
+                                     {"offsetY": {"from": 4, "to": 2}}, {"outline": {"color": "#ffffff", "width": True}}])
+def test_lyrics_rejects_invalid_styles(plugin, surface):
+    with pytest.raises(ValueError, match="歌词"):
+        plugin(fields=appearance("lyrics.json", "appearance.lyrics"),
+               extras={"lyrics.json": json.dumps({"version": 2, "island": surface}).encode()})

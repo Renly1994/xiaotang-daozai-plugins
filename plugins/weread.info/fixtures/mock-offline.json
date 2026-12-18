@@ -1,0 +1,15 @@
+{
+  "settings": {
+    "label": "微信读书",
+    "mode": "monthly",
+    "goal": "30",
+    "show-top": "true"
+  },
+  "storage": null,
+  "now": 1796034689207,
+  "sources": {
+    "default": {
+      "status": "offline"
+    }
+  }
+}
