@@ -309,7 +309,7 @@ function buildCanvas(state) {
 
     const model = pending ? pending.model : currentModel;
     const at = pending ? pending.at : (result ? result.at : 0);
-    const footer = "当前模型 · " + singleLine(model || "未设置", 40);
+    const footer = "已保存模型 · " + singleLine(model || "未设置", 40);
     nodes.push({ text: footer, at: [18, 346], size: 10, fill: "$muted", max_width: 220 });
     const stamp = formatStamp(at, state.offsetMinutes);
     if (stamp) nodes.push({ text: stamp, at: [369, 346], size: 10, align: "right", fill: "$dim", max_width: 130 });
@@ -485,7 +485,8 @@ function mapWriteError(value) {
 }
 
 function mapHttpError(status, detail) {
-    if (status === 404 || status === 405) return "HTTP " + status + "：授权地址可能填成 Base URL；请填写完整 /chat/completions 地址";
+    if (status === 404) return "HTTP 404：接口路径或模型不存在，请检查授权地址和模型名称";
+    if (status === 405) return "HTTP 405：接口不接受 POST，请检查授权地址";
     if (status === 401) return "HTTP 401：API Key 无效或已过期，请在管理授权中重新填写";
     if (status === 403) return "HTTP 403：接口拒绝访问，请检查 API Key 权限";
     if (status === 429) return "HTTP 429：请求过于频繁或额度不足，请稍后重试";
