@@ -118,6 +118,20 @@ function settingsOf(input) {
     };
 }
 
+// 默认页快照绑定的筛选值：宿主按原始设置拼 URL，这里同样取原文比较，不做归一化
+// （宁可筛选稍有改动时不复用旧缓存，也不用别的项目的清单顶替）
+function filterOf(input) {
+    var s = input && input.settings;
+    if (!s || typeof s !== "object") return "";
+    return typeof s.filter === "string" ? s.filter : "";
+}
+
+// 快照能否用于当前筛选：只有「默认」档绑定筛选；无法确认旧快照属于哪个筛选（旧版本没有 q 字段）也不复用
+function cacheMatches(key, snap, filter) {
+    if (key !== "tasks") return true;
+    return !!snap && snap.filter !== null && snap.filter === filter;
+}
+
 // ── 数据源 ──────────────────────────────────────────────────
 
 function sourceOf(input, key) {
@@ -260,7 +274,7 @@ function unpackTasks(rows) {
 //   list 最多 MAX_CACHE 条明细，供断网和切档展示
 //   d 同步当天日期（跨天后不能把旧的小计当今天）；t/o 为 null 表示小计无法算出
 //   a=1 表示这份缓存是数据不可用（非断网）时保留下来的
-function makeSnap(tasks, n, more, counts, stale, day, data) {
+function makeSnap(tasks, n, more, counts, stale, day, data, filter) {
     var t = counts && counts.today !== null && counts.today !== undefined ? counts.today : null;
     var o = counts && counts.overdue !== null && counts.overdue !== undefined ? counts.overdue : null;
     return {
@@ -271,6 +285,7 @@ function makeSnap(tasks, n, more, counts, stale, day, data) {
         d: day || "",
         f: stale ? 1 : 0,
         a: data ? 1 : 0,
+        q: typeof filter === "string" ? filter : "",
         list: packTasks(tasks)
     };
 }
@@ -297,6 +312,7 @@ function snapOf(raw) {
         day: typeof raw.d === "string" ? raw.d : "",
         stale: !!raw.f,
         data: !!raw.a,
+        filter: typeof raw.q === "string" ? raw.q : null,
         tasks: unpackTasks(raw.list)
     };
 }
@@ -599,6 +615,7 @@ function refresh(input) {
 
     var tzOff = tzOffsetOf(input);
     var todayStr = todayOf(input);
+    var filter = filterOf(input);
     var tabs = { tasks: null, week: null, all: null };
     var pages = {};
 
@@ -608,12 +625,14 @@ function refresh(input) {
         var prev = snapOf(oldTabs[key]);
         // 令牌 / 数据源问题不拿旧快照兜底，免得看起来像正常数据
         var noFallback = read.error === "noToken" || read.error === "badToken" || read.error === "missing";
+        // 默认档快照还必须属于当前筛选；筛选变了或旧快照认不出筛选时不沿用
+        var sameFilter = cacheMatches(key, prev, filter);
         if (read.error) {
-            if (prev && prev.tasks.length && !noFallback) {
+            if (prev && prev.tasks.length && sameFilter && !noFallback) {
                 // 断网/数据不可用沿用旧快照：总数、明细留着并标缓存；跨天后小计按明细重算，算不出则留空
                 var counts = countsAfterDay(prev.tasks, prev.n, prev.day, todayStr, todayNum, prev.today, prev.overdue);
                 var data = isDataError(read.error);
-                tabs[key] = makeSnap(prev.tasks, prev.n, prev.more, counts, true, todayStr, data);
+                tabs[key] = makeSnap(prev.tasks, prev.n, prev.more, counts, true, todayStr, data, key === "tasks" ? filter : "");
                 pages[key] = {
                     tasks: prev.tasks, n: prev.n, more: prev.more, today: counts.today, overdue: counts.overdue,
                     day: todayStr, stale: true, data: data, cached: prev.tasks.length, error: read.error, detail: read.detail
@@ -628,7 +647,7 @@ function refresh(input) {
             var tasks = read.tasks;
             var n = tasks.length;
             var counts = countsOf(tasks, todayNum);
-            tabs[key] = makeSnap(tasks, n, read.more, counts, false, todayStr, false);
+            tabs[key] = makeSnap(tasks, n, read.more, counts, false, todayStr, false, key === "tasks" ? filter : "");
             pages[key] = {
                 tasks: tasks, n: n, more: read.more, today: counts.today, overdue: counts.overdue,
                 day: todayStr, stale: false, data: false, cached: tasks.length, error: ""
@@ -691,20 +710,40 @@ function action(input) {
     }
 
     var todayStr = todayOf(input);
-    var page = adjustPageCounts(pageFromSnap(snapOf(st.tabs && st.tabs[TABS[tab].key])), todayStr, todayNum);
-    var tasksPage = adjustPageCounts(pageFromSnap(snapOf(st.tabs && st.tabs[TABS[TAB_TASKS].key])), todayStr, todayNum);
+    var filter = filterOf(input);
+    var pageSnap = snapOf(st.tabs && st.tabs[TABS[tab].key]);
+    var page = cacheMatches(TABS[tab].key, pageSnap, filter)
+        ? adjustPageCounts(pageFromSnap(pageSnap), todayStr, todayNum)
+        : null;
+    // 默认档快照存在但不属于当前筛选：不能顶替显示，等下次联网刷新取新筛选
+    var pageMismatch = !!pageSnap && !page;
+    var tasksSnap = snapOf(st.tabs && st.tabs[TABS[TAB_TASKS].key]);
+    var tasksPage = cacheMatches(TABS[TAB_TASKS].key, tasksSnap, filter)
+        ? adjustPageCounts(pageFromSnap(tasksSnap), todayStr, todayNum)
+        : null;
     var tasks = page ? page.tasks : [];
     var max = maxOf(settings, more);
     off = normOff(off, tasks.length, max);
     if (id === "next") off = nextOff(off, tasks.length, max);
-    var status = page && tasks.length
-        ? pageOf(settings, page, todayNum, tab, more, off, page.stale, appId)
-        : {
+    var status;
+    if (page && tasks.length) {
+        status = pageOf(settings, page, todayNum, tab, more, off, page.stale, appId);
+    } else if (pageMismatch) {
+        status = {
+            state: "offline",
+            label: "等待新筛选数据",
+            alert: "筛选条件已更改，等下次联网刷新后再看",
+            items: [],
+            actions: actionsOf(tab, 0, 0, 0, 0, false, appId)
+        };
+    } else {
+        status = {
             state: "idle",
             label: "这档没有数据",
             items: [],
             actions: actionsOf(tab, 0, 0, 0, 0, false, appId)
         };
+    }
 
     var nowMs = Number(input && input.now);
     if (!Number.isFinite(nowMs) || nowMs <= 0) nowMs = Date.now();
