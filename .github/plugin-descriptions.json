@@ -47,5 +47,9 @@
   "jerry.topbar": "在 Windows 屏幕顶部显示菜单栏，让最大化窗口和桌面图标避开顶部。需单独安装并运行菜单栏后台，在插件中授权本机地址和配对凭据。 安装说明：https://github.com/Renly1994/xiaotang-daozai-plugins/blob/f90d65826648b9a3e0f7eeb1de4e581eb4b3e146/plugins/jerry.topbar/README.md",
   "weread.info": "按周、月、年和累计查看微信读书时长与书单。需单独运行微信读书桥接并配置 API Key，重启桥接后需重新授权本机地址。 安装说明：https://github.com/Renly1994/xiaotang-daozai-plugins/blob/0a908631daed28c701108102eb766e02ffbd140b/plugins/weread.info/README.md",
   "riela.ippure": "在岛上查看多路网络出口的 IPPure 风险评分。需要单独启动 Python 桥接，由桥接发起网络探测。代理自动切换需在桥接端另行开启。 安装说明：https://github.com/Renly1994/xiaotang-daozai-plugins/blob/1798e2ca53c1fdc8e27e9b2a8ce2b6d288e2b4de/plugins/riela.ippure/README.md",
-  "gwo.fanyi": "使用自己授权的 HTTPS 接口翻译文本，需提供模型名和 API Key。点击翻译会向该接口发送文本、模型名和目标语言。设置中的默认文本会保存在本机，清除译文不会删除默认文本。"
+  "gwo.fanyi": "使用自己授权的 HTTPS 接口翻译文本，需提供模型名和 API Key。点击翻译会向该接口发送文本、模型名和目标语言。设置中的默认文本会保存在本机，清除译文不会删除默认文本。",
+  "dax666888.silver-cat": "让银灰猫住进岛仔，随音乐、专注和休息等状态切换动作。启用后在外观设置的吉祥物角色中选择。",
+  "dax666888.round-tabby": "在岛上换成圆脸银虎斑，支持悬停、播放音乐、专注和睡眠等十种状态。启用后在外观设置中选择角色。",
+  "dax666888.prepre": "在外观设置中选择 prepre，让岛上的角色跟随悬停、音乐、专注和休息等状态变换动作。",
+  "week.patch": "在岛上常驻显示星期，搭配农历、节日和节气。可设置自定义纪念日，并在日历中标注当天信息。"
 }
