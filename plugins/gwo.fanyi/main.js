@@ -3,6 +3,7 @@
 const MAX_FIELD_CHARS = 200;
 const MAX_TEXT_BYTES = 6000;
 const MAX_RESULT = 2000;
+const PENDING_TIMEOUT_MS = 120000;
 const TARGET_LABELS = {
     zh: "简体中文",
     en: "英文",
@@ -107,7 +108,6 @@ function safeResult(value) {
     const translatedText = cleanText(value.translatedText, MAX_RESULT);
     if (!translatedText) return null;
     return {
-        sourceText: cleanTextBytes(value.sourceText, MAX_TEXT_BYTES),
         translatedText: translatedText,
         sourceLang: singleLine(value.sourceLang, 40),
         targetLang: singleLine(value.targetLang, 40),
@@ -118,10 +118,12 @@ function safeResult(value) {
 
 function safePending(value) {
     if (!value || typeof value !== "object") return null;
-    const text = cleanTextBytes(value.text, MAX_TEXT_BYTES);
-    if (!text) return null;
+    let inputChars = Number(value.inputChars);
+    if (!Number.isFinite(inputChars) || inputChars < 0) {
+        inputChars = typeof value.text === "string" ? chars(cleanTextBytes(value.text, MAX_TEXT_BYTES)).length : 0;
+    }
     return {
-        text: text,
+        inputChars: Math.floor(inputChars),
         sourceLang: singleLine(value.sourceLang, 40),
         targetLang: singleLine(value.targetLang, 40),
         model: singleLine(value.model, 80),
@@ -132,17 +134,32 @@ function safePending(value) {
 function loadStorage(value) {
     const raw = value && typeof value === "object" ? value : {};
     const lastResult = safeResult(raw.lastResult);
+    const pending = safePending(raw.pending);
     let inputChars = Number(raw.inputChars);
     if (!Number.isFinite(inputChars) || inputChars < 0) {
-        inputChars = lastResult ? chars(lastResult.sourceText).length : 0;
+        if (pending) inputChars = pending.inputChars;
+        else if (raw.lastResult && typeof raw.lastResult.sourceText === "string") {
+            inputChars = chars(cleanTextBytes(raw.lastResult.sourceText, MAX_TEXT_BYTES)).length;
+        } else inputChars = 0;
     }
     return {
         v: 1,
         lastResult: lastResult,
         lastError: singleLine(raw.lastError, 200),
-        pending: safePending(raw.pending),
+        pending: pending,
         inputChars: Math.floor(inputChars)
     };
+}
+
+function pendingExpired(pending, now) {
+    return !!(pending && Number.isFinite(Number(pending.at)) && now - Number(pending.at) > PENDING_TIMEOUT_MS);
+}
+
+function expirePending(storage, now) {
+    if (!pendingExpired(storage.pending, now)) return false;
+    storage.pending = null;
+    storage.lastError = "上次翻译请求已超时，请重新点击翻译";
+    return true;
 }
 
 function wrapLines(value, maxChars, maxLines) {
@@ -205,7 +222,17 @@ function buildCanvas(state) {
     const resultLabel = staleModel
         ? "缓存译文 · " + targetLabel(targetCode) + " · " + singleLine(result.model, 24)
         : "译文 · " + targetLabel(targetCode);
-    nodes.push({ text: resultLabel, at: [18, 226], size: staleModel ? 10 : 11, weight: 600, fill: "$accent", max_width: 240 });
+    nodes.push({ text: resultLabel, at: [18, 226], size: staleModel ? 9 : 11, weight: 600, fill: "$accent", max_width: 130 });
+    if (!pending && (translated || error || storage.inputChars > 0)) {
+        nodes.push({
+            rect: [156, 210, 102, 24],
+            r: 12,
+            fill: "$track",
+            hover: { fill: "$card" },
+            hit: { action: "clear_result" }
+        });
+        nodes.push({ text: "清除译文", at: [207, 226], size: 9, weight: 600, align: "center", fill: "$text", max_width: 94 });
+    }
     if (translated) {
         nodes.push({
             rect: [268, 210, 101, 24],
@@ -300,6 +327,9 @@ function render(input, storage) {
     }
 
     const actions = [{ id: "translate", label: pending ? "翻译中…" : "翻译" }];
+    if (!pending && (result || storage.lastError || storage.inputChars > 0)) {
+        actions.push({ id: "clear_result", label: "清除译文" });
+    }
 
     let statusState = "idle";
     if (error) statusState = "error";
@@ -333,14 +363,20 @@ function render(input, storage) {
 }
 
 function refresh(input) {
-    return render(input, loadStorage(input.storage));
+    const storage = loadStorage(input.storage);
+    const now = Number.isFinite(Number(input.now)) ? Number(input.now) : Date.now();
+    expirePending(storage, now);
+    return render(input, storage);
 }
 
 function requestText(input) {
-    const form = input.action && input.action.form ? input.action.form : {};
-    const temporary = typeof form.text === "string" ? form.text : "";
-    const value = temporary.trim() ? temporary : String((input.settings || {}).text || "");
-    return { text: value.trim(), tooLong: utf8Bytes(value.trim()) > MAX_TEXT_BYTES };
+    const form = input.action && input.action.form ? input.action.form : null;
+    if (!form || typeof form.text !== "string") {
+        return { error: "缺少待翻译文本，请在页面输入后重试" };
+    }
+    const text = form.text.trim();
+    if (!text) return { error: "请先填写待翻译文本" };
+    return { text: text, tooLong: utf8Bytes(text) > MAX_TEXT_BYTES };
 }
 
 function startTranslation(input, storage) {
@@ -358,8 +394,8 @@ function startTranslation(input, storage) {
         return render(input, storage);
     }
     const requested = requestText(input);
-    if (!requested.text) {
-        storage.lastError = "请先填写待翻译文本";
+    if (requested.error) {
+        storage.lastError = requested.error;
         return render(input, storage);
     }
     if (requested.tooLong) {
@@ -370,14 +406,15 @@ function startTranslation(input, storage) {
     const settings = input.settings || {};
     const targetCode = TARGET_LABELS[settings.target_lang] ? settings.target_lang : "zh";
     const now = Number.isFinite(Number(input.now)) ? Number(input.now) : Date.now();
+    const submittedText = cleanTextBytes(requested.text, MAX_TEXT_BYTES);
     storage.pending = {
-        text: cleanTextBytes(requested.text, MAX_TEXT_BYTES),
+        inputChars: chars(submittedText).length,
         sourceLang: "auto",
         targetLang: targetCode,
         model: model,
         at: now
     };
-    storage.inputChars = chars(storage.pending.text).length;
+    storage.inputChars = storage.pending.inputChars;
     storage.lastError = "";
 
     const system = "你是专业翻译引擎。自动检测源语言并翻译成" + targetLabel(targetCode)
@@ -386,7 +423,7 @@ function startTranslation(input, storage) {
         model: model,
         messages: [
             { role: "system", content: system },
-            { role: "user", content: storage.pending.text }
+            { role: "user", content: submittedText }
         ],
         temperature: 0.2,
         stream: false
@@ -464,13 +501,18 @@ function extractContent(body) {
 function finishTranslation(input, storage) {
     const write = input.action && input.action.lastWrite ? input.action.lastWrite : null;
     const pending = storage.pending;
+    const now = Number.isFinite(Number(input.now)) ? Number(input.now) : Date.now();
+    if (pendingExpired(pending, now)) {
+        storage.pending = null;
+        storage.lastError = "上次翻译请求已超时，请重新点击翻译";
+        return render(input, storage);
+    }
     if (!write) {
         storage.lastError = "未收到模型回执，请重新点击翻译";
         storage.pending = null;
         return render(input, storage);
     }
     if (!pending) {
-        storage.lastError = "未找到本次翻译请求，请重新点击翻译";
         return render(input, storage);
     }
     if (write.error) {
@@ -517,7 +559,6 @@ function finishTranslation(input, storage) {
     const choice = Array.isArray(body.choices) ? body.choices[0] : null;
     const truncated = choice && choice.finish_reason === "length";
     storage.lastResult = {
-        sourceText: pending.text,
         translatedText: translatedText,
         sourceLang: pending.sourceLang,
         targetLang: pending.targetLang,
@@ -533,6 +574,16 @@ function action(input) {
     const current = input.action || {};
     const storage = loadStorage(input.storage);
     if (current.lastWrite) return finishTranslation(input, storage);
+    const now = Number.isFinite(Number(input.now)) ? Number(input.now) : Date.now();
+    expirePending(storage, now);
+    if (current.id === "clear_result") {
+        if (!storage.pending) {
+            storage.lastResult = null;
+            storage.lastError = "";
+            storage.inputChars = 0;
+        }
+        return render(input, storage);
+    }
     if (current.id === "translate") return startTranslation(input, storage);
     return render(input, storage);
 }

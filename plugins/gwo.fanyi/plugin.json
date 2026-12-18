@@ -3,7 +3,7 @@
   "name": "AI 翻译",
   "titleAccent": "翻译",
   "author": "GwO",
-  "version": "1.0.8",
+  "version": "1.0.9",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",
@@ -50,7 +50,7 @@
     },
     {
       "key": "text",
-      "label": "待翻译文本（岛仔宿主限制：页面输入最多200字；设置项最多80字；长英文会被截断；当前版本仅支持200字以内翻译）",
+      "label": "待翻译文本（页面200字/设置80字；点翻译会发送文本、模型名和目标语言到授权接口；本机不留原文，仅缓存译文和字数，可清除）",
       "type": "text",
       "multiline": true,
       "default": "Hello, world!"
