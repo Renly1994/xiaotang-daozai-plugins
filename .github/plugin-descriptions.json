@@ -46,5 +46,6 @@
   "xstar-hb.antigravity-monitor": "查看 Antigravity 任务进度、等待和出错状态。需另装 1.0.3 桥接并授权读取本机进度文件，默认不输出会话文字。 安装说明：https://github.com/Renly1994/xiaotang-daozai-plugins/blob/f0bcd25701172639d15b051c1a8c89b6d56da718/plugins/xstar-hb.antigravity-monitor/README.md",
   "jerry.topbar": "在 Windows 屏幕顶部显示菜单栏，让最大化窗口和桌面图标避开顶部。需单独安装并运行菜单栏后台，在插件中授权本机地址和配对凭据。 安装说明：https://github.com/Renly1994/xiaotang-daozai-plugins/blob/f90d65826648b9a3e0f7eeb1de4e581eb4b3e146/plugins/jerry.topbar/README.md",
   "weread.info": "按周、月、年和累计查看微信读书时长与书单。需单独运行微信读书桥接并配置 API Key，重启桥接后需重新授权本机地址。 安装说明：https://github.com/Renly1994/xiaotang-daozai-plugins/blob/0a908631daed28c701108102eb766e02ffbd140b/plugins/weread.info/README.md",
-  "riela.ippure": "在岛上查看多路网络出口的 IPPure 风险评分。需要单独启动 Python 桥接，由桥接发起网络探测。代理自动切换需在桥接端另行开启。 安装说明：https://github.com/Renly1994/xiaotang-daozai-plugins/blob/1798e2ca53c1fdc8e27e9b2a8ce2b6d288e2b4de/plugins/riela.ippure/README.md"
+  "riela.ippure": "在岛上查看多路网络出口的 IPPure 风险评分。需要单独启动 Python 桥接，由桥接发起网络探测。代理自动切换需在桥接端另行开启。 安装说明：https://github.com/Renly1994/xiaotang-daozai-plugins/blob/1798e2ca53c1fdc8e27e9b2a8ce2b6d288e2b4de/plugins/riela.ippure/README.md",
+  "gwo.fanyi": "使用自己授权的 HTTPS 接口翻译文本，需提供模型名和 API Key。点击翻译会向该接口发送文本、模型名和目标语言。设置中的默认文本会保存在本机，清除译文不会删除默认文本。"
 }
