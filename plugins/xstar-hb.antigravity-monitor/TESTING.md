@@ -9,7 +9,7 @@
 ```powershell
 python scripts/submission.py main HEAD
 
-$island = 'G:\Daozai\daozai.exe'
+$island = 'D:/你的目录/daozai.exe'
 $manifest = (Resolve-Path '.\plugins\xstar-hb.antigravity-monitor\plugin.json').Path
 & $island --plugin-test $manifest | Out-Host
 $LASTEXITCODE
@@ -32,6 +32,6 @@ $LASTEXITCODE
 
 下载固定发布包并核对 ZIP 与包内每个文件的 SHA-256，与 `fixtures/SHA256SUMS.txt`、`fixtures/SOURCES.json` 及 `fixtures/bridge/` 逐字节一致：
 
-- 发布包：`https://github.com/Xstar-hb/daozai-antigravity-bridge/releases/download/v1.0.2/AntigravityMonitor-Bridge-1.0.2-Windows.zip`
-- ZIP SHA-256：`3d68b7f9891de66dba6ffbcb17bec8a2f2ee3ee3857e1d64faae3aeed3c2f425`
-- 对应提交：`58bd32717022b06307567142c5e54b272d3ce536`
+- 发布包：`https://github.com/Xstar-hb/daozai-antigravity-bridge/releases/download/v1.0.3/AntigravityMonitor-Bridge-1.0.3-Windows.zip`
+- ZIP SHA-256：`463d607873fbbfec788f887433f1877de7d3194384e66e8bf933b69f3c4dfb9e`
+- 对应提交：`7423deeb3a1cf5b99b09b065d2c58d4cfb20fdef`

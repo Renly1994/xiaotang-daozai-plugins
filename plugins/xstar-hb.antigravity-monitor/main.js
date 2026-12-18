@@ -84,7 +84,20 @@ function normalizeTaskState(raw) {
   return "idle";
 }
 
-function summarizeTasks(tasks) {
+function normalizeStage(state, rawStage) {
+  if (state === "error") return "error";
+  if (state === "done") return "done";
+  if (state === "attention") return "waiting";
+  if (state === "idle") return "idle";
+  const stg = String(rawStage || "").toLowerCase();
+  if (!stg || stg === "done" || stg === "error" || stg === "idle" || stg === "waiting") {
+    return "tool";
+  }
+  return stg;
+}
+
+function summarizeTasks(tasks, settings) {
+  const showSpeed = !settings || settings.showSpeed !== false;
   const s = {
     running: 0,
     attention: 0,
@@ -198,7 +211,7 @@ function summarizeTasks(tasks) {
       s.pinRightText = s.error + " 出错";
       s.pinRightColor = COLOR.err;
     } else {
-      s.pinRightText = s.totalSpeed > 0 ? (s.totalSpeed.toFixed(0) + " t/s") : fmtElapsed(s.topElapsed);
+      s.pinRightText = (showSpeed && s.totalSpeed > 0) ? (s.totalSpeed.toFixed(0) + " t/s") : fmtElapsed(s.topElapsed);
       s.pinRightColor = COLOR.cyan;
     }
   } else if (s.primaryState === "error") {
@@ -302,9 +315,11 @@ function buildPinned(summary, settings) {
   }
 
   if (layout === "compact") {
-    const wideCompact = summary.compactLabel.length > 6;
-    nodes.push({ text: summary.compactLabel, at: [23, 14.8], size: 11, weight: 600, fill: summary.pinLeftColor, max_width: wideCompact ? 76 : 56 });
-    return { canvas: { width: wideCompact ? 104 : 82, nodes: nodes } };
+    const len = summary.compactLabel.length;
+    const maxW = len > 8 ? 86 : (len > 6 ? 76 : 56);
+    const width = len > 8 ? 114 : (len > 6 ? 104 : 82);
+    nodes.push({ text: summary.compactLabel, at: [23, 14.8], size: 11, weight: 600, fill: summary.pinLeftColor, max_width: maxW });
+    return { canvas: { width: width, nodes: nodes } };
   }
 
   nodes.push({ text: summary.pinLeftLabel, at: [23, 14.8], size: 11, weight: 600, fill: summary.pinLeftColor, max_width: 56 });
@@ -349,9 +364,11 @@ function refresh(input) {
   const rawTasks = snap.tasks;
   const keepDoneMs = settings.keepDoneMin * 60 * 1000;
   const tasks = [];
+  let validTaskCount = 0;
   for (let i = 0; i < rawTasks.length; i += 1) {
     const t = rawTasks[i];
     if (!t || typeof t !== "object") continue;
+    validTaskCount += 1;
     const st = normalizeTaskState(t.state);
     const taskTs = validTimestamp(t.updatedAt) ? Math.min(t.updatedAt, updatedAt) : updatedAt;
     const age = Math.max(0, nowMs - taskTs);
@@ -363,10 +380,11 @@ function refresh(input) {
       for (let si = 0; si < t.subagents.length; si += 1) {
         const sub = t.subagents[si];
         if (!sub || typeof sub !== "object") continue;
+        const subState = normalizeTaskState(sub.state);
         cleanSubs.push({
           title: String(sub.title || ("子代理 #" + (cleanSubs.length + 1))),
-          stage: String(sub.stage || sub.state || "idle"),
-          state: normalizeTaskState(sub.state),
+          stage: normalizeStage(subState, sub.stage),
+          state: subState,
           elapsed: num(sub.elapsed, 0)
         });
       }
@@ -383,7 +401,7 @@ function refresh(input) {
       project: String(t.project || ""),
       model: String(t.model || ""),
       effort: String(t.effort || ""),
-      stage: String(t.stage || st),
+      stage: normalizeStage(st, t.stage),
       state: st,
       context: Number.isFinite(rawCtx) ? Math.max(0, Math.min(100, Math.round(rawCtx))) : null,
       speed: (st === "running" && num(t.speed, 0) > 0) ? num(t.speed, 0) : null,
@@ -399,7 +417,7 @@ function refresh(input) {
     return ra - rb;
   });
 
-  const summary = summarizeTasks(tasks);
+  const summary = summarizeTasks(tasks, settings);
 
   const history = Array.isArray(storage.history) ? storage.history.slice(-23) : [];
   history.push([nowMs, Math.round(summary.totalSpeed * 10) / 10]);
@@ -409,10 +427,11 @@ function refresh(input) {
 
   nodes.push({ circle: [6, 10, 3.5], fill: stateColor(summary.primaryState) });
   nodes.push({ text: summary.headText, at: [15, 14], size: 11.5, weight: 650, fill: "$text", max_width: 230 });
-  const rightHead = summary.totalSpeed > 0
+  const showHeadSpeed = settings.showSpeed && summary.totalSpeed > 0;
+  const rightHead = showHeadSpeed
     ? (summary.totalSpeed.toFixed(1) + " t/s")
     : (summary.maxContext !== null ? ("最高上下文 " + summary.maxContext + "%") : "Antigravity");
-  nodes.push({ text: rightHead, at: [W - 2, 14], size: 10.5, weight: 600, align: "right", fill: summary.totalSpeed > 0 ? COLOR.cyan : "$muted", max_width: 145 });
+  nodes.push({ text: rightHead, at: [W - 2, 14], size: 10.5, weight: 600, align: "right", fill: showHeadSpeed ? COLOR.cyan : "$muted", max_width: 145 });
   y = 24;
 
   const shown = tasks.slice(0, settings.maxTasks);
@@ -483,7 +502,10 @@ function refresh(input) {
     y += chartH + 6;
   }
 
-  const footer = "更新 " + fmtClock(updatedAt, tzMin) + " · 活跃窗口内 " + rawTasks.length + " 个会话";
+  const hiddenCount = Math.max(0, validTaskCount - tasks.length);
+  const footer = hiddenCount > 0
+    ? ("更新 " + fmtClock(updatedAt, tzMin) + " · 窗口内 " + validTaskCount + " 个会话（已隐藏 " + hiddenCount + " 个）")
+    : ("更新 " + fmtClock(updatedAt, tzMin) + " · 活跃窗口内 " + validTaskCount + " 个会话");
   nodes.push({ text: footer, at: [W - 2, y + 10], size: 9.5, align: "right", fill: "$dim", max_width: W - 4 });
   y += 16;
 

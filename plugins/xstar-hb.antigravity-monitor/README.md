@@ -11,8 +11,8 @@
 首次使用前需先运行配套本机桥接器生成 `progress.json`（本机需已安装 Node.js 18+，无需 PowerShell 执行策略绕过，默认不开启开机自启）：
 
 1. 下载并完整解压固定版本桥接发布包到固定目录（例如 `D:\Daozai\antigravity-bridge\`）：
-   - 发布包：`https://github.com/Xstar-hb/daozai-antigravity-bridge/releases/download/v1.0.2/AntigravityMonitor-Bridge-1.0.2-Windows.zip`
-   - ZIP SHA-256：`3d68b7f9891de66dba6ffbcb17bec8a2f2ee3ee3857e1d64faae3aeed3c2f425`（9,783 字节，对应提交 `58bd32717022b06307567142c5e54b272d3ce536`）
+   - 发布包：`https://github.com/Xstar-hb/daozai-antigravity-bridge/releases/download/v1.0.3/AntigravityMonitor-Bridge-1.0.3-Windows.zip`
+   - ZIP SHA-256：`463d607873fbbfec788f887433f1877de7d3194384e66e8bf933b69f3c4dfb9e`（9,817 字节，对应提交 `7423deeb3a1cf5b99b09b065d2c58d4cfb20fdef`）
 2. 双击 `bridge\setup-bridge.cmd`（纯 `node.exe` 运行，默认仅输出状态与数字、不输出会话文字、默认不自启），脚本会自动后台启动桥接并把 `progress.json` 路径复制到剪贴板。
 3. 回到岛仔「设置 → Antigravity 任务监控 → 授权数据源」，选择并授权读取该 `progress.json`（在选文件窗口按 `Ctrl+V` 可直接粘贴路径）。
 

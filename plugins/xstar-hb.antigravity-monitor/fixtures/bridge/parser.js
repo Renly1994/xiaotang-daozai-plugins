@@ -110,7 +110,10 @@ function parseTranscriptText(convId, raw, mtimeMs, nowMs, options) {
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i].trim();
     if (!line) continue;
-    try { entries.push(JSON.parse(line)); } catch (_) { /* skip partial line */ }
+    try {
+      const parsed = JSON.parse(line);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) entries.push(parsed);
+    } catch (_) { /* skip partial line */ }
   }
   if (entries.length === 0) return null;
 
@@ -245,14 +248,29 @@ function parseTranscriptText(convId, raw, mtimeMs, nowMs, options) {
     state = 'error';
     stage = 'error';
   } else if (effCallNames.includes('ask_question')) {
-    state = ageMs < 30 * 60 * 1000 ? 'attention' : 'idle';
-    stage = 'waiting';
+    if (ageMs < 30 * 60 * 1000) {
+      state = 'attention';
+      stage = 'waiting';
+    } else {
+      state = 'idle';
+      stage = 'idle';
+    }
   } else if (effective.status === 'RUNNING') {
-    state = ageMs < STALE_RUN_MS ? 'running' : 'idle';
-    stage = TOOL_STAGES[effCallNames[0]] || 'command';
+    if (ageMs < STALE_RUN_MS) {
+      state = 'running';
+      stage = effCallNames.length > 0 ? (TOOL_STAGES[effCallNames[0]] || 'tool') : 'generating';
+    } else {
+      state = 'idle';
+      stage = 'idle';
+    }
   } else if (effective.type === 'PLANNER_RESPONSE' && effCalls.length > 0) {
-    state = ageMs < STALE_RUN_MS ? 'running' : 'idle';
-    stage = TOOL_STAGES[effCallNames[0]] || 'tool';
+    if (ageMs < STALE_RUN_MS) {
+      state = 'running';
+      stage = TOOL_STAGES[effCallNames[0]] || 'tool';
+    } else {
+      state = 'idle';
+      stage = 'idle';
+    }
   } else if (effective.type === 'USER_INPUT' || effective.type === 'GENERIC') {
     if (ageMs < STALE_THINK_MS) {
       state = 'running';
@@ -288,7 +306,7 @@ function parseTranscriptText(convId, raw, mtimeMs, nowMs, options) {
     stage,
     state,
     context: contextPct,
-    tokens: latestUsage ? { input: latestUsage.input + latestUsage.cacheRead, output: totalOutputInTurn || latestUsage.output } : null,
+    tokens: latestUsage ? { input: latestUsage.input + latestUsage.cacheRead, output: totalOutputInTurn } : null,
     speed: state === 'running' ? latestSpeed : null,
     elapsed,
     updatedAt: Math.round(Math.max(lastTs, mtimeMs)),
