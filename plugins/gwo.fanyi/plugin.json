@@ -3,7 +3,7 @@
   "name": "AI 翻译",
   "titleAccent": "翻译",
   "author": "GwO",
-  "version": "1.0.10",
+  "version": "1.0.11",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",
@@ -57,7 +57,7 @@
     },
     {
       "key": "target_lang",
-      "label": "目标语言",
+      "label": "默认目标语言（页面选择优先）",
       "type": "choice",
       "default": "zh",
       "choices": [
