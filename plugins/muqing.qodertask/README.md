@@ -2,7 +2,7 @@
 
 岛仔（Daozai）状态页插件：把 **Qoder IDE 本机会话记录** 变成岛上的任务进度、Token / credits 用量统计与趋势、上下文剩余与完成提示。
 
-- 插件 ID：`muqing.qodertask`，版本 `1.0.2`，API 1，JS 运行时（`main.js` 内含 QuickJS 部分与 Node 只读桥接，顶部内嵌完整 MIT 许可声明）。
+- 插件 ID：`muqing.qodertask`，版本 `1.0.3`，API 1，JS 运行时（`main.js` 内含 QuickJS 部分与 Node 只读桥接，顶部内嵌完整 MIT 许可声明）。
 - 归属：`status`（独立功能页）；21 个设置项；能力 `settings / storage / timer / status.page / status.canvas / island.pinned / action / apps.launch`。
 - 权限：`source.read: "loopback"` + `source.write: "loopback"`、`loopbackBearer: true`、`writeSources: [{key:"ack", path:"/ack"}]`；预填地址 `http://127.0.0.1:17864/qoder`。写入权限仅用于满足宿主开启「本机配对凭据（loopbackBearer）」的前提，插件不会主动发起写请求；`/ack` 只返回 204。
 - 本版本**不展示套餐额度、周期预算、额度重置日历或额度账号**。
@@ -102,20 +102,21 @@ node main.js --bridge
 
 - **分指标取榜**：桥接对每个周期（今日/本周/本月）分别输出 `projectsByTokens`（按 Token 降序）与 `projectsByCredits`（按 credits 降序），各取前 12 个项目（并列按另一指标、请求数、名称排序）；插件按当前所选指标取前 10 展示。不再以请求数截断候选，低请求高用量的项目不会从对应榜单消失。
 - **覆盖状态 `coverage`**（桥接响应字段，`stats` 之外的顶层字段）：
-  `{ status: "complete" | "partial" | "unavailable", reasons: string[], filesMatched, filesSelected, filesRead, truncatedFiles, deferredFiles }`。
-  - `partial` 触发条件：匹配文件超过 48 个（仅统计最近 48 个）、项目目录超过 64 个、目录枚举达到上限、项目目录不可读、扫描预算用完（有文件未读取）、文件超过单文件上限或扫描预算受限只统计末尾、部分记录读取失败。`error` 同步给出原因文本。
+  `{ status: "complete" | "partial" | "unavailable", reasons: string[], filesMatched, filesSelected, filesRead, truncatedFiles, deferredFiles, badLines }`。
+  - `partial` 触发条件：匹配文件超过 48 个（仅统计最近 48 个）、项目目录超过 64 个、目录枚举超过上限（确有条目未扫描；刚好达到上限且无遗漏仍为 `complete`）、项目目录不可读、会话文件信息读取失败（lstat）、存在无法解析或超长被跳过的记录行（`badLines > 0`）、扫描预算用完（有文件未读取）、文件超过单文件上限或扫描预算受限只统计末尾、部分记录读取失败。`error` 同步给出原因文本。
+  - 记录解析：格式错误或超过单行 4 MiB 的行会被跳过并计入 `badLines`，该文件保留已解析的用量，但整体标为 `partial`（不会把漏算后的值当完整总量）；尚未写到换行的尾段保留在 `pendingBytes` 等待写入完成，不标 `partial`，补上换行后的增量扫描只计入一次。
   - `unavailable`：`--home` 下的 `projects` 目录不存在或不可读；此时 `stats` 为 `null`、`tasks` 为空数组，插件首页顶部显示「会话目录不可用」、统计入口为「统计不可用」、metrics 为空（不显示为 0）；统计页显示「统计不可用」及原因，不显示零用量。
 - **插件界面标记**：`partial` 时首页统计按钮与 metrics 带「（部分）」、底部提示「部分数据：<原因>」、状态页 `status.note/alert` 同步；统计页标题旁有「部分」角标、卡片副标题带「· 部分数据」、底部说明「部分数据：…」、`status.label` 为 `用量统计（部分）`。`complete` 时与正常一致。
 
-## 只读桥接接口（v1.1.0）
+## 只读桥接接口（v1.1.1）
 
 - `node main.js --bridge [--home <dir>] [--port <port>] [--token-file <file>]`；仅监听 `127.0.0.1`，`Ctrl+C` 停止。
 - 所有接口（`GET /health`、`GET /qoder`、`POST /ack`）均要求 `Authorization: Bearer <token>`，缺失/错误返回 **401**；`Origin` 头存在或 `Host` 非 `127.0.0.1:<port>` 返回 **403**；其他路径 **404**。启动日志输出端点、配对凭据（仅本机控制台）、凭据文件与 Qoder 目录。
-- `GET /health` → `{service:"daozai-qoder-bridge", version:"1.1.0", limits, scan:{bytesRead,maxFileBytes,filesRead,truncatedFiles,deferredFiles,entriesExamined,coverage}, endpoint, pid, scanIntervalMs}`（不含 token）。
+- `GET /health` → `{service:"daozai-qoder-bridge", version:"1.1.1", limits, scan:{bytesRead,maxFileBytes,filesRead,truncatedFiles,deferredFiles,entriesExamined,coverage}, endpoint, pid, scanIntervalMs}`（不含 token）。
 - `GET /qoder` → 200 JSON：
 
 ```
-schema:1, bridgeVersion:"1.1.0", observedAt(ms), error, coverage{...},
+schema:1, bridgeVersion:"1.1.1", observedAt(ms), error, coverage{...},
 completionEpoch, completionCursor, completions:[{id, project, at(ms)}],
 tasks:[{id, project, status, updatedAt, startedAt, completedAt, model,
         usage{ inputTokens, outputTokens, cachedInputTokens, totalTokens, credits, contextRemainingPct },

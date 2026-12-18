@@ -2,7 +2,7 @@
   "id": "muqing.qodertask",
   "name": "Qoder 任务监控",
   "author": "muqing",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",
@@ -47,9 +47,18 @@
       "type": "choice",
       "default": "ring",
       "choices": [
-        { "value": "ring", "label": "旋转圆环" },
-        { "value": "line", "label": "呼吸直线" },
-        { "value": "arc", "label": "旋转弧线" }
+        {
+          "value": "ring",
+          "label": "旋转圆环"
+        },
+        {
+          "value": "line",
+          "label": "呼吸直线"
+        },
+        {
+          "value": "arc",
+          "label": "旋转弧线"
+        }
       ]
     },
     {
@@ -70,8 +79,14 @@
       "type": "choice",
       "default": "comfortable",
       "choices": [
-        { "value": "comfortable", "label": "舒展" },
-        { "value": "compact", "label": "紧凑" }
+        {
+          "value": "comfortable",
+          "label": "舒展"
+        },
+        {
+          "value": "compact",
+          "label": "紧凑"
+        }
       ]
     },
     {
@@ -80,8 +95,14 @@
       "type": "choice",
       "default": "card",
       "choices": [
-        { "value": "card", "label": "圆角卡片" },
-        { "value": "plain", "label": "极简透明" }
+        {
+          "value": "card",
+          "label": "圆角卡片"
+        },
+        {
+          "value": "plain",
+          "label": "极简透明"
+        }
       ]
     },
     {
@@ -207,9 +228,18 @@
       "type": "choice",
       "default": "400",
       "choices": [
-        { "value": "400", "label": "常规" },
-        { "value": "600", "label": "中等" },
-        { "value": "700", "label": "粗体" }
+        {
+          "value": "400",
+          "label": "常规"
+        },
+        {
+          "value": "600",
+          "label": "中等"
+        },
+        {
+          "value": "700",
+          "label": "粗体"
+        }
       ]
     }
   ],

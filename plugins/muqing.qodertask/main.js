@@ -667,14 +667,14 @@ function sanitizeStats(raw) {
     return { day: day, week: week, month: month };
 }
 function sanitizeCoverage(raw) {
-    if (!raw || typeof raw !== 'object') return { status: 'complete', reasons: [], filesMatched: null, filesSelected: null, filesRead: null, truncatedFiles: 0, deferredFiles: 0 };
+    if (!raw || typeof raw !== 'object') return { status: 'complete', reasons: [], filesMatched: null, filesSelected: null, filesRead: null, truncatedFiles: 0, deferredFiles: 0, badLines: 0 };
     var status = /^(complete|partial|unavailable)$/.test(raw.status) ? raw.status : 'complete', reasons = [];
     (Array.isArray(raw.reasons) ? raw.reasons : []).slice(0, 4).forEach(function (r) { var t = clean(r, 80); if (t) reasons.push(t); });
     return { status: status, reasons: reasons,
         filesMatched: tokenNumber(raw.filesMatched) === null ? null : Math.round(raw.filesMatched),
         filesSelected: tokenNumber(raw.filesSelected) === null ? null : Math.round(raw.filesSelected),
         filesRead: tokenNumber(raw.filesRead) === null ? null : Math.round(raw.filesRead),
-        truncatedFiles: nonNeg(raw.truncatedFiles), deferredFiles: nonNeg(raw.deferredFiles) };
+        truncatedFiles: nonNeg(raw.truncatedFiles), deferredFiles: nonNeg(raw.deferredFiles), badLines: nonNeg(raw.badLines) };
 }
 function renderStats(model, stats, period, metric, pinned) {
     var a = readAppearance(model.settings), nodes = [], tabs = ['day', 'week', 'month'], names = ['今日', '本周', '本月'];
@@ -850,7 +850,7 @@ function startBridge() {
     var port = Number(option("--port", "17864"));
     if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("端口必须在1024至65535之间");
     var limits = { fileBytes: 64 * 1024 * 1024, scanBytes: 96 * 1024 * 1024, lineBytes: 4 * 1024 * 1024, files: 48, projects: 64, directoryEntries: 4096, recentDays: 45, maxTasks: 24, staleTurnMs: 1800000 };
-    var bridgeVersion = "1.1.0", cache = new Map(), result, lastScan, lastScanAt = Date.now();
+    var bridgeVersion = "1.1.1", cache = new Map(), result, lastScan, lastScanAt = Date.now();
     var projectsRoot = path.join(root, "projects");
     var tokenFile = path.resolve(option("--token-file", process.env.QODER_BRIDGE_TOKEN_FILE || path.join(os.homedir(), ".daozai-qoder-bridge", "token")));
     var token = String(process.env.QODER_BRIDGE_TOKEN || "").trim();
@@ -1056,49 +1056,53 @@ function startBridge() {
     function scan() {
         var now = Date.now(), files = [], cutoff = now - limits.recentDays * 86400000, reasons = [], unavailable = false;
         var budget = { bytesRead: 0, maxFileBytes: 0, filesRead: 0, truncatedFiles: 0, deferredFiles: 0, entriesExamined: 0 };
-        var projectDirs = [];
+        var projectDirs = [], limitHit = false, statErrors = 0;
         try {
             var rootEntries = fs.readdirSync(projectsRoot, { withFileTypes: true }), dirs = 0;
             rootEntries.forEach(function (entry) {
+                if (budget.entriesExamined >= limits.directoryEntries) { limitHit = true; return; }
                 budget.entriesExamined++;
                 if (!entry.isDirectory()) return;
                 dirs++;
-                if (projectDirs.length < limits.projects) projectDirs.push(path.join(projectsRoot, entry.name));
+                if (dirs <= limits.projects) projectDirs.push(path.join(projectsRoot, entry.name));
             });
             if (dirs > limits.projects) reasons.push("项目目录超过 " + limits.projects + " 个，仅扫描前 " + limits.projects + " 个");
-            if (budget.entriesExamined > limits.directoryEntries) reasons.push("目录枚举达到上限，部分会话未扫描");
         } catch (_) { unavailable = true; reasons.push("Qoder 会话目录不存在或不可读"); }
         var unreadableProjects = 0;
         if (!unavailable) {
             projectDirs.forEach(function (folder) {
                 try {
                     fs.readdirSync(folder, { withFileTypes: true }).forEach(function (entry) {
-                        if (budget.entriesExamined >= limits.directoryEntries) return;
+                        if (budget.entriesExamined >= limits.directoryEntries) { limitHit = true; return; }
                         budget.entriesExamined++;
                         if (!entry.isFile() || !entry.name.endsWith(".jsonl")) return;
                         var file = path.join(folder, entry.name);
                         try {
                             var stat = fs.lstatSync(file);
                             if (stat.isFile() && !stat.isSymbolicLink() && stat.mtimeMs >= cutoff) files.push({ file: file, stat: stat });
-                        } catch (_) {}
+                        } catch (_) { statErrors++; }
                     });
                 } catch (_) { unreadableProjects++; }
             });
             if (unreadableProjects > 0) reasons.push(unreadableProjects + " 个项目目录不可读，部分会话未扫描");
+            if (limitHit) reasons.push("目录枚举达到上限，部分条目未扫描");
+            if (statErrors > 0) reasons.push(statErrors + " 个会话文件信息读取失败，部分会话未统计");
         }
         files.sort(function (a, b) { return b.stat.mtimeMs - a.stat.mtimeMs; });
         var filesMatched = files.length;
         if (filesMatched > limits.files) reasons.push("会话文件超过 " + limits.files + " 个，仅统计最近 " + limits.files + " 个");
-        var selected = unavailable ? [] : files.slice(0, limits.files), records = [];
+        var selected = unavailable ? [] : files.slice(0, limits.files), records = [], badLines = 0;
         selected.forEach(function (f) {
             try {
                 var rec = parseFile(f.file, f.stat, budget);
                 if (rec.truncated) budget.truncatedFiles++;
                 if (rec.deferred) budget.deferredFiles++;
+                if (rec.badLines > 0) badLines += rec.badLines;
                 budget.filesRead++;
                 records.push(rec);
             } catch (_) { reasons.push("部分会话记录读取失败，将在下次重试"); }
         });
+        if (badLines > 0) reasons.push("部分会话记录无法解析或过长，已跳过 " + badLines + " 行");
         if (budget.deferredFiles > 0) reasons.push("扫描预算用完，" + budget.deferredFiles + " 个文件未读取");
         if (budget.truncatedFiles > 0) reasons.push("部分会话文件较大或扫描预算受限，仅统计末尾部分");
         var uniqueReasons = reasons.filter(function (r, i) { return reasons.indexOf(r) === i; });
@@ -1109,9 +1113,10 @@ function startBridge() {
             filesSelected: selected.length,
             filesRead: budget.filesRead,
             truncatedFiles: budget.truncatedFiles,
-            deferredFiles: budget.deferredFiles
+            deferredFiles: budget.deferredFiles,
+            badLines: badLines
         };
-        lastScan = Object.assign({}, budget, { coverage: coverage.status });
+        lastScan = Object.assign({}, budget, { coverage: coverage.status, badLines: badLines });
         var keep = new Set(selected.map(function (f) { return f.file; }));
         cache.forEach(function (_, key) { if (!keep.has(key)) cache.delete(key); });
         result = buildPayload(records, now, uniqueReasons.join("；"), coverage);
