@@ -3,7 +3,7 @@
   "name": "AI 翻译",
   "titleAccent": "翻译",
   "author": "GwO",
-  "version": "1.0.11",
+  "version": "1.0.12",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",
