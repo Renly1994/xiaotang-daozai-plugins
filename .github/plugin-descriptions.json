@@ -24,7 +24,7 @@
   "shuiruzhu.hotboard": "在状态页浏览百度热搜、哔哩哔哩热门和立创开源硬件项目，点击条目打开对应页面。",
   "sunwenjun131483.stock-tracker": "在状态页查看自选股的现价、涨跌额与幅度，并按成本价和持股数量计算浮动盈亏；岛上常驻条跟随显示第一只股票。",
   "swidan123.word-cards": "在状态页和岛上常驻条背单词，支持闪卡、四选一、拼写、错词复习和自建生词本。",
-  "tingfeng.favorite-sites": "在岛上添加、编辑和删除常用网站，支持分页浏览。点击预声明的域名可在浏览器打开，其他网址可一键复制。",
+  "tingfeng.favorite-sites": "在岛上分页浏览常用网站，添加、编辑或删除收藏。可复制网址，符合要求的 HTTPS 链接经确认后可在浏览器打开。",
   "w2cl.stock": "在状态页查看六种指数、两只自选股的腾讯分时和 K 线，支持价格提醒和止盈止损。更新到 1.0.1 后需重新授权腾讯行情。",
   "workbuddy.merit-fish": "在状态页敲击木鱼累积功德，连击可升至两倍和四倍。",
   "wwrog.rog-battery": "在状态页查看 ROG OMNI 2.4G 键鼠的电量和充电状态。使用前按插件仓 README 启动本机桥接，再到插件详情授权 http://127.0.0.1:17358/。",
@@ -34,5 +34,17 @@
   "mchose.g98v3-battery": "在状态页和岛上常驻位查看鼠标、键盘的电量和充电状态，电量低于 20% 时提醒。需另行启动本机读取服务，并在插件详情中授权数据源。安装说明 https://github.com/Renly1994/xiaotang-daozai-plugins/blob/f4f5cb210fd22c3c8a8ec5cbc6345b2f28cf7009/plugins/mchose.g98v3-battery/README.md",
   "keyywang1.token-monitor-usage": "需先配置兼容的 JSON 快照，Token Monitor 原版不会自动导出。常驻显示统计日和累计 Token 用量，展开可看各工具明细。",
   "yzq.codextask": "显示 Codex 任务进度、Token 用量趋势和额度重置日历。任务数据需要另行运行只读桥接；额度共享或点击启动桥接须在岛仔单独授权，集市包不含桥接与原生助手。安装及升级说明：https://github.com/Renly1994/xiaotang-daozai-plugins/blob/21c21a0ca7f0b8876606cc5b6cb1a761d996474f/plugins/yzq.codextask/README.md",
-  "kzds-qiu.shift-reminder": "在岛上提醒上下班打卡，支持延后、加班续时、临时排班及次日晚到。不替你打卡，也不联网读取考勤。"
+  "kzds-qiu.shift-reminder": "在岛上提醒上下班打卡，支持延后、加班续时、临时排班及次日晚到。不替你打卡，也不联网读取考勤。",
+  "lesemajesty.cloud-white": "给岛仔添一层白色云影，可调模糊、透光和鼠标阴影。建议搭配深色文字的浅色皮肤。需要 Direct3D 12 和屏幕底片授权，部分系统会显示捕获黄框。",
+  "xingle.month-notes": "在月历上选择日期，记下当天的事项，添加表情和标记。记录保存在本机。",
+  "authur0.game.littlefarm": "在岛上种菜、养动物、接订单，随季节变化收集作物和动物图鉴。",
+  "hexia.todoist": "授权 Todoist 后，按筛选条件、本周或全部查看未完成任务，在岛上显示待办数量。仅供查看，不修改任务。",
+  "github.notify": "授权 GitHub 后查看未读通知和仓库动态，可按通知原因筛选、屏蔽指定仓库，或复制详情链接。",
+  "ligodie.colorstodo": "按颜色整理待办，设置日期和时间，将重要事项置顶，完成后直接勾选。",
+  "ozcharlie.ruankao-cards-open": "用翻卡和间隔复习备考信息系统项目管理师。内置 100 张样例卡，进度保存在本机，可自行授权在线题库。",
+  "muqing.qodertask": "在岛上查看 Qoder 任务进度、Token 用量和项目排行。需另行用 Node.js 启动只读桥接并授权配对。基于小叶不想敲代码的 Codex 任务监控改编。 安装说明：https://github.com/Renly1994/xiaotang-daozai-plugins/blob/a7f4c32372d3b20d613a4c67ffe75b400f5dbf8c/plugins/muqing.qodertask/README.md",
+  "xstar-hb.antigravity-monitor": "查看 Antigravity 任务进度、等待和出错状态。需另装 1.0.3 桥接并授权读取本机进度文件，默认不输出会话文字。 安装说明：https://github.com/Renly1994/xiaotang-daozai-plugins/blob/f0bcd25701172639d15b051c1a8c89b6d56da718/plugins/xstar-hb.antigravity-monitor/README.md",
+  "jerry.topbar": "在 Windows 屏幕顶部显示菜单栏，让最大化窗口和桌面图标避开顶部。需单独安装并运行菜单栏后台，在插件中授权本机地址和配对凭据。 安装说明：https://github.com/Renly1994/xiaotang-daozai-plugins/blob/f90d65826648b9a3e0f7eeb1de4e581eb4b3e146/plugins/jerry.topbar/README.md",
+  "weread.info": "按周、月、年和累计查看微信读书时长与书单。需单独运行微信读书桥接并配置 API Key，重启桥接后需重新授权本机地址。 安装说明：https://github.com/Renly1994/xiaotang-daozai-plugins/blob/0a908631daed28c701108102eb766e02ffbd140b/plugins/weread.info/README.md",
+  "riela.ippure": "在岛上查看多路网络出口的 IPPure 风险评分。需要单独启动 Python 桥接，由桥接发起网络探测。代理自动切换需在桥接端另行开启。 安装说明：https://github.com/Renly1994/xiaotang-daozai-plugins/blob/1798e2ca53c1fdc8e27e9b2a8ce2b6d288e2b4de/plugins/riela.ippure/README.md"
 }
