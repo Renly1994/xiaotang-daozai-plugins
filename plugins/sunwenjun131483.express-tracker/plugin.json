@@ -1,0 +1,138 @@
+{
+  "id": "sunwenjun131483.express-tracker",
+  "name": "快递跟踪",
+  "titleAccent": "跟踪",
+  "author": "Sun",
+  "version": "1.0.0",
+  "api": 1,
+  "runtime": "js",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "status",
+  "navigationIcon": {
+    "path": "M3 7H16V15H3Z M16 10H21L23 13V15H16",
+    "background": "#E8704A"
+  },
+  "capabilities": [
+    "status.page",
+    "status.canvas",
+    "action",
+    "browser.open",
+    "settings",
+    "timer",
+    "storage",
+    "island.pinned"
+  ],
+  "dataVersion": 1,
+  "permissions": {
+    "source.read": "https"
+  },
+  "refreshSeconds": 300,
+  "network": {
+    "hosts": [
+      "www.kuaidi100.com"
+    ],
+    "sources": [
+      {
+        "key": "p1",
+        "url": "https://www.kuaidi100.com/query?type={settings.com1}&postid={settings.nu1}"
+      },
+      {
+        "key": "p2",
+        "url": "https://www.kuaidi100.com/query?type={settings.com2}&postid={settings.nu2}"
+      },
+      {
+        "key": "p3",
+        "url": "https://www.kuaidi100.com/query?type={settings.com3}&postid={settings.nu3}"
+      }
+    ],
+    "minRefreshSeconds": 60
+  },
+  "attribution": {
+    "label": "快递100",
+    "url": "https://www.kuaidi100.com/"
+  },
+  "settings": [
+    {
+      "key": "com1",
+      "label": "包裹 1 · 快递公司",
+      "type": "choice",
+      "default": "yuantong",
+      "choices": [
+        { "value": "yuantong", "label": "圆通速递" },
+        { "value": "zhongtong", "label": "中通快递" },
+        { "value": "yunda", "label": "韵达快递" },
+        { "value": "shentong", "label": "申通快递" }
+      ]
+    },
+    {
+      "key": "nu1",
+      "label": "包裹 1 · 运单号",
+      "type": "text",
+      "default": "输入运单号"
+    },
+    {
+      "key": "note1",
+      "label": "包裹 1 · 备注（可选，如商品/平台）",
+      "type": "text",
+      "default": "备注（可选）"
+    },
+    {
+      "key": "com2",
+      "label": "包裹 2 · 快递公司",
+      "type": "choice",
+      "default": "shunfeng",
+      "choices": [
+        { "value": "shunfeng", "label": "顺丰速运" },
+        { "value": "jd", "label": "京东物流" },
+        { "value": "jtexpress", "label": "极兔速递" },
+        { "value": "kuayue", "label": "跨越速运" }
+      ]
+    },
+    {
+      "key": "nu2",
+      "label": "包裹 2 · 运单号",
+      "type": "text",
+      "default": "输入运单号"
+    },
+    {
+      "key": "note2",
+      "label": "包裹 2 · 备注（可选，如商品/平台）",
+      "type": "text",
+      "default": "备注（可选）"
+    },
+    {
+      "key": "com3",
+      "label": "包裹 3 · 快递公司",
+      "type": "choice",
+      "default": "debangkuaidi",
+      "choices": [
+        { "value": "debangkuaidi", "label": "德邦快递" },
+        { "value": "ems", "label": "EMS" },
+        { "value": "youzhengguonei", "label": "邮政包裹" },
+        { "value": "huitongkuaidi", "label": "百世快递" }
+      ]
+    },
+    {
+      "key": "nu3",
+      "label": "包裹 3 · 运单号",
+      "type": "text",
+      "default": "输入运单号"
+    },
+    {
+      "key": "note3",
+      "label": "包裹 3 · 备注（可选，如商品/平台）",
+      "type": "text",
+      "default": "备注（可选）"
+    }
+  ],
+  "statusLayout": {
+    "components": [
+      { "type": "canvas" }
+    ],
+    "style": {
+      "accent": "#E8704A",
+      "icon": "chart"
+    }
+  }
+}
