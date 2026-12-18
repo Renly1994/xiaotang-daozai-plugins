@@ -1,0 +1,63 @@
+{
+  "id": "com.feilai.volume-mixer",
+  "name": "音量混音器",
+  "titleAccent": "混音器",
+  "navigationIcon": {
+    "path": "M4 9H8L12 5V19L8 15H4Z M15 9Q17.5 12 15 15 M18 6.5Q22 12 18 17.5",
+    "background": "#4C86D8"
+  },
+  "author": "lai-2007",
+  "version": "1.0.0",
+  "api": 1,
+  "runtime": "js",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "status",
+  "capabilities": [
+    "status.page",
+    "status.canvas",
+    "action",
+    "settings",
+    "timer",
+    "storage"
+  ],
+  "refreshSeconds": 5,
+  "dataVersion": 1,
+  "permissions": {
+    "source.read": "loopback",
+    "source.write": "loopback"
+  },
+  "loopbackDefaultUrl": "http://127.0.0.1:39778/status",
+  "loopbackBearer": true,
+  "writeSources": [
+    {
+      "key": "audioCommand",
+      "path": "/command"
+    }
+  ],
+  "settings": [
+    {
+      "key": "title",
+      "label": "名字",
+      "type": "text",
+      "default": "lai-2007"
+    },
+    {
+      "key": "target",
+      "label": "目标日期",
+      "type": "date",
+      "default": "2026-12-25"
+    }
+  ],
+  "statusLayout": {
+    "components": [
+      { "type": "canvas" }
+    ],
+    "style": {
+      "accent": "#5BADEF",
+      "density": "comfortable",
+      "surface": "card",
+      "emphasis": "normal"
+    }
+  }
+}
