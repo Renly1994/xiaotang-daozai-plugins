@@ -19,7 +19,7 @@ from submission import PLUGIN_ID, ROOT, git, read_plugin, version
 
 GITEE_PATH = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 MIRROR_BRANCH = "master"
-ZIP_LIMIT = 576 * 1024
+ZIP_LIMIT = 832 * 1024
 CATALOG_LIMIT = 64 * 1024
 METRICS_DIR = ROOT / "services" / "market-metrics"
 

@@ -2,6 +2,14 @@
 
 准备 Windows、GitHub 账号和支持插件的岛仔版本。手里的岛仔如果缺少「设置 → 插件」，请先更新。集市接受待办卡片、独立状态页和 AI 额度来源等插件。AI 额度来源需要岛仔 v0.6.70 或更新版本。
 
+### 日历、外观与无线设备投稿
+
+- 日历标注归属 `calendar`，声明 `calendar.marker`，可附带状态页、画布和常驻位。仅收无权限、离线运行的脚本。
+- 整身角色与歌词样式均用 `runtime: "assets"`、`owner: "appearance"`、`dataVersion: 1`、空设置和空权限。每个包只声明一种外观能力。
+- `appearance.pet-body` 的入口为 `body.json`，至少提供 `idle`。角色 PNG 放在包根目录，按文件名去重后合计不超过 512 KiB。封面单独提供。
+- `appearance.lyrics` 的入口为 `lyrics.json`，支持旧版配色和 [版本 2 组合样式](https://github.com/Renly1994/xiaotang-daozai/blob/v0.6.77/docs/plugins/sdk-v1-design.md#可组合歌词样式入口版本-2)。分段高亮依赖歌词本身的分段时间戳。
+- 无线设备只读来源归属 `wireless`，声明 `wireless.devices`，仅可附加 `timer`、`settings`、`storage`。权限只选 `source.read` 的 `file` 或 `loopback`，刷新间隔至少 60 秒。请单独说明采集器来源和启停方法，不随插件打包。0.6.77 尚不支持这类来源，等对应本体发布后再上架。
+
 ## 1. 从模板创建插件
 
 登录 GitHub，在岛仔插件仓点 **Fork**，把仓库复制到自己的账号。用 GitHub Desktop 将自己的 fork 克隆到电脑，从最新的 `main` 新建投稿分支。[岛仔插件仓](https://github.com/Renly1994/xiaotang-daozai-plugins) · [GitHub Desktop 操作说明](https://docs.github.com/en/desktop/adding-and-cloning-repositories/cloning-and-forking-repositories-from-github-desktop?platform=windows)

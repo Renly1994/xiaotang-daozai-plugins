@@ -40,10 +40,12 @@ NAVIGATION_NUMBER = re.compile(
     r"[ \t\r\n]*([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[Ee][+-]?[0-9]+)?)[ \t\r\n]*,?"
 )
 OPTIONAL_FILES = {"README.md", "LICENSE", "LICENSE.txt"}
-SCRIPT_OWNERS = {"tasks": {"card"}, "status": {"status.page"}, "quota": {"quota.source"}, "pages": {"island.pinned"}}
+APPEARANCE = {"body.json": "appearance.pet-body", "lyrics.json": "appearance.lyrics"}
+SCRIPT_OWNERS = {"calendar": {"calendar.marker"}, "wireless": {"wireless.devices"},
+                 "tasks": {"card"}, "status": {"status.page"}, "quota": {"quota.source"}, "pages": {"island.pinned"}}
 SCRIPT_CAPABILITIES = {
     "status.page", "status.canvas", "appearance.christmas", "island.pinned", "action", "event", "notice",
-    "timer", "storage", "settings", "card", "calendar.marker", "quota.source", "input.state",
+    "timer", "storage", "settings", "card", "calendar.marker", "wireless.devices", "quota.source", "input.state",
     "navigation.goto", "quota.read", "apps.launch", "selection.read", "browser.open",
 }
 DOMAIN = re.compile(r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
@@ -75,6 +77,85 @@ def check_cover(cover):
     width, height = struct.unpack(">II", cover[16:24])
     if not (0 < width <= 1920 and 0 < height <= 1080):
         raise ValueError("封面尺寸必须小于或等于 1920 × 1080")
+
+
+def check_pet_body(raw, read, files):
+    body = load_json(raw, "body.json", reject_duplicate_keys=True)
+    known = {"idle", "hover", "wake", "happy", "satisfied", "music", "warning", "focus", "doze", "sleep"}
+    if (not isinstance(body, dict) or body.keys() != {"version", "states"}
+            or type(body["version"]) is not int or body["version"] != 1
+            or not isinstance(body["states"], dict) or "idle" not in body["states"]
+            or body["states"].keys() - known):
+        raise ValueError("角色包需要版本 1、idle 和有效的角色状态")
+    remaining = IMAGE_TOTAL_LIMIT
+    for clip in body["states"].values():
+        if (not isinstance(clip, dict) or clip.keys() - {"image", "animation"}
+                or not isinstance(clip.get("image"), str) or clip["image"] == "cover.png"
+                or not re.fullmatch(r"[a-z0-9_-]{1,64}\.png", clip["image"]) or not valid_package_path(clip["image"])):
+            raise ValueError("角色图片必须是根目录的 PNG，不能使用封面")
+        name = clip["image"]
+        if name not in files:
+            files[name] = read(name, remaining)
+            remaining -= len(files[name])
+        image = files[name]
+        if (len(image) < 45 or not image.startswith(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
+                or not image.endswith(b"\0\0\0\0IEND\xaeB\x60\x82")):
+            raise ValueError("角色图片必须是 PNG")
+        w, h = struct.unpack(">II", image[16:24])
+        if not (1 <= w <= 2048 and 1 <= h <= 2048):
+            raise ValueError("角色图集尺寸不能超过 2048 像素")
+        a = clip.get("animation")
+        if a is None:
+            continue
+        keys = {"frameWidth", "frameHeight", "columns", "frameCount", "fps"}
+        if (not isinstance(a, dict) or a.keys() != keys | {"loop"} or type(a["loop"]) is not bool
+                or any(type(a[k]) is not int or a[k] <= 0 for k in keys)
+                or a["fps"] > 60 or a["frameCount"] > 240 or a["frameWidth"] * a["columns"] != w
+                or (a["frameCount"] + a["columns"] - 1) // a["columns"] * a["frameHeight"] != h):
+            raise ValueError("角色动画帧参数与图集尺寸不符")
+
+
+def check_lyrics(raw):
+    def color(value):
+        return isinstance(value, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", value)
+
+    def number(value, low, high):
+        return type(value) in (float, int) and low <= value <= high
+
+    data = load_json(raw, "lyrics.json", reject_duplicate_keys=True)
+    if not isinstance(data, dict) or data.keys() - {"active", "inactive", "version", "island", "expanded"}:
+        raise ValueError("歌词样式字段无效")
+    version = data.get("version", 1)
+    surfaces = data.keys() & {"island", "expanded"}
+    colors = data.keys() & {"active", "inactive"}
+    if (type(version) is not int or version not in (1, 2) or (version == 2) != bool(surfaces)
+            or not (surfaces or colors) or not all(color(data[k]) for k in colors)):
+        raise ValueError("歌词样式版本或颜色无效")
+    for name in surfaces:
+        s = data[name]
+        if (not isinstance(s, dict) or not s or s.keys() - {"base", "highlight", "opacity", "offsetY", "outline"}
+                or "base" in s and not color(s["base"])):
+            raise ValueError("歌词显示位置或底色无效")
+        if "highlight" in s:
+            style = s["highlight"]
+            if (not isinstance(style, dict) or style.keys() != {"mode", "colors"}
+                    or style["mode"] not in ("line", "segment") or not isinstance(style["colors"], list)
+                    or not 1 <= len(style["colors"]) <= 8 or not all(map(color, style["colors"]))):
+                raise ValueError("歌词高亮模式或配色无效")
+        if "outline" in s:
+            outline = s["outline"]
+            if (not isinstance(outline, dict) or outline.keys() != {"color", "width"}
+                    or not color(outline["color"]) or not number(outline["width"], 0.25, 1.5)):
+                raise ValueError("歌词描边无效")
+        for key, low, high in (("opacity", 0.25, 1), ("offsetY", -3, 3)):
+            if key not in s:
+                continue
+            track = s[key]
+            if (not isinstance(track, dict) or track.keys() - {"from", "to", "driver", "easing"}
+                    or any(not number(track.get(k), low, high) for k in ("from", "to"))
+                    or track.get("driver", "line") not in ("line", "segment")
+                    or track.get("easing", "linear") not in ("linear", "smooth", "pulse")):
+                raise ValueError(f"歌词动画参数无效 {key}")
 
 
 def check_shortcuts(raw):
@@ -252,6 +333,10 @@ def check_loopback_write(manifest, capabilities):
 
 def check_network(manifest, capabilities):
     permissions = manifest.get("permissions")
+    if manifest["owner"] == "wireless" and permissions not in ({"source.read": "file"}, {"source.read": "loopback"}):
+        raise ValueError("wireless.devices 需要一种本机只读来源，支持 file 或 loopback")
+    if manifest["owner"] == "calendar" and (permissions != {} or "network" in manifest):
+        raise ValueError("日历标注仅支持无权限离线脚本")
     write = permissions == {"source.read": "loopback", "source.write": "loopback"}
     https_post = permissions == {"source.write": "https"}
     loopback = write or permissions == {"source.read": "loopback"}
@@ -270,8 +355,8 @@ def check_network(manifest, capabilities):
         check_loopback_default(manifest["loopbackDefaultUrl"])
     if loopback or permissions == {"source.read": "file"}:
         owner = manifest["owner"]
-        if not (owner == "status" or (owner == "quota" and loopback)):
-            raise ValueError("permissions 中的本机文件只读权限仅适用于独立状态页，回环只读权限适用于独立状态页和额度来源")
+        if not (owner in {"status", "wireless"} or (owner == "quota" and loopback)):
+            raise ValueError("permissions 中的本机文件只读权限仅适用于独立状态页和无线设备来源，回环只读权限还适用于额度来源")
         if "network" in manifest or "attribution" in manifest:
             raise ValueError("本机文件或回环只读权限不能声明 network 或 attribution")
         return
@@ -510,7 +595,7 @@ def check_status_layout(layout, capabilities):
 def check_script(manifest):
     owner = manifest.get("owner")
     if not isinstance(owner, str) or owner not in SCRIPT_OWNERS:
-        raise ValueError("集市支持待办、状态页、AI 额度和岛上显示归属")
+        raise ValueError("集市支持待办、状态页、AI 额度、岛上显示、日历和无线设备归属")
     capabilities = manifest.get("capabilities")
     if not isinstance(capabilities, list) or any(
         not isinstance(name, str) or name not in SCRIPT_CAPABILITIES for name in capabilities
@@ -521,6 +606,13 @@ def check_script(manifest):
         raise ValueError("清单能力重复声明")
     if "quota.source" in names and owner != "quota":
         raise ValueError("quota.source 只适用于 AI 额度归属")
+    if "wireless.devices" in names and owner != "wireless":
+        raise ValueError("wireless.devices 只适用于无线设备来源归属")
+    if owner == "wireless" and names - {"wireless.devices", "timer", "settings", "storage"}:
+        raise ValueError("无线设备来源仅允许只读设备输出、定时、设置和存储")
+    if owner == "calendar" and names - {"calendar.marker", "timer", "settings", "storage",
+                                        "status.page", "status.canvas", "island.pinned"}:
+        raise ValueError("日历标注只支持日历、展示和本机设置能力")
     independent_page = owner == "status" and "status.page" in names
     christmas = "appearance.christmas" in names
     if (christmas != (manifest.get("id") == "daozai.christmas-desktop")
@@ -530,8 +622,8 @@ def check_script(manifest):
         raise ValueError("岛上显示插件只能声明常驻内容和对应的辅助能力")
     if "input.state" in names and not (independent_page or owner == "pages" and "island.pinned" in names):
         raise ValueError("input.state 需要岛上显示或独立状态页")
-    if "calendar.marker" in names and not independent_page:
-        raise ValueError("calendar.marker 只适用于声明了 status.page 的独立状态页插件")
+    if "calendar.marker" in names and owner != "calendar" and not independent_page:
+        raise ValueError("calendar.marker 只适用于日历或声明了 status.page 的独立状态页插件")
     if "navigationIcon" in manifest:
         if not independent_page:
             raise ValueError("navigationIcon 只适用于声明了 status.page 的独立状态页插件")
@@ -677,6 +769,11 @@ def read_plugin(repo, commit, plugin_id):
     elif manifest.get("runtime") == "assets" and manifest.get("owner") == "mail":
         entry = MAIL_VIEW_ENTRY
         required.update(runtime="assets", owner="mail", entry=entry, dataVersion=1)
+    elif manifest.get("runtime") == "assets" and manifest.get("owner") == "appearance":
+        entry = manifest.get("entry")
+        if not isinstance(entry, str) or entry not in APPEARANCE:
+            raise ValueError("外观资源入口须为 body.json 或 lyrics.json")
+        required.update(dataVersion=1, settings=[], capabilities=[APPEARANCE[entry]])
     elif manifest.get("runtime") == "assets":
         entry = "shortcuts.json"
         required.update(runtime="assets", owner="pages", entry=entry, dataVersion=1,
@@ -708,6 +805,8 @@ def read_plugin(repo, commit, plugin_id):
             raise ValueError(f"清单 {key} 与 {entry} 对应的插件格式不符")
     if entry == MAIL_VIEW_ENTRY:
         files[entry] = read(entry, 4 * 1024)
+    elif entry in APPEARANCE:
+        files[entry] = read(entry, 8 * 1024)
     else:
         files[entry] = read(entry, MATERIAL_LIMIT if is_material else PACKAGE_FILES[entry])
     allowed = set(files) | OPTIONAL_FILES
@@ -717,6 +816,11 @@ def read_plugin(repo, commit, plugin_id):
         check_wireless(files[entry], manifest)
     elif entry == MAIL_VIEW_ENTRY:
         check_mail_view(files[entry], manifest)
+    elif entry == "body.json":
+        check_pet_body(files[entry], read, files)
+        allowed.update(files)
+    elif entry == "lyrics.json":
+        check_lyrics(files[entry])
     elif is_material:
         check_material(manifest, files[entry])
     else:
