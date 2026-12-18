@@ -1,0 +1,112 @@
+{
+  "id": "xstar-hb.antigravity-monitor",
+  "name": "Antigravity 任务监控",
+  "titleAccent": "监控",
+  "author": "Xstar-hb",
+  "version": "1.0.0",
+  "api": 2,
+  "runtime": "js",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "status",
+  "capabilities": [
+    "status.page",
+    "status.canvas",
+    "island.pinned",
+    "settings",
+    "storage",
+    "timer"
+  ],
+  "dataVersion": 1,
+  "permissions": {
+    "source.read": "file"
+  },
+  "settings": [
+    {
+      "key": "max_tasks",
+      "label": "最多显示任务",
+      "type": "choice",
+      "default": "5",
+      "choices": [
+        { "value": "3", "label": "3 个" },
+        { "value": "5", "label": "5 个" },
+        { "value": "8", "label": "8 个" }
+      ]
+    },
+    {
+      "key": "keep_done",
+      "label": "已完成任务保留",
+      "type": "choice",
+      "default": "30",
+      "choices": [
+        { "value": "0", "label": "不保留" },
+        { "value": "5", "label": "5 分钟" },
+        { "value": "15", "label": "15 分钟" },
+        { "value": "30", "label": "30 分钟" },
+        { "value": "60", "label": "1 小时" }
+      ]
+    },
+    {
+      "key": "pin_layout",
+      "label": "常驻胶囊布局",
+      "type": "choice",
+      "default": "full",
+      "choices": [
+        { "value": "full", "label": "完整：环 + 状态 + 用时/速率" },
+        { "value": "compact", "label": "紧凑：环 + 活跃数" },
+        { "value": "minimal", "label": "极简：仅圆环" }
+      ]
+    },
+    {
+      "key": "show_model",
+      "label": "显示模型与推理等级",
+      "type": "switch",
+      "default": "true"
+    },
+    {
+      "key": "show_subagents",
+      "label": "显示子代理任务",
+      "type": "switch",
+      "default": "true"
+    },
+    {
+      "key": "show_speed",
+      "label": "显示估算速率 (t/s)",
+      "type": "switch",
+      "default": "true"
+    },
+    {
+      "key": "show_chart",
+      "label": "显示底部趋势曲线",
+      "type": "switch",
+      "default": "true"
+    }
+  ],
+  "settingsInfo": [
+    {
+      "title": "第一次使用",
+      "description": "本插件只读本机桥接器生成的 progress.json。授权前请先运行配套桥接器，再在下方完成授权。",
+      "collapsed": false,
+      "source": { "file": "hints.json" },
+      "labelField": "step",
+      "valueFields": ["detail"],
+      "separator": " · "
+    }
+  ],
+  "refreshSeconds": 60,
+  "statusLayout": {
+    "components": [{ "type": "canvas" }],
+    "style": {
+      "accent": "#7C6CF6",
+      "density": "comfortable",
+      "surface": "plain",
+      "emphasis": "normal",
+      "icon": "chart"
+    }
+  },
+  "navigationIcon": {
+    "path": "M12 3.5L18.5 18.5L15.2 18.5L13.7 14.8H10.3L8.8 18.5H5.5L12 3.5Z M12 8.2L10.9 12.2H13.1L12 8.2Z",
+    "background": "#7C6CF6"
+  },
+  "data": ["hints.json"]
+}
