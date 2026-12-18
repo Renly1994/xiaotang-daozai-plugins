@@ -88,6 +88,13 @@ function inferProject(entries) {
   return '';
 }
 
+function isPassiveTailEvent(e) {
+  if (!e || typeof e !== 'object') return false;
+  if (e.type !== 'SYSTEM_MESSAGE' && e.type !== 'CHECKPOINT') return false;
+  const st = String(e.status || '').toUpperCase();
+  return st !== 'RUNNING' && st !== 'ERROR' && st !== 'FAILED';
+}
+
 function parseTs(str) {
   if (!str) return 0;
   const ms = Date.parse(str);
@@ -210,18 +217,26 @@ function parseTranscriptText(convId, raw, mtimeMs, nowMs, options) {
   }
 
   const last = entries[entries.length - 1];
+  // Ignore trailing passive system events (e.g. non-working SYSTEM_MESSAGE / CHECKPOINT after DONE)
+  // within the current turn so terminal completion/error state is preserved.
+  let effectiveIdx = entries.length - 1;
+  while (effectiveIdx > lastTurnIdx && isPassiveTailEvent(entries[effectiveIdx])) {
+    effectiveIdx -= 1;
+  }
+  const effective = entries[effectiveIdx];
   const lastTs = parseTs(last.created_at) || mtimeMs;
+  const effectiveTs = parseTs(effective.created_at) || lastTs;
   const ageMs = Math.max(0, nowMs - Math.max(lastTs, mtimeMs));
-  const lastCalls = Array.isArray(last.tool_calls) ? last.tool_calls : [];
-  const lastCallNames = lastCalls.map(t => t && t.name).filter(Boolean);
+  const effCalls = Array.isArray(effective.tool_calls) ? effective.tool_calls : [];
+  const effCallNames = effCalls.map(t => t && t.name).filter(Boolean);
 
-  // Determine final state of this turn: terminal DONE response ALWAYS takes precedence
-  // over earlier RUNNING tool records in the same turn.
+  // Determine final state of this turn: terminal DONE/ERROR response ALWAYS takes precedence
+  // over earlier RUNNING tool records and trailing passive system events in the same turn.
   let state = 'idle';
   let stage = 'idle';
 
-  const isTerminalDone = last.type === 'PLANNER_RESPONSE' && lastCalls.length === 0 && last.status === 'DONE';
-  const isTerminalError = last.status === 'ERROR' || (last.type === 'PLANNER_RESPONSE' && last.status === 'FAILED');
+  const isTerminalDone = effective.type === 'PLANNER_RESPONSE' && effCalls.length === 0 && effective.status === 'DONE';
+  const isTerminalError = effective.type === 'ERROR_MESSAGE' || effective.status === 'ERROR' || (effective.type === 'PLANNER_RESPONSE' && effective.status === 'FAILED');
 
   if (isTerminalDone) {
     state = 'done';
@@ -229,21 +244,21 @@ function parseTranscriptText(convId, raw, mtimeMs, nowMs, options) {
   } else if (isTerminalError) {
     state = 'error';
     stage = 'error';
-  } else if (lastCallNames.includes('ask_question')) {
+  } else if (effCallNames.includes('ask_question')) {
     state = ageMs < 30 * 60 * 1000 ? 'attention' : 'idle';
     stage = 'waiting';
-  } else if (last.status === 'RUNNING') {
+  } else if (effective.status === 'RUNNING') {
     state = ageMs < STALE_RUN_MS ? 'running' : 'idle';
-    stage = TOOL_STAGES[lastCallNames[0]] || 'command';
-  } else if (last.type === 'PLANNER_RESPONSE' && lastCalls.length > 0) {
+    stage = TOOL_STAGES[effCallNames[0]] || 'command';
+  } else if (effective.type === 'PLANNER_RESPONSE' && effCalls.length > 0) {
     state = ageMs < STALE_RUN_MS ? 'running' : 'idle';
-    stage = TOOL_STAGES[lastCallNames[0]] || 'tool';
-  } else if (last.type === 'USER_INPUT' || last.type === 'GENERIC' || last.type === 'SYSTEM_MESSAGE') {
+    stage = TOOL_STAGES[effCallNames[0]] || 'tool';
+  } else if (effective.type === 'USER_INPUT' || effective.type === 'GENERIC') {
     if (ageMs < STALE_THINK_MS) {
       state = 'running';
-      stage = last.type === 'USER_INPUT' ? 'thinking' : 'generating';
+      stage = effective.type === 'USER_INPUT' ? 'thinking' : 'generating';
     } else {
-      state = (last.exit_code && last.exit_code !== 0) ? 'error' : 'idle';
+      state = (effective.exit_code && effective.exit_code !== 0) ? 'error' : 'idle';
       stage = state === 'error' ? 'error' : 'idle';
     }
   }
@@ -253,7 +268,7 @@ function parseTranscriptText(convId, raw, mtimeMs, nowMs, options) {
     ? Math.min(100, Math.round((latestUsage.total / modelInfo.window) * 100))
     : null;
 
-  const endRef = (state === 'running' || state === 'attention') ? nowMs : lastTs;
+  const endRef = (state === 'running' || state === 'attention') ? nowMs : effectiveTs;
   const elapsed = lastTurnStartMs > 0 ? Math.max(0, Math.round((endRef - lastTurnStartMs) / 1000)) : 0;
 
   const safeId = String(convId || '').replace(/[^a-zA-Z0-9-]/g, '').slice(0, 8) || 'task';

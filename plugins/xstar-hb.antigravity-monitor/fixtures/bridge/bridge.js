@@ -111,7 +111,7 @@ function scanOnce() {
     task.subagents = task.subagents.slice(-8);
   }
 
-  const stateRank = { running: 0, attention: 1, error: 2, done: 3, idle: 4 };
+  const stateRank = { attention: 0, running: 1, error: 2, done: 3, idle: 4 };
   const tasks = [];
   for (const task of parsedMap.values()) {
     if (childIds.has(task.fullId)) continue;

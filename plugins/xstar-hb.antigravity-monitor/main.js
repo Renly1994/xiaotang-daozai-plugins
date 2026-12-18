@@ -75,6 +75,157 @@ function stateColor(st) {
   return COLOR.idle;
 }
 
+function normalizeTaskState(raw) {
+  const s = String(raw || "idle").toLowerCase();
+  if (s === "running") return "running";
+  if (s === "attention" || s === "waiting" || s === "paused") return "attention";
+  if (s === "error" || s === "failed") return "error";
+  if (s === "done" || s === "succeeded") return "done";
+  return "idle";
+}
+
+function summarizeTasks(tasks) {
+  const s = {
+    running: 0,
+    attention: 0,
+    done: 0,
+    error: 0,
+    idle: 0,
+    totalSpeed: 0,
+    maxContext: null,
+    topElapsed: 0,
+    topAttentionElapsed: 0,
+    topErrorElapsed: 0,
+    primaryState: "idle",
+    outerState: "idle",
+    headText: "AG 空闲",
+    compactLabel: "AG 空闲",
+    pinLeftLabel: "AG 空闲",
+    pinLeftColor: "$text",
+    pinRightText: "待命",
+    pinRightColor: "$muted"
+  };
+
+  for (let i = 0; i < tasks.length; i += 1) {
+    const t = tasks[i];
+    if (t.state === "running") {
+      s.running += 1;
+      if (t.speed) s.totalSpeed += t.speed;
+      if (t.elapsed > s.topElapsed) s.topElapsed = t.elapsed;
+    } else if (t.state === "attention") {
+      s.attention += 1;
+      if (t.elapsed > s.topAttentionElapsed) s.topAttentionElapsed = t.elapsed;
+    } else if (t.state === "error") {
+      s.error += 1;
+      if (t.elapsed > s.topErrorElapsed) s.topErrorElapsed = t.elapsed;
+    } else if (t.state === "done") {
+      s.done += 1;
+    } else {
+      s.idle += 1;
+    }
+    if (t.context !== null && (s.maxContext === null || t.context > s.maxContext)) {
+      s.maxContext = t.context;
+    }
+  }
+
+  // Unified primary state & outer status.state: distinguish waiting, running, error, done, idle.
+  if (s.attention > 0) {
+    s.primaryState = "attention";
+    s.outerState = "paused";
+  } else if (s.running > 0) {
+    s.primaryState = "running";
+    s.outerState = "running";
+  } else if (s.error > 0) {
+    s.primaryState = "error";
+    s.outerState = "error";
+  } else if (s.done > 0) {
+    s.primaryState = "done";
+    s.outerState = "succeeded";
+  } else {
+    s.primaryState = "idle";
+    s.outerState = "idle";
+  }
+
+  const headParts = [];
+  if (s.attention > 0) headParts.push(s.attention + " 等待");
+  if (s.running > 0) headParts.push(s.running + " 在跑");
+  if (s.error > 0) headParts.push(s.error + " 出错");
+  if (s.done > 0) headParts.push(s.done + " 完成");
+  s.headText = headParts.length ? headParts.join(" · ") : "AG 空闲";
+
+  // Compact capsule text preserves mixed waiting/error hints without counting waiting as running.
+  if (s.attention > 0 && s.running > 0 && s.error > 0) {
+    s.compactLabel = s.attention + "等 " + s.running + "跑 " + s.error + "错";
+  } else if (s.attention > 0 && s.error > 0) {
+    s.compactLabel = s.attention + "等 " + s.error + "错";
+  } else if (s.attention > 0 && s.running > 0) {
+    s.compactLabel = s.attention + "等 " + s.running + "跑";
+  } else if (s.running > 0 && s.error > 0) {
+    s.compactLabel = s.running + "跑 " + s.error + "错";
+  } else if (s.attention > 0) {
+    s.compactLabel = s.attention + " 等待";
+  } else if (s.running > 0) {
+    s.compactLabel = s.running + " 在跑";
+  } else if (s.error > 0) {
+    s.compactLabel = s.error + " 出错";
+  } else if (s.done > 0) {
+    s.compactLabel = s.done + " 完成";
+  } else {
+    s.compactLabel = "AG 空闲";
+  }
+
+  // Full capsule left + right slots, prioritizing mixed waiting/error notices over speed/context.
+  if (s.primaryState === "attention") {
+    s.pinLeftLabel = s.attention + " 等待";
+    s.pinLeftColor = COLOR.warn;
+    if (s.running > 0 && s.error > 0) {
+      s.pinRightText = s.running + "跑 " + s.error + "错";
+      s.pinRightColor = COLOR.err;
+    } else if (s.error > 0) {
+      s.pinRightText = s.error + " 出错";
+      s.pinRightColor = COLOR.err;
+    } else if (s.running > 0) {
+      s.pinRightText = s.running + " 在跑";
+      s.pinRightColor = COLOR.accent;
+    } else {
+      s.pinRightText = s.topAttentionElapsed > 0 ? fmtElapsed(s.topAttentionElapsed) : "待确认";
+      s.pinRightColor = COLOR.warn;
+    }
+  } else if (s.primaryState === "running") {
+    s.pinLeftLabel = s.running + " 在跑";
+    s.pinLeftColor = COLOR.accent;
+    if (s.error > 0) {
+      s.pinRightText = s.error + " 出错";
+      s.pinRightColor = COLOR.err;
+    } else {
+      s.pinRightText = s.totalSpeed > 0 ? (s.totalSpeed.toFixed(0) + " t/s") : fmtElapsed(s.topElapsed);
+      s.pinRightColor = COLOR.cyan;
+    }
+  } else if (s.primaryState === "error") {
+    s.pinLeftLabel = s.error + " 出错";
+    s.pinLeftColor = COLOR.err;
+    if (s.done > 0) {
+      s.pinRightText = s.done + " 完成";
+      s.pinRightColor = "$muted";
+    } else {
+      s.pinRightText = s.topErrorElapsed > 0 ? fmtElapsed(s.topErrorElapsed) : "待处理";
+      s.pinRightColor = COLOR.err;
+    }
+  } else if (s.primaryState === "done") {
+    s.pinLeftLabel = s.done + " 完成";
+    s.pinLeftColor = COLOR.done;
+    s.pinRightText = s.maxContext !== null ? ("ctx " + s.maxContext + "%") : "已完成";
+    s.pinRightColor = "$muted";
+  } else {
+    s.pinLeftLabel = "AG 空闲";
+    s.pinLeftColor = "$text";
+    s.pinRightText = "待命";
+    s.pinRightColor = "$muted";
+  }
+
+  return s;
+}
+
 function drawRing(nodes, cx, cy, r, state, pct, label) {
   const col = stateColor(state);
   nodes.push({ circle: [cx, cy, r], fill: state === "attention" ? "#F59E0B18" : "$card", stroke: "$track", width: 2.2 });
@@ -124,23 +275,24 @@ function waitingView(title, note, state, storage, pinLayout) {
 
 function buildPinned(summary, settings) {
   const layout = settings.pinLayout;
-  const active = summary.running + summary.attention;
-  const primaryState = summary.running > 0 ? "running" : summary.attention > 0 ? "attention" : summary.done > 0 ? "done" : "idle";
+  const primaryState = summary.primaryState;
   const ringPct = summary.maxContext;
   const nodes = [];
-  const col = stateColor(primaryState);
 
   nodes.push({ circle: [11, 11, 7], stroke: "$track", width: 1.9 });
   if (primaryState === "running") {
     const sweep = ringPct !== null ? Math.max(36, Math.min(355, Math.round(ringPct * 3.6))) : 230;
     nodes.push({ arc: { c: [11, 11], r: 7, start: -90, sweep: sweep }, stroke: COLOR.accent, width: 2.1, cap: "round" });
-    nodes.push({ text: String(active), at: [11, 13.8], size: 8, weight: 700, align: "center", fill: "$text" });
+    nodes.push({ text: String(summary.running), at: [11, 13.8], size: 8, weight: 700, align: "center", fill: "$text" });
+  } else if (primaryState === "attention") {
+    nodes.push({ arc: { c: [11, 11], r: 7, start: -90, sweep: 300 }, stroke: COLOR.warn, width: 2, cap: "round" });
+    nodes.push({ text: "!", at: [11, 14], size: 8.5, weight: 700, align: "center", fill: COLOR.warn });
+  } else if (primaryState === "error") {
+    nodes.push({ arc: { c: [11, 11], r: 7, start: -90, sweep: 360 }, stroke: COLOR.err, width: 1.9 });
+    nodes.push({ text: "×", at: [11, 14], size: 8.5, weight: 700, align: "center", fill: COLOR.err });
   } else if (primaryState === "done") {
     nodes.push({ arc: { c: [11, 11], r: 7, start: -90, sweep: 360 }, stroke: COLOR.done, width: 1.8 });
     nodes.push({ text: "✓", at: [11, 14], size: 8.5, weight: 700, align: "center", fill: COLOR.done });
-  } else if (primaryState === "attention") {
-    nodes.push({ arc: { c: [11, 11], r: 7, start: -90, sweep: 300 }, stroke: COLOR.warn, width: 2 });
-    nodes.push({ text: "!", at: [11, 14], size: 8.5, weight: 700, align: "center", fill: COLOR.warn });
   } else {
     nodes.push({ text: "A", at: [11, 13.8], size: 7.5, weight: 700, align: "center", fill: "$muted" });
   }
@@ -149,17 +301,15 @@ function buildPinned(summary, settings) {
     return { canvas: { width: 26, nodes: nodes } };
   }
 
-  const label = active > 0 ? (active + " 在跑") : (summary.done > 0 ? (summary.done + " 完成") : "AG 空闲");
-  nodes.push({ text: label, at: [23, 14.8], size: 11, weight: 600, fill: active > 0 ? col : "$text", max_width: 56 });
   if (layout === "compact") {
-    return { canvas: { width: 82, nodes: nodes } };
+    const wideCompact = summary.compactLabel.length > 6;
+    nodes.push({ text: summary.compactLabel, at: [23, 14.8], size: 11, weight: 600, fill: summary.pinLeftColor, max_width: wideCompact ? 76 : 56 });
+    return { canvas: { width: wideCompact ? 104 : 82, nodes: nodes } };
   }
 
-  const rightText = active > 0
-    ? (summary.totalSpeed > 0 ? summary.totalSpeed.toFixed(0) + " t/s" : fmtElapsed(summary.topElapsed))
-    : (ringPct !== null ? ("ctx " + ringPct + "%") : "待命");
+  nodes.push({ text: summary.pinLeftLabel, at: [23, 14.8], size: 11, weight: 600, fill: summary.pinLeftColor, max_width: 56 });
   nodes.push({ line: [82, 6, 82, 16], stroke: "$track", width: 1 });
-  nodes.push({ text: rightText, at: [89, 14.8], size: 10.5, weight: 600, fill: active > 0 ? COLOR.cyan : "$muted", max_width: 56 });
+  nodes.push({ text: summary.pinRightText, at: [89, 14.8], size: 10.5, weight: 600, fill: summary.pinRightColor, max_width: 56 });
   return { canvas: { width: 146, nodes: nodes } };
 }
 
@@ -202,7 +352,7 @@ function refresh(input) {
   for (let i = 0; i < rawTasks.length; i += 1) {
     const t = rawTasks[i];
     if (!t || typeof t !== "object") continue;
-    const st = String(t.state || "idle");
+    const st = normalizeTaskState(t.state);
     const taskTs = validTimestamp(t.updatedAt) ? Math.min(t.updatedAt, updatedAt) : updatedAt;
     const age = Math.max(0, nowMs - taskTs);
     if ((st === "done" || st === "idle") && keepDoneMs === 0) continue;
@@ -216,7 +366,7 @@ function refresh(input) {
         cleanSubs.push({
           title: String(sub.title || ("子代理 #" + (cleanSubs.length + 1))),
           stage: String(sub.stage || sub.state || "idle"),
-          state: String(sub.state || "idle"),
+          state: normalizeTaskState(sub.state),
           elapsed: num(sub.elapsed, 0)
         });
       }
@@ -242,24 +392,14 @@ function refresh(input) {
     });
   }
 
-  const summary = { running: 0, attention: 0, done: 0, error: 0, totalSpeed: 0, maxContext: null, topElapsed: 0 };
-  for (let i = 0; i < tasks.length; i += 1) {
-    const t = tasks[i];
-    if (t.state === "running") {
-      summary.running += 1;
-      if (t.speed) summary.totalSpeed += t.speed;
-      if (t.elapsed > summary.topElapsed) summary.topElapsed = t.elapsed;
-    } else if (t.state === "attention") {
-      summary.attention += 1;
-    } else if (t.state === "done") {
-      summary.done += 1;
-    } else if (t.state === "error") {
-      summary.error += 1;
-    }
-    if (t.context !== null && (summary.maxContext === null || t.context > summary.maxContext)) {
-      summary.maxContext = t.context;
-    }
-  }
+  const stateOrder = { attention: 0, running: 1, error: 2, done: 3, idle: 4 };
+  tasks.sort(function (a, b) {
+    const ra = stateOrder[a.state] !== undefined ? stateOrder[a.state] : 9;
+    const rb = stateOrder[b.state] !== undefined ? stateOrder[b.state] : 9;
+    return ra - rb;
+  });
+
+  const summary = summarizeTasks(tasks);
 
   const history = Array.isArray(storage.history) ? storage.history.slice(-23) : [];
   history.push([nowMs, Math.round(summary.totalSpeed * 10) / 10]);
@@ -267,14 +407,8 @@ function refresh(input) {
   const nodes = [];
   let y = 0;
 
-  const headParts = [];
-  if (summary.running > 0) headParts.push(summary.running + " 在跑");
-  if (summary.attention > 0) headParts.push(summary.attention + " 等待");
-  if (summary.done > 0) headParts.push(summary.done + " 完成");
-  if (summary.error > 0) headParts.push(summary.error + " 出错");
-  const headText = headParts.length ? headParts.join(" · ") : "当前无活跃任务";
-  nodes.push({ circle: [6, 10, 3.5], fill: summary.running > 0 ? COLOR.accent : (summary.attention > 0 ? COLOR.warn : COLOR.done) });
-  nodes.push({ text: headText, at: [15, 14], size: 11.5, weight: 650, fill: "$text", max_width: 230 });
+  nodes.push({ circle: [6, 10, 3.5], fill: stateColor(summary.primaryState) });
+  nodes.push({ text: summary.headText, at: [15, 14], size: 11.5, weight: 650, fill: "$text", max_width: 230 });
   const rightHead = summary.totalSpeed > 0
     ? (summary.totalSpeed.toFixed(1) + " t/s")
     : (summary.maxContext !== null ? ("最高上下文 " + summary.maxContext + "%") : "Antigravity");
@@ -355,9 +489,9 @@ function refresh(input) {
 
   return {
     status: {
-      state: summary.running > 0 ? "running" : "succeeded",
+      state: summary.outerState,
       label: "Antigravity 任务监控",
-      note: headText
+      note: summary.headText
     },
     pinned: buildPinned(summary, settings),
     canvas: { height: y, nodes: nodes },

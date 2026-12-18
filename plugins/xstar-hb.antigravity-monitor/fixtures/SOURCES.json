@@ -1,45 +1,45 @@
 {
-  "repo": "https://github.com/Xstar-hb/daozai-antigravity-bridge",
-  "tag": "v1.0.1",
-  "commit": "5a12d3eb1580e03f1b8ae1cba856c43d8543cd9f",
-  "releaseAsset": {
-    "name": "AntigravityMonitor-Bridge-1.0.1-Windows.zip",
-    "url": "https://github.com/Xstar-hb/daozai-antigravity-bridge/releases/download/v1.0.1/AntigravityMonitor-Bridge-1.0.1-Windows.zip",
-    "bytes": 12760,
-    "sha256": "f0fbf29d8788294d4892e679d69550024d68eede0a7b843f723c6b7fc1336f54"
-  },
-  "files": {
-    "bridge/LICENSE": {
-      "bytes": 1123,
-      "sha256": "51d30fcd887a6fe99d98b9b407b3a47daa7a8545d33d091cff90c545936ef043"
-    },
-    "bridge/bridge.js": {
-      "bytes": 10690,
-      "sha256": "5620172ecd77391a035256bfab83defcbb2ac7d0c42119151cd7910fbd2d3526"
-    },
-    "bridge/launch.vbs": {
-      "bytes": 251,
-      "sha256": "9d0b81e864709d6697c591c6d8d1e83c880f72d9904d6ec98e6c01ca7e5387cc"
-    },
-    "bridge/parser.js": {
-      "bytes": 10583,
-      "sha256": "69283cd15b28f3695077f14833ff8b11b3557ca9a97a13a381b024719c7b58b5"
-    },
-    "bridge/setup-bridge.cmd": {
-      "bytes": 68,
-      "sha256": "c91dafac35226d0d78aa31310a91a9c39ef72b76a5e8c2e01aca6fab8b6a47cd"
-    },
-    "bridge/start-bridge.cmd": {
-      "bytes": 71,
-      "sha256": "e323a4924116dfbd71f8f6fe7135a011f9ae728e133524e3346e1a5830178d7d"
-    },
-    "bridge/status-bridge.cmd": {
-      "bytes": 69,
-      "sha256": "6a3db5524b03fe31d3226ab1b7a80fd3d823f273a7e0ce9c0ce1699431c84c68"
-    },
-    "bridge/stop-bridge.cmd": {
-      "bytes": 67,
-      "sha256": "00f39f4c2e10019327b4dd60f8fc17624a22dd8a89efe7b7edd6313c5fb2138e"
-    }
-  }
+    "repo":  "https://github.com/Xstar-hb/daozai-antigravity-bridge",
+    "tag":  "v1.0.2",
+    "commit":  "58bd32717022b06307567142c5e54b272d3ce536",
+    "releaseAsset":  {
+                         "name":  "AntigravityMonitor-Bridge-1.0.2-Windows.zip",
+                         "url":  "https://github.com/Xstar-hb/daozai-antigravity-bridge/releases/download/v1.0.2/AntigravityMonitor-Bridge-1.0.2-Windows.zip",
+                         "bytes":  9783,
+                         "sha256":  "3d68b7f9891de66dba6ffbcb17bec8a2f2ee3ee3857e1d64faae3aeed3c2f425"
+                     },
+    "files":  {
+                  "bridge/bridge.js":  {
+                                           "bytes":  10690,
+                                           "sha256":  "43eb2a30ef072c463a6acff65b42cfb6ad4b86ca4e91937f28348888cc6fffcf"
+                                       },
+                  "bridge/launch.vbs":  {
+                                            "bytes":  251,
+                                            "sha256":  "9d0b81e864709d6697c591c6d8d1e83c880f72d9904d6ec98e6c01ca7e5387cc"
+                                        },
+                  "bridge/LICENSE":  {
+                                         "bytes":  1123,
+                                         "sha256":  "51d30fcd887a6fe99d98b9b407b3a47daa7a8545d33d091cff90c545936ef043"
+                                     },
+                  "bridge/parser.js":  {
+                                           "bytes":  11408,
+                                           "sha256":  "ed03b73eddb4eb1840997d8d47b6b15a77ab0bd00bbbff9181909265c04a0426"
+                                       },
+                  "bridge/setup-bridge.cmd":  {
+                                                  "bytes":  68,
+                                                  "sha256":  "c91dafac35226d0d78aa31310a91a9c39ef72b76a5e8c2e01aca6fab8b6a47cd"
+                                              },
+                  "bridge/start-bridge.cmd":  {
+                                                  "bytes":  71,
+                                                  "sha256":  "e323a4924116dfbd71f8f6fe7135a011f9ae728e133524e3346e1a5830178d7d"
+                                              },
+                  "bridge/status-bridge.cmd":  {
+                                                   "bytes":  69,
+                                                   "sha256":  "6a3db5524b03fe31d3226ab1b7a80fd3d823f273a7e0ce9c0ce1699431c84c68"
+                                               },
+                  "bridge/stop-bridge.cmd":  {
+                                                 "bytes":  67,
+                                                 "sha256":  "00f39f4c2e10019327b4dd60f8fc17624a22dd8a89efe7b7edd6313c5fb2138e"
+                                             }
+              }
 }
