@@ -147,7 +147,9 @@ function loadStorage(value) {
         lastResult: lastResult,
         lastError: singleLine(raw.lastError, 200),
         pending: pending,
-        inputChars: Math.floor(inputChars)
+        inputChars: Math.floor(inputChars),
+        targetLang: TARGET_LABELS[raw.targetLang] ? raw.targetLang : "",
+        langMenuOpen: raw.langMenuOpen === true
     };
 }
 
@@ -196,7 +198,8 @@ function buildCanvas(state) {
     const currentModel = singleLine(settings.model, 80);
     const staleModel = !!(result && currentModel && result.model && result.model !== currentModel);
     const translated = result ? result.translatedText : "";
-    const targetCode = pending ? pending.targetLang : (result ? result.targetLang : settings.target_lang);
+    const selectedTarget = storage.targetLang || (TARGET_LABELS[settings.target_lang] ? settings.target_lang : "zh");
+    const targetChanged = !!(result && !pending && result.targetLang !== selectedTarget);
     const nodes = [];
 
     nodes.push({ rect: [0, 0, 387, 360], r: 16, fill: "$card", shadow: "sm" });
@@ -219,10 +222,9 @@ function buildCanvas(state) {
     }
     nodes.push(buttonNode);
     nodes.push({ text: pending ? "翻译中…" : "翻译", at: [193.5, 189], size: 14, weight: 700, align: "center", fill: "#FFFFFF" });
-    const resultLabel = staleModel
-        ? "缓存译文 · " + targetLabel(targetCode) + " · " + singleLine(result.model, 24)
-        : "译文 · " + targetLabel(targetCode);
-    nodes.push({ text: resultLabel, at: [18, 226], size: staleModel ? 9 : 11, weight: 600, fill: "$accent", max_width: 130 });
+    const resultLabel = "译文 · " + targetLabel(selectedTarget) + " ▾";
+    nodes.push({ rect: [14, 206, 138, 28], r: 8, fill: "$card", hover: { fill: "$track" }, hit: { action: "toggle_lang_menu" } });
+    nodes.push({ text: resultLabel, at: [18, 226], size: 11, weight: 600, fill: "$accent", max_width: 130 });
     if (!pending && (translated || error || storage.inputChars > 0)) {
         nodes.push({
             rect: [156, 210, 102, 24],
@@ -233,7 +235,7 @@ function buildCanvas(state) {
         });
         nodes.push({ text: "清除译文", at: [207, 226], size: 9, weight: 600, align: "center", fill: "$text", max_width: 94 });
     }
-    if (translated) {
+    if (translated && !targetChanged) {
         nodes.push({
             rect: [268, 210, 101, 24],
             r: 12,
@@ -244,7 +246,32 @@ function buildCanvas(state) {
         nodes.push({ text: "复制译文", at: [318.5, 226], size: 9, weight: 600, align: "center", fill: "$text", max_width: 93 });
     }
 
-    if (pending) {
+    if (storage.langMenuOpen) {
+        nodes.push({ rect: [14, 238, 359, 94], r: 10, fill: "$card", stroke: "$track", width: 1, shadow: "sm" });
+        const languages = Object.keys(TARGET_LABELS);
+        for (let i = 0; i < languages.length; i++) {
+            const code = languages[i];
+            const col = i % 2;
+            const row = Math.floor(i / 2);
+            const selected = code === selectedTarget;
+            nodes.push({
+                rect: [20 + col * 176, 244 + row * 28, 168, 22],
+                r: 7,
+                fill: selected ? "#3E8E7E" : "$track",
+                hover: { fill: selected ? "#327567" : "$card" },
+                hit: { action: "lang_" + code }
+            });
+            nodes.push({
+                text: TARGET_LABELS[code],
+                at: [104 + col * 176, 259 + row * 28],
+                size: 10,
+                weight: selected ? 700 : 500,
+                align: "center",
+                fill: selected ? "#FFFFFF" : "$text",
+                max_width: 156
+            });
+        }
+    } else if (pending) {
         nodes.push({ text: "正在翻译，请稍候…", at: [18, 252], size: 14, weight: 600, fill: "$muted" });
         nodes.push({ rect: [18, 274, 351, 6], r: 3, fill: "$track" });
         nodes.push({ rect: [18, 274, 120, 6], r: 3, fill: "$accent" });
@@ -252,6 +279,8 @@ function buildCanvas(state) {
         nodes.push({ text: "请先在管理授权中配置接口地址和 API Key", at: [18, 252], size: 12, weight: 600, fill: "#B5473A", max_width: 351 });
         nodes.push({ text: "授权地址必须是完整 /chat/completions 地址，不是 Base URL", at: [18, 272], size: 10, fill: "#B5473A", max_width: 351 });
         nodes.push({ text: "StepFun 示例：https://api.stepfun.com/step_plan/v1/chat/completions", at: [18, 292], size: 9, fill: "$muted", max_width: 351 });
+    } else if (targetChanged) {
+        nodes.push({ text: "目标语言已变更，请重新翻译", at: [18, 252], size: 12, weight: 600, fill: "#B5473A" });
     } else if (error) {
         const errorLines = wrapLines(error, 34, 3);
         for (let i = 0; i < errorLines.length; i++) {
@@ -299,10 +328,13 @@ function render(input, storage) {
     const pending = storage.pending;
     const title = singleLine(settings.title || "AI 翻译", 40);
     const staleModel = !!(result && model && result.model && result.model !== model);
+    const selectedTarget = storage.targetLang || (TARGET_LABELS[settings.target_lang] ? settings.target_lang : "zh");
+    const targetChanged = !!(result && !pending && result.targetLang !== selectedTarget);
 
     let summary;
     if (error) summary = singleLine(error, 100);
     else if (pending) summary = "正在翻译，请等待模型返回";
+    else if (targetChanged) summary = "目标语言已变更，请重新翻译";
     else if (result && staleModel) summary = "模型已变更，请重新翻译；当前显示缓存结果";
     else if (result) summary = singleLine(result.translatedText, 90);
     else if (!authorized) summary = "请先在管理授权中配置接口地址和 API Key";
@@ -315,6 +347,9 @@ function render(input, storage) {
         note = "请先在管理授权中配置接口地址和 API Key。接口地址和密钥只需填写一次。";
     } else if (pending) {
         note = "请求已提交。岛仔会在收到回执后再次调用插件；API Key 由宿主保管，不会进入插件存储。";
+    } else if (targetChanged) {
+        note = "目标语言已变更，请重新翻译。当前选择：" + targetLabel(selectedTarget)
+            + "；旧译文目标语言：" + targetLabel(result.targetLang);
     } else if (result && staleModel) {
         note = "当前模型：" + model + "\n模型已变更，请重新翻译。以下为旧模型 " + singleLine(result.model, 40)
             + " 的缓存结果。\n目标语言：" + targetLabel(result.targetLang)
@@ -334,7 +369,7 @@ function render(input, storage) {
     let statusState = "idle";
     if (error) statusState = "error";
     else if (pending) statusState = "running";
-    else if (staleModel) statusState = "idle";
+    else if (staleModel || targetChanged) statusState = "idle";
     else if (result) statusState = "succeeded";
 
     const status = {
@@ -352,6 +387,7 @@ function render(input, storage) {
         }]
     };
     if (error) status.alert = singleLine(error, 120);
+    else if (targetChanged) status.alert = "目标语言已变更，请重新翻译";
     else if (staleModel) status.alert = "模型已变更，请重新翻译";
     if (result && result.at > 0) status.observed_at = Math.floor(result.at / 1000);
 
@@ -404,7 +440,7 @@ function startTranslation(input, storage) {
     }
 
     const settings = input.settings || {};
-    const targetCode = TARGET_LABELS[settings.target_lang] ? settings.target_lang : "zh";
+    const targetCode = storage.targetLang || (TARGET_LABELS[settings.target_lang] ? settings.target_lang : "zh");
     const now = Number.isFinite(Number(input.now)) ? Number(input.now) : Date.now();
     const submittedText = cleanTextBytes(requested.text, MAX_TEXT_BYTES);
     storage.pending = {
@@ -415,6 +451,7 @@ function startTranslation(input, storage) {
         at: now
     };
     storage.inputChars = storage.pending.inputChars;
+    storage.langMenuOpen = false;
     storage.lastError = "";
 
     const system = "你是专业翻译引擎。自动检测源语言并翻译成" + targetLabel(targetCode)
@@ -566,6 +603,7 @@ function finishTranslation(input, storage) {
         at: Number.isFinite(Number(input.now)) ? Number(input.now) : Date.now()
     };
     storage.pending = null;
+    storage.langMenuOpen = false;
     storage.lastError = truncated ? "模型输出被截断，已显示部分译文；请缩短文本后重试" : "";
     return render(input, storage);
 }
@@ -581,7 +619,17 @@ function action(input) {
             storage.lastResult = null;
             storage.lastError = "";
             storage.inputChars = 0;
+            storage.langMenuOpen = false;
         }
+        return render(input, storage);
+    }
+    if (current.id === "toggle_lang_menu") {
+        storage.langMenuOpen = !storage.langMenuOpen;
+        return render(input, storage);
+    }
+    if (/^lang_(zh|en|ja|ko|fr|de)$/.test(current.id || "")) {
+        storage.targetLang = current.id.slice(5);
+        storage.langMenuOpen = false;
         return render(input, storage);
     }
     if (current.id === "translate") return startTranslation(input, storage);
