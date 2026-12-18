@@ -5,39 +5,13 @@
   "version": "1.0.0",
   "api": 1,
   "runtime": "assets",
-  "entry": "lyrics-style.json",
+  "entry": "lyrics.json",
   "cover": "cover.png",
-  "owner": "music",
+  "owner": "appearance",
   "capabilities": [
-    "lyrics.style",
-    "settings"
+    "appearance.lyrics"
   ],
   "dataVersion": 1,
   "permissions": {},
-  "settings": [
-    {
-      "key": "island_enabled",
-      "label": "岛上歌词逐字变色",
-      "type": "switch",
-      "default": "true"
-    },
-    {
-      "key": "expanded_enabled",
-      "label": "展开歌词逐字变色",
-      "type": "switch",
-      "default": "true"
-    },
-    {
-      "key": "color",
-      "label": "已唱颜色",
-      "type": "text",
-      "default": "rainbow"
-    },
-    {
-      "key": "custom_color",
-      "label": "自定义色号",
-      "type": "text",
-      "default": "#38BDF8"
-    }
-  ]
+  "settings": []
 }
