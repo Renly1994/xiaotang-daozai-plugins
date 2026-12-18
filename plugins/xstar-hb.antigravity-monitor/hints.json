@@ -1,0 +1,5 @@
+[
+  { "step": "① 下载并解压桥接包", "detail": "从 Xstar-hb/daozai-antigravity-bridge Releases v1.0.3 下载解压" },
+  { "step": "② 运行 setup-bridge.cmd", "detail": "直接由 node.exe 启动桥接（默认不含会话文字、不自启）并复制路径" },
+  { "step": "③ 授权只读数据源", "detail": "点下方「授权数据源」，按 Ctrl+V 粘贴 progress.json 路径完成" }
+]

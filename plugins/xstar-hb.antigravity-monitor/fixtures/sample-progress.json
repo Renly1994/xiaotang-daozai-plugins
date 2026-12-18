@@ -1,0 +1,51 @@
+{
+  "schema": "daozai.antigravity-monitor/1",
+  "updatedAt": 1797520000000,
+  "textMode": "redacted",
+  "tasks": [
+    {
+      "id": "demo0001",
+      "title": "会话 demo0001",
+      "focus": "",
+      "steps": { "done": 2, "total": 4 },
+      "project": "",
+      "model": "Gemini 4 Neon",
+      "effort": "high",
+      "stage": "command",
+      "state": "running",
+      "context": 24,
+      "tokens": { "input": 236000, "output": 4200 },
+      "speed": 88.5,
+      "elapsed": 95,
+      "updatedAt": 1797519998000,
+      "subagents": [
+        {
+          "id": "sub00001",
+          "title": "子代理 #1",
+          "model": "Gemini 4 Flash",
+          "stage": "reading",
+          "state": "running",
+          "elapsed": 18,
+          "speed": null
+        }
+      ]
+    },
+    {
+      "id": "demo0002",
+      "title": "会话 demo0002",
+      "focus": "",
+      "steps": { "done": 3, "total": 3 },
+      "project": "",
+      "model": "Gemini 4 Neon",
+      "effort": "high",
+      "stage": "done",
+      "state": "done",
+      "context": 16,
+      "tokens": { "input": 158000, "output": 2900 },
+      "speed": null,
+      "elapsed": 64,
+      "updatedAt": 1797519820000,
+      "subagents": []
+    }
+  ]
+}
