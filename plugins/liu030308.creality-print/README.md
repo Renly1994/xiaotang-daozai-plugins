@@ -7,7 +7,7 @@
 1. 安裝插件後，在「設置 → 插件 → 已安裝」啟用。
 2. 於插件設定新增機型和 IPv4，然後保存。也可以選「其他機型」並輸入名稱。
 3. 安裝 Node.js 24，把下方的橋接程式存為 `bridge.mjs`，在終端執行 `node bridge.mjs`。關閉終端或按 Ctrl+C 即可停止。
-4. 在「授權數據源」授權讀取 `http://127.0.0.1:39779/status`。狀態頁每 60 秒更新。
+4. 在「授權數據源」授權讀取 `http://127.0.0.1:39779/status`。可從插件設定的「授權地址」複製網址。狀態頁每 60 秒更新。
 
 ## 資料與範圍
 
@@ -26,6 +26,12 @@
 ## 授權
 
 插件原始碼、下方橋接程式及原創封面均依 [MIT License](LICENSE) 授權。
+
+K2 Pro 的詳細頁可顯示 CFS 槽位、材質、色塊及選用狀態。需以本頁新版原始碼更新本機 bridge.mjs 並重新啟動。CFS 資料只讀取，不操作進退料。
+
+列印狀態與 CFS 分開計時。只有耗材更新時，舊的列印狀態在 30 秒後顯示失聯，CFS 可繼續顯示新資料。耗材盒和槽位清單中的空值會被略過。
+
+重連後需先收到有效的列印資料才恢復在線。無效或 null 的列印數值不更新列印時間，合法的 0 與數字字串仍可更新。
 
 ## 橋接程式原始碼
 
@@ -101,6 +107,34 @@ function numeric(value) {
 }
 const now = () => Math.floor(Date.now() / 1000);
 
+function validPrintFields(fields) {
+    const valid = {};
+    for (const key of ["state", "printProgress", "dProgress", "printLeftTime",
+        "printJobTime", "layer", "TotalLayer"]) {
+        const value = numeric(fields[key]);
+        if (value === null || value < 0) continue;
+        if (key === "state" && (!Number.isInteger(value) || value >= states.length)) continue;
+        if ((key === "printProgress" || key === "dProgress") && value > 100) continue;
+        if ((key === "layer" || key === "TotalLayer") && !Number.isInteger(value)) continue;
+        valid[key] = value;
+    }
+    if (typeof fields.printFileName === "string") valid.printFileName = fields.printFileName;
+    return valid;
+}
+
+function cfsSlots(info) {
+    if (!Array.isArray(info?.materialBoxs)) return [];
+    return info.materialBoxs.filter(box => box?.type === 0 && Number.isInteger(box.id) && Array.isArray(box.materials))
+        .flatMap(box => box.materials.filter(slot => Number.isInteger(slot?.id) && slot.id >= 0 && slot.id < 4)
+            .map(slot => ({
+                label: String(box.id) + "ABCD"[slot.id],
+                material: typeof slot.type === "string" ? slot.type.slice(0, 12) : "",
+                color: typeof slot.color === "string" && /^#?[0-9a-f]{6,7}$/i.test(slot.color)
+                    ? "#" + slot.color.slice(-6) : null,
+                selected: slot.selected === 1 || slot.selected === true
+            }))).slice(0, 16);
+}
+
 function snapshot(printer) {
     const { name, ip, telemetry = {}, seenAt = 0, connected } = printer;
     if (printer.invalidAddress) return { name, state: "error", label: "請檢查 IP", invalidAddress: true };
@@ -116,6 +150,8 @@ function snapshot(printer) {
         state: offline ? "offline" : printState,
         label: offline ? "離線或沒有新資料" : printLabel,
         seenAt: seenAt || null,
+        cfsSeenAt: printer.cfsSeenAt ?? null,
+        slots: Number(telemetry.cfsConnect) === 0 ? [] : cfsSlots(telemetry.boxsInfo),
         offlineSince: offline ? printer.disconnectedAt ?? (seenAt ? seenAt + 30 : null) : null,
         updated: printer.remainingAt ?? seenAt,
         percent: active && progress !== null ? Math.round(Math.min(100, Math.max(0, progress))) : null,
@@ -137,13 +173,18 @@ function connect(printer) {
     const socket = new WebSocket("ws://" + printer.ip + ":9999");
     printer.socket = socket;
     const request = JSON.stringify({ method: "get", params: { reqStatus: 1 } });
+    const cfsRequest = JSON.stringify({ method: "get", params: { boxsInfo: 1 } });
     const watchdog = setInterval(() => {
         if (socket.readyState !== WebSocket.OPEN) return;
-        if (now() - Math.max(printer.seenAt ?? 0, printer.openedAt) > 30) socket.close();
-        else socket.send(request);
+        if (now() - Math.max(printer.lastFrameAt ?? 0, printer.openedAt) > 30) socket.close();
+        else {
+            socket.send(request);
+            if (Number(printer.telemetry?.cfsConnect) === 1) socket.send(cfsRequest);
+        }
     }, 5000);
     socket.addEventListener("open", () => {
         printer.telemetry ??= {};
+        printer.connected = false;
         printer.openedAt = now();
         socket.send(request);
     });
@@ -158,23 +199,32 @@ function connect(printer) {
             "state", "printProgress", "dProgress", "printLeftTime", "printJobTime",
             "nozzleTemp", "targetNozzleTemp", "nozzleTemp2",
             "bedTemp", "bedTemp0", "targetBedTemp0", "targetBedTemp", "temperature",
-            "printFileName", "layer", "TotalLayer", "err", "model", "hostname"
+            "printFileName", "layer", "TotalLayer", "err", "model", "hostname", "cfsConnect", "boxsInfo"
         ].some(key => Object.hasOwn(fields, key))) return;
-        if (typeof fields.printFileName === "string" && fields.printFileName !== printer.telemetry.printFileName) {
+        const printFields = validPrintFields(fields);
+        if (typeof printFields.printFileName === "string" && printFields.printFileName !== printer.telemetry.printFileName) {
             for (const key of ["printProgress", "dProgress", "printLeftTime", "printJobTime", "layer", "TotalLayer"]) {
                 delete printer.telemetry[key];
             }
             printer.remainingAt = undefined;
         }
-        Object.assign(printer.telemetry, fields);
+        const otherFields = { ...fields };
+        for (const key of ["state", "printProgress", "dProgress", "printLeftTime",
+            "printJobTime", "printFileName", "layer", "TotalLayer"]) delete otherFields[key];
+        Object.assign(printer.telemetry, otherFields, printFields);
         const nozzleTarget = numeric(fields.targetNozzleTemp ?? fields.nozzleTemp2 ?? fields.temperature?.nozzle?.target);
         const bedTarget = numeric(fields.targetBedTemp0 ?? fields.targetBedTemp ?? fields.temperature?.bed?.target);
         if (nozzleTarget !== null) printer.telemetry.targetNozzleTemp = nozzleTarget;
         if (bedTarget !== null) printer.telemetry.targetBedTemp0 = bedTarget;
-        printer.connected = true;
-        printer.disconnectedAt = undefined;
-        printer.seenAt = now();
-        if (Object.hasOwn(fields, "printLeftTime")) printer.remainingAt = printer.seenAt;
+        const receivedAt = now();
+        printer.lastFrameAt = receivedAt;
+        if (Object.keys(printFields).some(key => key !== "printFileName" || printFields[key].trim())) {
+            printer.connected = true;
+            printer.disconnectedAt = undefined;
+            printer.seenAt = receivedAt;
+        }
+        if (Array.isArray(fields.boxsInfo?.materialBoxs)) printer.cfsSeenAt = receivedAt;
+        if (Object.hasOwn(printFields, "printLeftTime")) printer.remainingAt = receivedAt;
     });
     socket.addEventListener("close", () => {
         clearInterval(watchdog);
