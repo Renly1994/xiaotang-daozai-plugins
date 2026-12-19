@@ -1,4 +1,4 @@
-// 收支记账 · 岛仔插件 SDK v1（画布版）v1.3.2
+// 收支记账 · 岛仔插件 SDK v1（画布版）v1.3.3
 // 每次调用从头执行，需持久化的数据全部放进 storage
 // owner=status + status.canvas：画布画短金额框、可点标签、收支红绿状态
 // 标签由设置项自定义（expense_tags / income_tags），点标签即按当前模式记账
@@ -8,6 +8,7 @@
 //         千分位逗号/空白按格式校验（1,2 / 1.2,3 等含义不明直接提示，不再删逗号硬凑）
 // v1.3.2：容量判定顺序修正——新增时先在候选数据里清理过期明细/裁剪月份，再按最终回传内容量字节；
 //         清理后放得下就正常保存，清理后仍超限才拒绝（不报成功、不改原账）
+// v1.3.3：金额输入区补深灰蓝底与金色描边，与墨绿页面背景区分，宿主白色输入文字保持清晰
 
 var RED = '#E26663';
 var GREEN = '#79AD67';
@@ -272,7 +273,8 @@ function drawInput(st, today, settings, msg) {
   nodes.push(box(198, 8, 173, 32, isInc ? '#1E3320' : CARD, 8, { hit: { action: 'mode_income' } }));
   nodes.push(tx('● 收入模式', 284, 29, 13, isInc ? GREEN : DIM, { align: 'center', weight: 800 }));
 
-  // 金额行：短框由 canvasFields 画在 [72,46,130,28]，右侧今日统计
+  // 金额行：宿主 canvasFields 输入层无边框，这里补深灰蓝底与金色描边；白字仍清晰
+  nodes.push(box(72, 46, 130, 28, '#26313B', 6, { stroke: '#D8B45A', width: 1.25 }));
   nodes.push(tx('¥', 60, 66, 17, GOLD, { align: 'right', weight: 800 }));
   nodes.push(tx('今日 支 ' + money(sum.out) + '  收 ' + money(sum.in), 371, 65, 11, MUTED, { align: 'right', weight: 700 }));
 
