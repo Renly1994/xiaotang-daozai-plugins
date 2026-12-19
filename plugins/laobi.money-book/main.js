@@ -1,4 +1,4 @@
-// 收支记账 · 岛仔插件 SDK v1（画布版）v1.3.1
+// 收支记账 · 岛仔插件 SDK v1（画布版）v1.3.2
 // 每次调用从头执行，需持久化的数据全部放进 storage
 // owner=status + status.canvas：画布画短金额框、可点标签、收支红绿状态
 // 标签由设置项自定义（expense_tags / income_tags），点标签即按当前模式记账
@@ -6,6 +6,8 @@
 //         流水列表分页（每页 5 笔，可翻页到更早记录）；月汇总增量维护，清理明细不改写月汇总
 // v1.3.1：存储按宿主 256 KiB 字节上限做保存前保护（超限整笔回滚、不显示已记一笔）；
 //         千分位逗号/空白按格式校验（1,2 / 1.2,3 等含义不明直接提示，不再删逗号硬凑）
+// v1.3.2：容量判定顺序修正——新增时先在候选数据里清理过期明细/裁剪月份，再按最终回传内容量字节；
+//         清理后放得下就正常保存，清理后仍超限才拒绝（不报成功、不改原账）
 
 var RED = '#E26663';
 var GREEN = '#79AD67';
@@ -561,20 +563,21 @@ function action(input) {
       n: String(f.note == null ? '' : f.note).trim().slice(0, 80)
     };
     var newYm = String(today || '').slice(0, 7);
-    var hadMonth = Object.prototype.hasOwnProperty.call(st.months, newYm);
-    // 先记入并量字节：超过宿主 256 KiB 就整笔回滚（旧流水、月汇总、nextId 全不动，也不显示已记一笔）
-    st.txns.push(item);
+    // 先算候选数据：写入新记录 → 清理已过期明细（只删明细，月汇总不动）→ 裁剪超 12 个月汇总，
+    // 再按「最终要回传的 storage」量字节（清理后放得下就能存，清理后仍超限才拒绝）
+    var prevTxns = st.txns;
+    var prevMonths = JSON.stringify(st.months);
+    st.txns = prune(prevTxns.concat([item]), today);
     monthDelta(st, item, 1);
+    var keys = Object.keys(st.months).sort();
+    while (keys.length > 12) { delete st.months[keys.shift()]; }
     if (storageBytes(st) > STORAGE_SAFE) {
-      st.txns.pop();
-      monthDelta(st, item, -1);
-      if (!hadMonth) delete st.months[newYm];
+      // 清理后仍超限：整笔回滚，原账（含未清理的过期明细）一律不动，也不显示已记一笔
+      st.txns = prevTxns;
+      st.months = JSON.parse(prevMonths);
       return render(st, today, settings, MSG_FULL);
     }
     st.nextId = nextBefore + 1;
-    st.txns = prune(st.txns, today); // 清理过期明细，月汇总不动
-    var keys = Object.keys(st.months).sort();
-    while (keys.length > 12) { delete st.months[keys.shift()]; }
     st.editing = -1; st.editCat = '';
     // 记账反馈：写入最近一笔，标记本次为"刚记账"（render 用 running 触发宿主清空金额草稿）
     st.lastSaved = { t: type, c: cname, a: cents };
