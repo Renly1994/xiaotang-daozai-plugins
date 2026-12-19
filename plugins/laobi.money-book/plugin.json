@@ -2,7 +2,7 @@
   "id": "laobi.money-book",
   "name": "收支记账",
   "author": "laobi",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "api": 1,
   "runtime": "js",
   "refreshSeconds": 60,
