@@ -1,9 +1,11 @@
-// 收支记账 · 岛仔插件 SDK v1（画布版）v1.3.0
+// 收支记账 · 岛仔插件 SDK v1（画布版）v1.3.1
 // 每次调用从头执行，需持久化的数据全部放进 storage
 // owner=status + status.canvas：画布画短金额框、可点标签、收支红绿状态
 // 标签由设置项自定义（expense_tags / income_tags），点标签即按当前模式记账
 // v1.3.0：金额统一用整数「分」计算（storage v2）；编辑先草稿后保存；金额严格校验；
 //         流水列表分页（每页 5 笔，可翻页到更早记录）；月汇总增量维护，清理明细不改写月汇总
+// v1.3.1：存储按宿主 256 KiB 字节上限做保存前保护（超限整笔回滚、不显示已记一笔）；
+//         千分位逗号/空白按格式校验（1,2 / 1.2,3 等含义不明直接提示，不再删逗号硬凑）
 
 var RED = '#E26663';
 var GREEN = '#79AD67';
@@ -16,6 +18,9 @@ var GRAD = { linear: [[0, 0], [387, 360]], stops: [[0, '#17332B'], [1, '#0A1613'
 var H = 360; // SDK 画布高度上限 360，用满以容纳双榜竖排
 var PAGE_SIZE = 5; // 流水列表每页条数
 var MSG_AMOUNT = '金额无效，请输入正数（最多两位小数）';
+var MSG_FULL = '存储已满，本次未保存';
+var STORAGE_LIMIT = 256 * 1024; // 宿主私有存储硬上限 256 KiB（storage 的 JSON UTF-8 字节数）
+var STORAGE_SAFE = STORAGE_LIMIT - 1024; // 自留 1 KiB 余量，抵消宿主序列化细节差异
 
 // 画布图元辅助
 function tx(v, x, y, size, fill, extra) {
@@ -47,16 +52,47 @@ function centsText(cents) {
   return y + '.' + (f < 10 ? '0' + f : String(f));
 }
 
-// 严格解析金额：只接受正数、最多两位小数，允许 ¥ ￥ 逗号 空白
-// 返回整数分；无效（含 100abc、1.999、0、空）一律返回 null，不截断不猜测
+// 严格解析金额：只接受正数、最多两位小数
+// 允许：首尾空白、前导 ¥/￥、合法千分位（1,234,567.89；全角逗号按逗号处理；普通空格分组 1 234.5 也认）
+// 拒绝：含义不明的写法（1,2、1.2,3、12,34、1 2、100abc、1.999、0、负数、空）→ null，不截断不猜测
+var RE_AMT_PLAIN = /^\d{1,9}(?:\.\d{1,2})?$/;
+var RE_AMT_COMMA = /^\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?$/;
+var RE_AMT_SPACE = /^\d{1,3}(?:[ \u3000]\d{3})+(?:\.\d{1,2})?$/;
+
 function parseAmount(raw) {
-  var t = String(raw == null ? '' : raw).replace(/[¥￥,，\s]/g, '');
-  if (!/^\d{1,9}(\.\d{1,2})?$/.test(t)) return null;
-  var p = t.split('.');
+  var t = String(raw == null ? '' : raw).replace(/^[\s\u3000]+|[\s\u3000]+$/g, '');
+  t = t.replace(/^[¥￥][\s\u3000]*/, '').replace(/[\s\u3000]+$/, '');
+  if (!t) return null;
+  t = t.replace(/，/g, ','); // 全角逗号只当千分位逗号，分组不合法照样拒
+  var plain;
+  if (RE_AMT_COMMA.test(t)) plain = t.replace(/,/g, '');
+  else if (RE_AMT_SPACE.test(t)) plain = t.replace(/[ \u3000]/g, '');
+  else if (RE_AMT_PLAIN.test(t)) plain = t;
+  else return null;
+  var p = plain.split('.');
+  if (p[0].length > 9) return null; // 整数最多 9 位（与旧版口径一致）
   var cents = parseInt(p[0], 10) * 100 + parseInt(((p[1] || '') + '00').slice(0, 2), 10);
   if (!isFinite(cents) || cents <= 0) return null;
   return cents;
 }
+
+// 字符串 UTF-8 字节数（宿主按 JSON 的 UTF-8 字节判 256 KiB）
+function utf8Len(str) {
+  var n = 0, s = String(str);
+  for (var i = 0; i < s.length; i++) {
+    var c = s.charCodeAt(i);
+    if (c < 0x80) n += 1;
+    else if (c < 0x800) n += 2;
+    else if (c >= 0xD800 && c <= 0xDBFF && i + 1 < s.length) {
+      var d = s.charCodeAt(i + 1);
+      if (d >= 0xDC00 && d <= 0xDFFF) { n += 4; i++; } else n += 3;
+    } else n += 3;
+  }
+  return n;
+}
+
+// 整个 storage 序列化后的字节数，用于保存前卡宿主 256 KiB 上限
+function storageBytes(st) { return utf8Len(JSON.stringify(st)); }
 
 // 从设置里读标签列表；空则用兜底标签
 function getTags(settings, type) {
@@ -482,6 +518,13 @@ function action(input) {
     var upd = { id: old.id, d: old.d, t: old.t, a: newA, c: newC, n: newNote };
     st.txns[si] = upd;
     monthDelta(st, upd, 1);
+    if (storageBytes(st) > STORAGE_SAFE) {
+      // 改大金额/备注/分类后超过宿主 256 KiB：恢复原记录与原汇总，留在编辑态（不显示已保存）
+      st.txns[si] = old;
+      monthDelta(st, upd, -1);
+      monthDelta(st, old, 1);
+      return render(st, today, settings, MSG_FULL);
+    }
     st.editing = -1; st.editCat = '';
     return render(st, today, settings);
   }
@@ -511,13 +554,24 @@ function action(input) {
     var cents = parseAmount(f.amount);
     if (cents === null) return render(st, today, settings, MSG_AMOUNT);
     var cname = String(cat || '其他').slice(0, 12);
-    var uid = 'r' + st.nextId++;
+    var nextBefore = st.nextId;
+    var uid = 'r' + nextBefore;
     var item = {
       id: uid, d: today, t: type, a: cents, c: cname,
       n: String(f.note == null ? '' : f.note).trim().slice(0, 80)
     };
+    var newYm = String(today || '').slice(0, 7);
+    var hadMonth = Object.prototype.hasOwnProperty.call(st.months, newYm);
+    // 先记入并量字节：超过宿主 256 KiB 就整笔回滚（旧流水、月汇总、nextId 全不动，也不显示已记一笔）
     st.txns.push(item);
     monthDelta(st, item, 1);
+    if (storageBytes(st) > STORAGE_SAFE) {
+      st.txns.pop();
+      monthDelta(st, item, -1);
+      if (!hadMonth) delete st.months[newYm];
+      return render(st, today, settings, MSG_FULL);
+    }
+    st.nextId = nextBefore + 1;
     st.txns = prune(st.txns, today); // 清理过期明细，月汇总不动
     var keys = Object.keys(st.months).sort();
     while (keys.length > 12) { delete st.months[keys.shift()]; }
