@@ -1,0 +1,97 @@
+{
+  "id": "laobi.money-book",
+  "name": "收支记账",
+  "author": "laobi",
+  "version": "1.2.0",
+  "api": 1,
+  "runtime": "js",
+  "refreshSeconds": 60,
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "status",
+  "capabilities": [
+    "status.page",
+    "status.canvas",
+    "action",
+    "storage",
+    "timer",
+    "settings"
+  ],
+  "dataVersion": 1,
+  "permissions": {},
+  "settings": [
+    {
+      "key": "expense_tags",
+      "label": "支出标签（点标签直接记账，画布显示前8个）",
+      "type": "list",
+      "maxItems": 16,
+      "item": [
+        {
+          "key": "tag",
+          "label": "标签名，如 买菜、下馆子",
+          "type": "text",
+          "default": "其他"
+        }
+      ],
+      "default": "[{\"tag\":\"买菜\"},{\"tag\":\"下馆子\"},{\"tag\":\"外卖\"},{\"tag\":\"水果\"},{\"tag\":\"打车\"},{\"tag\":\"公交\"},{\"tag\":\"加油\"},{\"tag\":\"房租\"},{\"tag\":\"水电\"},{\"tag\":\"网购\"},{\"tag\":\"衣服\"},{\"tag\":\"医疗\"}]"
+    },
+    {
+      "key": "income_tags",
+      "label": "收入标签（画布显示前8个）",
+      "type": "list",
+      "maxItems": 16,
+      "item": [
+        {
+          "key": "tag",
+          "label": "标签名，如 工资、奖金",
+          "type": "text",
+          "default": "其他"
+        }
+      ],
+      "default": "[{\"tag\":\"工资\"},{\"tag\":\"奖金\"},{\"tag\":\"副业\"},{\"tag\":\"理财\"},{\"tag\":\"红包\"},{\"tag\":\"报销\"},{\"tag\":\"退款\"},{\"tag\":\"其他\"}]"
+    }
+  ],
+  "titleAccent": "记账",
+  "navigationIcon": {
+    "path": "M3 6H21V18H3Z M3 10H21 M15 14H18",
+    "background": "#3F9E8C"
+  },
+  "statusLayout": {
+    "components": [
+      {
+        "type": "canvas"
+      }
+    ],
+    "canvasFields": [
+      {
+        "key": "amount",
+        "rect": [
+          72,
+          46,
+          130,
+          28
+        ],
+        "placeholder": "金额",
+        "action": "draft"
+      },
+      {
+        "key": "note",
+        "rect": [
+          16,
+          330,
+          355,
+          26
+        ],
+        "placeholder": "备注（可选，点标签记账时一并保存）",
+        "action": "draft"
+      }
+    ],
+    "style": {
+      "accent": "#3F9E8C",
+      "density": "comfortable",
+      "surface": "plain",
+      "emphasis": "strong",
+      "icon": "chart"
+    }
+  }
+}
