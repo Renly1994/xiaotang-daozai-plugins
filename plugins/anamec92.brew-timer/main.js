@@ -10,12 +10,13 @@
 // - 页面上方的计时卡也能点击，和「开始 / 下一泡」等价。
 //
 // refresh / action 每次都会从头执行，所以计时状态全部放在返回的 storage 里。
-// storage 形状：{v, date, start, count, steeps}
+// storage 形状：{v, date, start, count, steeps, legacy}
 //   v      数据格式版本
-//   date   本轮记录的冲泡日期（跟着设置里的「冲泡日期」走，改日期等于开新一轮）
+//   date   本轮记录的冲泡日期（跟着当前生效日期走，改日期等于开新一轮）
 //   start  当前这一泡的开始时间（Unix 秒），null 表示没在计时
 //   count  当前日期已经完成的泡数
 //   steeps 最近完成的泡用时（秒），只留最近 8 泡
+//   legacy 从 1.0.0 原位升级且尚未改过「自动使用今天」时为 true，继续沿用旧日期
 //
 // 页面上的大数字和岛上常驻位都由岛仔按开始时间实时递增，脚本只负责状态切换。
 
@@ -57,15 +58,44 @@ function todayOf(input, nowSeconds) {
     return date.getFullYear() + "-" + pad2(date.getMonth() + 1) + "-" + pad2(date.getDate());
 }
 
+function validDate(value) {
+    return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
+}
+
+function switchValue(value) {
+    if (value === "false" || value === false) return false;
+    if (value === "true" || value === true) return true;
+    return null;
+}
+
+function rawStorage(input) {
+    return input.storage && typeof input.storage === "object" ? input.storage : null;
+}
+
+// 新开关未写入时：没有旧记录按新装默认「今天」；1.0.0 留下的日期记录先按旧版恢复。
+function keepLegacyDate(input, raw) {
+    if (switchValue((input.settings || {}).use_today) !== null) return false;
+    if (!raw || !validDate(raw.date)) return false;
+    return raw.legacy !== false;
+}
+
 function readConfig(input) {
     var settings = input.settings || {};
     var drink = cleanText(settings.drink, 40);
     if (!drink) drink = "茶";
     var now = Math.floor(numberOr(input.now, Date.now()) / 1000);
-    var date = typeof settings.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(settings.date)
-        ? settings.date
-        : todayOf(input, now);
-    return { drink: drink, date: date };
+    var today = todayOf(input, now);
+    var raw = rawStorage(input);
+    var legacy = keepLegacyDate(input, raw);
+    var explicit = switchValue(settings.use_today);
+    // 新装默认自动使用当天；关闭后或原位升级尚未改开关时，读取指定日期。
+    var useToday = explicit === null ? !legacy : explicit;
+    var date = today;
+    if (!useToday) {
+        if (validDate(settings.date)) date = settings.date;
+        else if (raw && validDate(raw.date)) date = raw.date;
+    }
+    return { drink: drink, date: date, useToday: useToday, legacy: legacy };
 }
 
 // 把设置 + storage 还原成本次调用要用的状态。
@@ -104,7 +134,8 @@ function render(input, config, state, now, alert) {
     var name = cleanText(config.drink, 8);
     var canvasName = cleanText(config.drink, 12);
     var nth = state.count + 1;
-    var last = state.steeps.length ? state.steeps[state.steeps.length - 1] : 0;
+    var hasLast = state.count > 0 && state.steeps.length > 0;
+    var last = hasLast ? state.steeps[state.steeps.length - 1] : 0;
 
     // ---- 状态文字 ----
     var actions = [];
@@ -121,11 +152,13 @@ function render(input, config, state, now, alert) {
         state: running ? "running" : "idle",
         label: running
             ? name + " · 第" + nth + "泡 计时中"
-            : (state.count ? name + " · 已记 " + state.count + " 泡" : name + " · 待开始"),
+            : (hasLast
+                ? name + " · 上一泡 第" + state.count + "泡"
+                : name + " · 待开始"),
         summary: running
             ? "已泡 " + mmss(elapsed) + " · 点「下一泡」记下本泡并开始下一泡"
-            : (state.count
-                ? "上一泡 " + mmss(last) + " · 共 " + state.count + " 泡，点「下一泡」继续"
+            : (hasLast
+                ? "上一泡 第" + state.count + "泡 " + mmss(last) + " · 共 " + state.count + " 泡，点「下一泡」继续"
                 : "点「开始」计时第一泡，每一泡单独计时"),
         actions: actions
     };
@@ -144,7 +177,9 @@ function render(input, config, state, now, alert) {
     nodes.push({ icon: "coffee", rect: [18, 17, 20, 20], stroke: accent, width: 1.6 });
     nodes.push({ text: canvasName, at: [46, 33], size: 18, weight: 700, fill: text, max_width: 225, lines: 1 });
     nodes.push({ text: config.date, at: [369, 23], size: 10, weight: 500, align: "right", fill: muted });
-    if (today && today !== config.date) {
+    if (config.useToday) {
+        nodes.push({ text: "自动用今天", at: [369, 37], size: 9, align: "right", fill: dim });
+    } else if (today && today !== config.date) {
         nodes.push({ text: "今天 " + today.slice(5), at: [369, 37], size: 9, align: "right", fill: dim });
     }
     nodes.push({ line: [18, 50, 369, 50], stroke: track, width: 1 });
@@ -160,28 +195,32 @@ function render(input, config, state, now, alert) {
     });
     nodes.push({
         circle: [31, 82, 3],
-        fill: running ? accent : muted,
+        fill: running || hasLast ? accent : muted,
         loop: running ? { kind: "pulse", period_ms: 1600 } : undefined
     });
     nodes.push({
-        text: running ? "第" + nth + "泡 · 计时中" : "第" + nth + "泡 · 待开始",
+        text: running
+            ? "第" + nth + "泡 · 计时中"
+            : (hasLast ? "上一泡" : "第1泡 · 待开始"),
         at: [42, 86],
         size: 11,
         weight: 650,
-        fill: running ? accent : muted
+        fill: running || hasLast ? accent : muted
     });
     nodes.push({
         id: "sec",
-        text: running ? "{sec}" : "0",
-        at: [34, 158],
-        size: 52,
+        text: running ? "{sec}" : (hasLast ? "第" + state.count + "泡  " + mmss(last) : "0"),
+        at: [34, 150],
+        size: running || !hasLast ? 52 : 26,
         weight: 800,
         fill: accent,
         roll: true,
         max_width: 180,
         lines: 1
     });
-    nodes.push({ text: "秒", at: [210, 158], size: 13, align: "right", fill: muted });
+    if (running || !hasLast) {
+        nodes.push({ text: "秒", at: [210, 150], size: 13, align: "right", fill: muted });
+    }
 
     // 右边列出最近几泡
     nodes.push({ rect: [238, 64, 131, 112], r: 14, fill: track, opacity: 0.42 });
@@ -231,8 +270,17 @@ function render(input, config, state, now, alert) {
                 },
                 nodes: [
                     { icon: "coffee", rect: [3, 4, 14, 14], stroke: accent },
-                    { text: "第" + nth + "泡", at: [22, 15], size: 11, weight: 650, fill: text },
-                    { text: "{sec}秒", at: [60, 15], size: 11, weight: 700, fill: accent, max_width: 54 }
+                    { text: "第" + nth + "泡   {sec}秒", at: [22, 15], size: 11, weight: 650, fill: accent, max_width: 92 }
+                ]
+            }
+        };
+    } else if (hasLast) {
+        pinned = {
+            canvas: {
+                width: 118,
+                nodes: [
+                    { icon: "coffee", rect: [3, 4, 14, 14], stroke: accent },
+                    { text: "第" + state.count + "泡   " + mmss(last), at: [22, 15], size: 11, weight: 650, fill: accent, max_width: 92 }
                 ]
             }
         };
@@ -257,7 +305,8 @@ function render(input, config, state, now, alert) {
             date: config.date,
             start: state.start,
             count: state.count,
-            steeps: state.steeps
+            steeps: state.steeps,
+            legacy: !!config.legacy
         }
     };
 }
