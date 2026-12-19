@@ -1,0 +1,17 @@
+{
+  "id": "swidan123.karaoke-lyrics",
+  "name": "逐字变色歌词",
+  "author": "swidan123",
+  "version": "1.0.0",
+  "api": 1,
+  "runtime": "assets",
+  "entry": "lyrics.json",
+  "cover": "cover.png",
+  "owner": "appearance",
+  "capabilities": [
+    "appearance.lyrics"
+  ],
+  "dataVersion": 1,
+  "permissions": {},
+  "settings": []
+}
