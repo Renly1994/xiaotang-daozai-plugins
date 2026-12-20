@@ -1,4 +1,4 @@
-// 收支记账 · 岛仔插件 SDK v1（画布版）v1.3.3
+// 收支记账 · 岛仔插件 SDK v1（画布版）v1.3.4
 // 每次调用从头执行，需持久化的数据全部放进 storage
 // owner=status + status.canvas：画布画短金额框、可点标签、收支红绿状态
 // 标签由设置项自定义（expense_tags / income_tags），点标签即按当前模式记账
@@ -9,6 +9,8 @@
 // v1.3.2：容量判定顺序修正——新增时先在候选数据里清理过期明细/裁剪月份，再按最终回传内容量字节；
 //         清理后放得下就正常保存，清理后仍超限才拒绝（不报成功、不改原账）
 // v1.3.3：金额输入区补深灰蓝底与金色描边，与墨绿页面背景区分，宿主白色输入文字保持清晰
+// v1.3.4：列表页不回传 fields/actions（宿主会按 canvasFields.rect 持续画输入层，
+//         「金额」占位会压在首行流水上）；编辑页补金额/备注底层，录入页补备注底层
 
 var RED = '#E26663';
 var GREEN = '#79AD67';
@@ -17,6 +19,9 @@ var TITLE = '#EAF7F0';
 var MUTED = '#8FB3A5';
 var DIM = '#6C8F80';
 var CARD = '#1B332B';
+var FIELD_FILL = '#26313B';   // 宿主画布输入层底色（与页面墨绿背景区分）
+var FIELD_STROKE = '#D8B45A'; // 金额输入框金色描边
+var NOTE_STROKE = '#4A6B5E';  // 备注输入框描边（弱于金额框）
 var GRAD = { linear: [[0, 0], [387, 360]], stops: [[0, '#17332B'], [1, '#0A1613']] };
 var H = 360; // SDK 画布高度上限 360，用满以容纳双榜竖排
 var PAGE_SIZE = 5; // 流水列表每页条数
@@ -273,9 +278,11 @@ function drawInput(st, today, settings, msg) {
   nodes.push(box(198, 8, 173, 32, isInc ? '#1E3320' : CARD, 8, { hit: { action: 'mode_income' } }));
   nodes.push(tx('● 收入模式', 284, 29, 13, isInc ? GREEN : DIM, { align: 'center', weight: 800 }));
 
-  // 金额行：宿主 canvasFields 输入层无边框，这里补深灰蓝底与金色描边；白字仍清晰
-  nodes.push(box(72, 46, 130, 28, '#26313B', 6, { stroke: '#D8B45A', width: 1.25 }));
+  // 金额行：宿主 canvasFields 输入层无边框，这里补底色与描边；白字仍清晰
+  nodes.push(box(72, 46, 130, 28, FIELD_FILL, 6, { stroke: FIELD_STROKE, width: 1.25 }));
   nodes.push(tx('¥', 60, 66, 17, GOLD, { align: 'right', weight: 800 }));
+  // 底部备注输入框同样补底层（宿主输入层无框，直接压在渐变上会看不清）
+  nodes.push(box(16, 330, 355, 26, FIELD_FILL, 6, { stroke: NOTE_STROKE, width: 1 }));
   nodes.push(tx('今日 支 ' + money(sum.out) + '  收 ' + money(sum.in), 371, 65, 11, MUTED, { align: 'right', weight: 700 }));
 
   // 最近记账提示（画在画布内，不会被岛顶状态栏遮挡）；输入无效时这里显示提示
@@ -386,6 +393,9 @@ function drawEdit(st, today, settings, msg) {
   var tags = getTags(settings, e.t);
   var curCat = st.editCat || e.c;   // 高亮当前选中的分类草稿，原记录在保存前不动
   nodes.push(tx('编辑 · ' + (isInc ? '收入' : '支出') + ' ' + e.d, 16, 28, 14, accent, { weight: 800 }));
+  // 金额/备注输入框补底层（与录入页一致，宿主输入层无边框）
+  nodes.push(box(72, 46, 130, 28, FIELD_FILL, 6, { stroke: FIELD_STROKE, width: 1.25 }));
+  nodes.push(box(16, 330, 355, 26, FIELD_FILL, 6, { stroke: NOTE_STROKE, width: 1 }));
   nodes.push(tx('金额', 210, 65, 11, MUTED));
   nodes.push(tx('点标签可改分类', 371, 65, 11, DIM, { align: 'right' }));
   if (msg) nodes.push(tx(msg, 371, 92, 11, RED, { align: 'right', weight: 700 }));
@@ -419,13 +429,20 @@ function render(st, today, settings, msg) {
 
   var editIdx = view === 'edit' ? editIndex(st) : -1;
   var e = editIdx >= 0 ? st.txns[editIdx] : null;
-  var fields = [
-    { key: 'amount', label: '金额', max: 24 },
-    { key: 'note', label: '备注', max: 80 }
-  ];
-  if (e) {
-    fields[0].value = centsText(e.a);
-    fields[1].value = e.n || '';
+  // v1.3.4：列表页不回传 fields/actions —— 否则宿主会把「金额」输入框画在
+  // [72,46,130,28] 压住首行流水（截图里的灰色“金额”），并在底部多出空白框
+  var fields = [];
+  var actions = [];
+  if (view !== 'list') {
+    fields = [
+      { key: 'amount', label: '金额', max: 24 },
+      { key: 'note', label: '备注', max: 80 }
+    ];
+    if (e) {
+      fields[0].value = centsText(e.a);
+      fields[1].value = e.n || '';
+    }
+    actions = [{ id: 'draft', label: view === 'edit' ? '保存' : '快记' }];
   }
   var sum = todaySum(st, today);
   // 输入无效提示时给 error 状态：提示红字，同时宿主会保留金额草稿供修改
@@ -444,7 +461,7 @@ function render(st, today, settings, msg) {
     label: label,
     summary: '今日 ↓支 ' + money(sum.out) + ' · ↑收 ' + money(sum.in),
     fields: fields,
-    actions: [{ id: 'draft', label: view === 'edit' ? '保存' : '快记' }]
+    actions: actions
   };
   st.justSaved = false; // 消费掉，下一次 refresh 恢复红绿
   var note = '';
