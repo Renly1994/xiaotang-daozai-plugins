@@ -32,6 +32,13 @@ function largestUnit(left) {
     return Math.ceil(left / 60) + '分';
 }
 
+function remainingTime(left) {
+    if (left < 60) return '不到1分钟';
+    const hours = Math.floor(left / 3600);
+    const minutes = Math.floor(left / 60) % 60;
+    return hours ? hours + '小时' + (minutes < 10 ? '0' : '') + minutes + '分' : minutes + '分';
+}
+
 function refresh({ settings, now, tz, today, storage }) {
     const seconds = Math.floor(now / 1000);
     const offset = tz.offset_minutes * 60;
@@ -56,6 +63,16 @@ function refresh({ settings, now, tz, today, storage }) {
 
     const startAt = midnight + start;
     const targetAt = midnight + target;
+    const lunch = settings.lunch === 'true';
+    const lunchStart = lunch ? parseTime(settings.lunch_start) : target;
+    const lunchEnd = lunch ? parseTime(settings.lunch_end) : target;
+    if (lunch && !(lunchStart > start && lunchEnd > lunchStart && lunchEnd < target)) {
+        return {
+            status: { state: 'idle', label: title, summary: '请将午休时段设在上下班时间内' },
+            card: '请检查午休时间'
+        };
+    }
+    const breakLength = lunchEnd - lunchStart;
     // 实际超过下班时间的秒数：负数表示还没到点，0 表示刚好到点
     const elapsed = seconds - targetAt;
 
@@ -82,7 +99,9 @@ function refresh({ settings, now, tz, today, storage }) {
     // 有效工时：休息日直接为 0；工作日把"当前时间"钳制到 [startAt, targetAt]，
     // 这样工作日 22:00 也不会算成 13 小时，而是停在 9 小时（09:00–18:00）。
     const effectiveNow = rest ? startAt : Math.min(seconds, targetAt);
-    const workedSecs = Math.max(0, effectiveNow - startAt);
+    const paused = active && seconds >= midnight + lunchStart && seconds < midnight + lunchEnd;
+    const breakTaken = Math.min(breakLength, Math.max(0, effectiveNow - midnight - lunchStart));
+    const workedSecs = Math.max(0, effectiveNow - startAt - breakTaken);
     const workedMin = Math.floor(workedSecs / 60) % 60;
     const worked = Math.floor(workedSecs / 3600) + '小时'
         + (workedMin < 10 ? '0' : '') + workedMin + '分';
@@ -102,21 +121,27 @@ function refresh({ settings, now, tz, today, storage }) {
     // 侧边画布只有 36 × 22，上下布局只放一行文字：
     // 工作中显示最大单位（4时 / 30分），休息 / 到点收为单字「休」/「到」。
     const sideText = rest ? '休' : (done ? '到' : largestUnit(left));
-    const workText = rest ? '休息日不计工时' : ('已工作 ' + worked);
+    const workText = rest ? '休息日不计工时' : ((paused ? '午休中 · ' : '') + '已工作 ' + worked);
     const cardText = rest ? (title + '：今天休息')
-        : (done ? ('已' + title) : (label + ' ' + largestUnit(left)));
+        : (done ? ('已' + title) : (label + ' ' + remainingTime(left)));
 
     // 进度节点：休息日 0、到点后满格、工作中交给宿主实时绑定。
     // 用静态数值而不是把休息日塞进一个"算不出 0"的进度区间，状态更明确。
-    const ringSweep = active ? { bind: 'work', map: [0, 360] } : (done ? 360 : 0);
-    const barWidth = active ? { bind: 'work', map: [0, 124] } : (done ? 124 : 0);
-    const miniSweep = active ? { bind: 'work', map: [0, 360] } : (done ? 360 : 0);
+    const workLength = target - start - breakLength;
+    const progress = max => active && !paused ? { bind: 'work', map: [0, max] } : max * workedSecs / workLength;
+    const ringSweep = progress(360);
+    const barWidth = progress(124);
+    const miniSweep = ringSweep;
 
     // 只有 active 才需要实时绑定；其余状态节点全用静态值，宿主不会再画倒计时/进度
     const binds = active ? {
-        work: { progress: [startAt, targetAt] },
         left: { countdown: { target_at: targetAt, format: 'HH:mm:ss' } }
     } : {};
+    // 午休前后各用一段等速进度，实际下班时刻和提醒时刻不变。
+    if (active && !paused) {
+        const origin = startAt + breakTaken;
+        binds.work = { progress: [origin, origin + workLength] };
+    }
 
     // ===== 展开页：复刻原内置「下班倒计时」页面 =====
     // 宿主状态页从 CONTENT_TOP=42 起绘制画布，且画布按 height 裁剪；
