@@ -3,7 +3,7 @@
   "name": "输入输出音频切换",
   "titleAccent": "音频切换",
   "author": "Winkair",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",

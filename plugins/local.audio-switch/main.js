@@ -1,6 +1,10 @@
 const FLOWS = ["output", "input"];
 const PAGE_SIZE = 3;
 const BRIDGE_HOST = "127.0.0.1:39786";
+const BRIDGE_VERSION = "1.2.1";
+const STATUS_PATH = "/status";
+const STATUS_URL = "http://" + BRIDGE_HOST + STATUS_PATH;
+const SWITCH_SOURCE = { key: "switch", path: "/switch" };
 const DEVICE_KEY = /^[a-f0-9]{16}$/;
 const WHITE = "#F8FAFF";
 const SOFT = "#B3B7C3";
@@ -178,17 +182,20 @@ function deviceRow(device, top, options, previous) {
     return nodes;
 }
 
+function connectionHint(status) {
+    if (status === "unconfigured") return ["等待本机音频授权", "在插件详情确认读取与本机动作，无需配对码"];
+    if (status === "ready") return ["音频数据异常", "请检查服务地址与桥接版本"];
+    return ["正在连接音频桥接", "岛仔将自动重试，也可点右上角刷新"];
+}
+
 function disconnected(source) {
-    const invalid = source?.status === "ready";
-    const offline = source?.status === "offline";
-    const title = invalid ? "音频数据异常" : offline ? "音频桥接未连接" : "等待本机音频授权";
-    const help = invalid ? "请检查服务地址与桥接版本" : offline ? "在插件目录运行 bun main.js --start" : "在插件详情确认一次本机读取与动作授权";
+    const [title, help] = connectionHint(source?.status);
     return { height: 112, nodes: [
         { rect: [0, 0, 387, 112], r: 20, fill: PANEL },
         symbolNode("output", 30, 29, 24, STYLE.output.tint),
         caption(title, 52, 35, 18, WHITE, 265, 650),
         caption(help, 19, 66, 15, SOFT, 348),
-        caption("http://" + BRIDGE_HOST + "/status", 19, 92, 14, STYLE.output.tint, 348),
+        caption(STATUS_URL, 19, 92, 14, STYLE.output.tint, 348),
         symbolNode("reload", 353, 30, 21, WHITE),
         button([332, 9, 42, 42], 21, "reload", "重新连接")
     ] };
@@ -271,7 +278,7 @@ function restoreState(saved) {
 function failedSwitch(receipt, unavailable) {
     if (receipt.status === 409 || unavailable) return "设备已断开，请重新选择";
     if (receipt.status === 429 || /过快|频繁|rate.limit/i.test(receipt.error || "")) return "切换太频繁，请稍后再试";
-    if (receipt.status === 403) return "请在岛仔检查本机动作授权";
+    if (receipt.status === 403) return "本机连接校验失败，请检查桥接版本";
     return "未确认切换，请刷新核对默认设备";
 }
 
@@ -312,7 +319,7 @@ function renderAudio(input, click) {
         message = { text: "已重新检测设备", color: STYLE[flow].tint };
     } else if (id.startsWith("set_")) {
         if (!target) message = { text: "设备已断开，请重新选择", color: AMBER };
-        else if (!target.selected) request = { key: "switch", method: "POST", body: { flow, key: target.key } };
+        else if (!target.selected) request = { key: SWITCH_SOURCE.key, method: "POST", body: { flow, key: target.key } };
     }
     const result = { canvas: audioCanvas(devices, storage, options, message), storage,
         pinned: pinnedDevice(devices, storage.flow, options, input.supports_pinned_side_canvas === true) };
@@ -780,7 +787,7 @@ function serveAudio(withAudio, access, port = 39786) {
     const options = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" };
     const { controlKey, token, client, battery } = access;
     const snapshotOf = devices => publicSnapshot(devices, battery(devices));
-    let contact = { state: "waiting", at: 0, wirelessAt: 0 };
+    let contact = { version: BRIDGE_VERSION, state: "waiting", at: 0, wirelessAt: 0 };
 
     function report(state) {
         contact = { ...contact, state, at: Date.now() };
@@ -812,8 +819,8 @@ function serveAudio(withAudio, access, port = 39786) {
             const address = new URL(request.url);
             if (address.search) return reply(400, { error: "invalid_query" });
             if (request.method === "POST" && address.pathname === "/control") return control(request, server);
-            const read = request.method === "GET" && address.pathname === "/status";
-            const write = request.method === "POST" && address.pathname === "/switch";
+            const read = request.method === "GET" && address.pathname === STATUS_PATH;
+            const write = request.method === "POST" && address.pathname === SWITCH_SOURCE.path;
             const wireless = request.method === "GET" && address.pathname === "/t10-battery";
             if (!read && !write && !wireless) return reply(404, { error: "not_found" });
             const peer = server.requestIP(request);
@@ -869,30 +876,38 @@ async function manageBridge(command) {
     return null;
 }
 
-async function startBackground() {
-    const running = await manageBridge("status");
-    if (running) return running;
+function launchBridge() {
     const script = require("node:path").resolve(process.argv[1]);
-    const child = require("node:child_process").spawn(process.execPath, ["--no-env-file", "--no-install", script, "--bridge"], {
+    return require("node:child_process").spawn(process.execPath, ["--no-env-file", "--no-install", script, "--bridge"], {
         detached: true, windowsHide: true, stdio: "ignore"
     });
-    let failed = false;
-    child.once("error", () => { failed = true; });
-    child.unref();
-    for (let attempt = 0; attempt < 30; attempt++) {
-        await Bun.sleep(100);
-        const ready = await manageBridge("status");
-        if (ready) return ready;
-        if (failed) throw new Error("无法在后台启动 Bun。请检查运行权限，或运行 bun main.js --bridge。");
-        if (child.exitCode !== null && attempt >= 4) break;
+}
+
+async function startBackground() {
+    let child;
+    for (const delay of [100, 200, 400, 800, 1600, 3200, 6000, 12000]) {
+        try {
+            const contact = await manageBridge("status");
+            if (contact) return contact;
+            if (!child || child.exitCode !== null || child.signalCode != null) {
+                child = launchBridge();
+                child.once("error", () => { child = null; });
+                child.unref();
+            }
+        } catch (error) {
+            if (error.code === "ENOENT") throw error;
+        }
+        await Bun.sleep(delay);
     }
-    throw new Error("未能启动。请运行 bun main.js --bridge 检查端口、系统音频和凭据管理器。");
+    const ready = await manageBridge("status");
+    if (ready) return ready;
+    throw new Error("音频桥接未就绪。请运行 bun main.js --bridge 检查端口和启动环境。");
 }
 
 function describeContact(contact) {
     if (!contact) return "桥接未运行或版本不匹配。请运行 bun main.js --start。";
     const messages = {
-        waiting: "等待岛仔读取。请打开音频页并核对本机动作授权。",
+        waiting: "等待岛仔自动读取音频设备。",
         ready: "岛仔已读取音频设备。",
         paired: "旧版桥接运行中。",
         switched: "切换请求已通过 Windows 回读确认。",
@@ -901,26 +916,58 @@ function describeContact(contact) {
     };
     const when = contact.at ? "最近请求 " + new Date(contact.at).toLocaleTimeString() + " · " : "";
     const wireless = contact.wirelessAt ? " · 电量页读取 " + new Date(contact.wirelessAt).toLocaleTimeString() : "";
-    return "桥接运行中 · " + when + (messages[contact.state] || "请检查本机授权。") + wireless;
+    const version = contact.version ? " v" + contact.version : "（旧版）";
+    return "桥接运行中" + version + " · " + when + (messages[contact.state] || "等待音频状态更新。") + wireless;
+}
+
+function matchesSettingTypes(fields, expected) {
+    if (!Array.isArray(fields)) return false;
+    const types = new Map(fields.map(field => [field.key, field.type]));
+    return types.size === fields.length && Object.entries(expected).every(([key, type]) => types.get(key) === type);
+}
+
+function checkCompatibleUpdate(manifest) {
+    if (manifest?.id !== "local.audio-switch" || manifest.runtime !== "js" || manifest.owner !== "status" ||
+        manifest.entry !== "main.js" || manifest.api !== 1 || manifest.dataVersion !== 1) {
+        throw new Error("插件身份、入口或数据版本不兼容，已停止更新检查。");
+    }
+    const permissions = manifest.permissions;
+    const targets = manifest.writeSources;
+    if (permissions?.["source.read"] !== "loopback" || permissions["source.write"] !== "loopback" ||
+        Object.keys(permissions).length !== 2 || manifest.network != null || manifest.loopbackBearer !== false ||
+        manifest.loopbackDefaultUrl !== STATUS_URL || !Array.isArray(targets) || targets.length !== 1 ||
+        targets[0]?.key !== SWITCH_SOURCE.key || targets[0].path !== SWITCH_SOURCE.path) {
+        throw new Error("本机授权范围或地址变化，不能沿用原授权更新。");
+    }
+    if (!matchesSettingTypes(manifest.settings, { aliases: "list", levels: "switch", recent: "switch" }) ||
+        !matchesSettingTypes(manifest.settings.find(field => field.key === "aliases").item, { match: "text", name: "text" })) {
+        throw new Error("已有设置不兼容，无法保留设备别名或显示偏好。");
+    }
 }
 
 async function runBridge(command) {
+    if (command === "--check-update") {
+        const path = require("node:path");
+        const file = process.argv[3] || path.join(path.dirname(process.argv[1]), "plugin.json");
+        const manifest = JSON.parse(require("node:fs").readFileSync(file, "utf8"));
+        checkCompatibleUpdate(manifest);
+        console.log("v" + manifest.version + " · 本机授权与设置兼容性检查通过。");
+        return;
+    }
     if (command === "--status" || command === "--stop") {
         const contact = await manageBridge(command.slice(2));
         console.log(command === "--stop" && contact ? "已停止本机音频桥接。" : describeContact(contact));
         return;
     }
     if (command === "--start" || command === "--setup") {
-        const contact = await startBackground();
-        console.log(describeContact(contact));
-        console.log("新版无需配对码。在岛仔确认一次本机授权，设备随 Windows 自动发现。停止用 bun main.js --stop。");
+        console.log(describeContact(await startBackground()));
         return;
     }
     const withAudio = windowsAudio();
-    const devices = withAudio(audio => audio.list());
-    const sample = readT10Battery(devices);
-    const snapshot = publicSnapshot(devices, sample);
     if (command === "--check") {
+        const devices = withAudio(audio => audio.list());
+        const sample = readT10Battery(devices);
+        const snapshot = publicSnapshot(devices, sample);
         for (const device of snapshot.devices) {
             console.log(device.flow === "output" ? "输出" : "输入", device.selected ? "[默认]" : "      ", device.name);
         }
@@ -938,12 +985,12 @@ async function runBridge(command) {
         await bridge.stop(true);
         throw error;
     }
-    console.log("音频桥接运行中：http://" + BRIDGE_HOST + "/status");
+    console.log("音频桥接运行中：" + STATUS_URL);
     console.log("T10 无线页只读来源：http://" + BRIDGE_HOST + "/t10-battery · 按 Ctrl+C 停止。");
 }
 
 if (typeof Bun !== "undefined" && typeof process !== "undefined" &&
-    ["--start", "--setup", "--status", "--stop", "--bridge", "--check"].includes(process.argv[2])) {
+    ["--start", "--setup", "--status", "--stop", "--bridge", "--check", "--check-update"].includes(process.argv[2])) {
     runBridge(process.argv[2]).catch(error => {
         console.error(error.code === "EADDRINUSE" ? "39786 端口已占用，请先运行 bun main.js --status。" : error.message);
         process.exitCode = 1;
