@@ -1,0 +1,534 @@
+// 排班日历 · 岛仔插件（SDK v1，每次 refresh 从头运行）
+// 在岛内状态页展示今日班次、班次时段、下次换班和近期排班。
+
+var WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+var COLORS = {
+    red: "#E26663",
+    orange: "#EF9A4F",
+    yellow: "#EBC253",
+    green: "#79AD67",
+    teal: "#4DADA5",
+    blue: "#6398E5",
+    purple: "#A07CD4",
+    pink: "#D880A6"
+};
+var STATE_BY_COLOR = {
+    red: "error",
+    pink: "error",
+    orange: "paused",
+    yellow: "paused",
+    green: "succeeded",
+    teal: "succeeded",
+    blue: "running",
+    purple: "running"
+};
+
+function pad2(n) {
+    return (n < 10 ? "0" : "") + n;
+}
+
+function oneLine(v) {
+    return String(v === null || v === undefined ? "" : v)
+        .replace(/[\r\n\t]+/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+}
+
+function clip(v, max) {
+    var s = oneLine(v);
+    if (s.length <= max) return s;
+    if (max <= 1) return s.slice(0, max);
+    return s.slice(0, max - 1) + "…";
+}
+
+function parseDate(s) {
+    if (typeof s !== "string") return null;
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s.trim());
+    if (!m) return null;
+    var y = parseInt(m[1], 10);
+    var mo = parseInt(m[2], 10);
+    var d = parseInt(m[3], 10);
+    if (y < 1970 || y > 9999 || mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+    var t = Date.UTC(y, mo - 1, d);
+    var dt = new Date(t);
+    if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return null;
+    return Math.floor(t / 86400000);
+}
+
+function dayInfo(dayNum) {
+    var dt = new Date(dayNum * 86400000);
+    return {
+        y: dt.getUTCFullYear(),
+        m: dt.getUTCMonth() + 1,
+        d: dt.getUTCDate(),
+        wd: dt.getUTCDay()
+    };
+}
+
+function fmtDay(dayNum) {
+    var i = dayInfo(dayNum);
+    return i.y + "-" + pad2(i.m) + "-" + pad2(i.d);
+}
+
+function fmtShort(dayNum) {
+    var i = dayInfo(dayNum);
+    return pad2(i.m) + "-" + pad2(i.d);
+}
+
+function weekdayCn(dayNum) {
+    return WEEKDAYS[dayInfo(dayNum).wd];
+}
+
+function parseJsonArray(raw) {
+    if (Array.isArray(raw)) return raw;
+    if (typeof raw !== "string" || !raw.trim()) return [];
+    try {
+        var v = JSON.parse(raw);
+        return Array.isArray(v) ? v : [];
+    } catch (e) {
+        return [];
+    }
+}
+
+function rawText(v) {
+    if (typeof v === "string") return v;
+    try {
+        return JSON.stringify(v === undefined || v === null ? "" : v);
+    } catch (e) {
+        return String(v);
+    }
+}
+
+function hashStr(s) {
+    var h = 2166136261;
+    for (var i = 0; i < s.length; i++) {
+        h ^= s.charCodeAt(i);
+        h = (h + ((h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24))) >>> 0;
+    }
+    return ("00000000" + h.toString(16)).slice(-8) + ":" + s.length;
+}
+
+function normalizeTime(v, fallback) {
+    var m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(v === null || v === undefined ? "" : v).trim());
+    return m ? m[1] + ":" + m[2] : fallback;
+}
+
+function looksRest(name) {
+    return /休|假|off|rest|轮空/i.test(name);
+}
+
+function parseShifts(raw) {
+    var rows = parseJsonArray(raw);
+    var out = [];
+    for (var i = 0; i < rows.length && out.length < 20; i++) {
+        var r = rows[i] || {};
+        var name = clip(r.name, 24);
+        if (!name) continue;
+        var days = parseInt(String(r.days), 10);
+        if (!isFinite(days) || days < 1) days = 1;
+        if (days > 60) days = 60;
+        var start = normalizeTime(r.start, "00:00");
+        var end = normalizeTime(r.end, "00:00");
+        var color = Object.prototype.hasOwnProperty.call(COLORS, r.color) ? r.color : "blue";
+        out.push({
+            name: name,
+            days: days,
+            start: start,
+            end: end,
+            color: color,
+            hasTime: start !== end,
+            rest: looksRest(name)
+        });
+    }
+    return out;
+}
+
+function buildCycle(shifts) {
+    var segs = [];
+    var total = 0;
+    for (var i = 0; i < shifts.length; i++) {
+        segs.push({ from: total, to: total + shifts[i].days, shift: shifts[i] });
+        total += shifts[i].days;
+    }
+    return { segs: segs, total: total };
+}
+
+function parseOverrides(raw) {
+    var rows = parseJsonArray(raw);
+    var map = {};
+    var count = 0;
+    for (var i = 0; i < rows.length; i++) {
+        var r = rows[i] || {};
+        var d = parseDate(String(r.date === null || r.date === undefined ? "" : r.date).trim());
+        var name = clip(r.name, 24);
+        if (d === null || !name) continue;
+        var key = "d" + d;
+        if (!Object.prototype.hasOwnProperty.call(map, key)) count += 1;
+        map[key] = { name: name };
+    }
+    return { map: map, count: count };
+}
+
+function cycleRecordAt(cycle, startDay, dayNum) {
+    var offset = dayNum - startDay;
+    var pos = ((offset % cycle.total) + cycle.total) % cycle.total;
+    for (var i = 0; i < cycle.segs.length; i++) {
+        var seg = cycle.segs[i];
+        if (pos >= seg.from && pos < seg.to) {
+            var s = seg.shift;
+            return {
+                name: s.name,
+                days: s.days,
+                dayInShift: pos - seg.from + 1,
+                start: s.start,
+                end: s.end,
+                color: s.color,
+                hasTime: s.hasTime,
+                rest: s.rest,
+                override: false
+            };
+        }
+    }
+    return null;
+}
+
+function overrideRecord(name, shifts) {
+    for (var i = 0; i < shifts.length; i++) {
+        var s = shifts[i];
+        if (s.name === name) {
+            return {
+                name: s.name,
+                days: 1,
+                dayInShift: 1,
+                start: s.start,
+                end: s.end,
+                color: s.color,
+                hasTime: s.hasTime,
+                rest: s.rest,
+                override: true
+            };
+        }
+    }
+    var rest = looksRest(name);
+    var palette = ["blue", "purple", "orange", "teal", "green", "pink", "yellow", "red"];
+    var h = 0;
+    for (var j = 0; j < name.length; j++) h = (h * 31 + name.charCodeAt(j)) >>> 0;
+    return {
+        name: name,
+        days: 1,
+        dayInShift: 1,
+        start: "",
+        end: "",
+        color: rest ? "green" : palette[h % palette.length],
+        hasTime: false,
+        rest: rest,
+        override: true
+    };
+}
+
+function shiftAt(ctx, dayNum) {
+    var key = "d" + dayNum;
+    if (Object.prototype.hasOwnProperty.call(ctx.overrides.map, key)) {
+        return overrideRecord(ctx.overrides.map[key].name, ctx.shifts);
+    }
+    return cycleRecordAt(ctx.cycle, ctx.startDay, dayNum);
+}
+
+function rangeText(rec) {
+    if (!rec.hasTime) return "";
+    var nextDay = rec.end <= rec.start ? "次日" : "";
+    return rec.start + "–" + nextDay + rec.end;
+}
+
+function recordDetail(rec) {
+    var parts = [];
+    parts.push(rec.name);
+    if (rec.hasTime) parts.push(rangeText(rec));
+    else if (rec.rest) parts.push("全天休息");
+    if (rec.override) parts.push("调班");
+    return clip(parts.join(" · "), 80);
+}
+
+function itemState(rec) {
+    if (rec.rest) return "idle";
+    return STATE_BY_COLOR[rec.color] || "running";
+}
+
+function findNextChange(ctx, todayDay, currentName) {
+    var limit = Math.min(ctx.cycle.total + 45, 1265);
+    for (var i = 1; i <= limit; i++) {
+        var rec = shiftAt(ctx, todayDay + i);
+        if (rec.name !== currentName) {
+            return { day: todayDay + i, rec: rec, inDays: i };
+        }
+    }
+    return null;
+}
+
+function packLines(lines, max) {
+    var out = [];
+    var used = 0;
+    for (var i = 0; i < lines.length; i++) {
+        var line = lines[i];
+        if (!line) continue;
+        var need = (out.length ? 1 : 0) + line.length;
+        if (used + need <= max) {
+            out.push(line);
+            used += need;
+        } else {
+            var room = max - used - (out.length ? 1 : 0);
+            if (room > 1) out.push(line.slice(0, room - 1) + "…");
+            break;
+        }
+    }
+    return out.join("\n");
+}
+
+function todayFromInput(input) {
+    if (typeof input.today === "string" && parseDate(input.today) !== null) {
+        return input.today.trim();
+    }
+    var nowMs = typeof input.now === "number" ? input.now : Date.now();
+    var offset = input.tz && typeof input.tz.offset_minutes === "number" ? input.tz.offset_minutes : 0;
+    var dt = new Date(nowMs + offset * 60000);
+    return dt.getUTCFullYear() + "-" + pad2(dt.getUTCMonth() + 1) + "-" + pad2(dt.getUTCDate());
+}
+
+function errorResult(label, summary, note, storage, tags) {
+    var status = {
+        state: "error",
+        label: clip(label, 40),
+        summary: clip(summary, 120),
+        note: clip(note, 300)
+    };
+    if (tags && tags.length) status.tags = tags;
+    return { status: status, storage: storage };
+}
+
+function refresh(input) {
+    input = input || {};
+    var settings = input.settings || {};
+    var prev = input.storage && typeof input.storage === "object" ? input.storage : null;
+    var today = todayFromInput(input);
+    var todayDay = parseDate(today);
+    var nowMs = typeof input.now === "number" ? input.now : Date.now();
+    var nowSec = Math.floor(nowMs / 1000);
+
+    if (todayDay === null) {
+        return errorResult("日期无法识别", "请检查设备的日期设置。", "排班日历无法读取今天的日期。", {
+            v: 1,
+            lastDate: today,
+            updatedAt: nowSec
+        }, ["日期错误"]);
+    }
+
+    var startDay = parseDate(String(settings.start_date === null || settings.start_date === undefined ? "" : settings.start_date).trim());
+    var shifts = parseShifts(settings.shifts);
+    var overrides = parseOverrides(settings.overrides);
+
+    if (startDay === null) {
+        return errorResult("请先设置循环起始日期", "打开插件设置，填写排班的循环起始日期。", "循环起始日期是计算班次的起点，格式为 YYYY-MM-DD。", {
+            v: 1,
+            lastDate: today,
+            updatedAt: nowSec
+        }, ["待设置"]);
+    }
+    if (!shifts.length) {
+        return errorResult("请先添加班次", "打开插件设置，在「循环班次」里添加班次名称和连续天数。", "例如：白班 2 天、夜班 2 天、休息 2 天。", {
+            v: 1,
+            lastDate: today,
+            updatedAt: nowSec
+        }, ["待设置"]);
+    }
+
+    var cycle = buildCycle(shifts);
+    var ctx = { shifts: shifts, cycle: cycle, startDay: startDay, overrides: overrides };
+
+    var cur = shiftAt(ctx, todayDay);
+    var tom = shiftAt(ctx, todayDay + 1);
+
+    var signature = hashStr([
+        rawText(settings.start_date),
+        rawText(settings.shifts),
+        rawText(settings.overrides)
+    ].join("\u0001"));
+    var sameSig = !!(prev && prev.signature === signature);
+    var firstSeen = today;
+    if (sameSig && prev.firstSeen && parseDate(prev.firstSeen) !== null) firstSeen = prev.firstSeen;
+    var firstSeenDay = parseDate(firstSeen);
+    var recordedDays = sameSig && firstSeenDay !== null ? Math.max(1, todayDay - firstSeenDay + 1) : 1;
+
+    var recentChange = null;
+    if (sameSig && prev.recentChange && typeof prev.recentChange === "object" && prev.recentChange.date) {
+        recentChange = prev.recentChange;
+    }
+    var yesterdayDay = todayDay - 1;
+    if (sameSig && prev.lastDate === fmtDay(yesterdayDay) && prev.lastShift &&
+        String(prev.lastShift) !== cur.name && shiftAt(ctx, yesterdayDay).name === String(prev.lastShift)) {
+        recentChange = { date: today, from: clip(prev.lastShift, 16), to: cur.name };
+    }
+
+    // 状态标题与摘要
+    var label;
+    if (cur.rest) {
+        label = cur.name === "休息" ? "今天休息" : "今天是" + cur.name;
+    } else {
+        label = "今天是" + cur.name;
+    }
+    if (!cur.override && cur.days > 1) {
+        label += " · 第 " + cur.dayInShift + "/" + cur.days + " 天";
+    }
+    label = clip(label, 40);
+
+    var summaryParts = [];
+    if (recentChange && recentChange.date === today) {
+        summaryParts.push("今日换班：" + clip(recentChange.from, 8) + " → " + clip(cur.name, 10));
+    }
+    if (cur.rest) {
+        summaryParts.push(cur.override ? "今日调班为" + cur.name : "今天不排班");
+    } else if (cur.hasTime) {
+        summaryParts.push("今日 " + rangeText(cur));
+    } else if (cur.override) {
+        summaryParts.push("今日调班为" + cur.name);
+    } else {
+        summaryParts.push("今日" + cur.name);
+    }
+    if (tom.name === cur.name) {
+        summaryParts.push("明天仍是" + tom.name);
+    } else {
+        summaryParts.push("明天" + (tom.rest ? "" : "转") + tom.name + (tom.hasTime ? "（" + rangeText(tom) + "）" : ""));
+    }
+    var summary = clip(summaryParts.join(" · "), 120);
+
+    // 指标
+    var todayValue = clip(cur.name, 22);
+    if (!cur.override && cur.days > 1) todayValue += " · 第" + cur.dayInShift + "/" + cur.days + "天";
+    if (cur.override) todayValue += "（调班）";
+
+    var todayTime = cur.hasTime ? rangeText(cur) : (cur.rest ? "全天休息" : "未设时段");
+
+    var tomorrowValue = clip(tom.name, 16);
+    if (tom.hasTime) tomorrowValue += " " + rangeText(tom);
+    else if (tom.rest) tomorrowValue += " · 全天";
+    if (tom.override) tomorrowValue += "（调班）";
+
+    var nextChange = findNextChange(ctx, todayDay, cur.name);
+    var nextChangeValue = "暂无换班";
+    if (nextChange) {
+        var delta = nextChange.inDays === 1 ? "明天" : nextChange.inDays + "天后";
+        nextChangeValue = delta + " · " + fmtShort(nextChange.day) + " " + clip(nextChange.rec.name, 12);
+    }
+
+    var metrics = [
+        { label: "今日班次", value: clip(todayValue, 32) },
+        { label: "班次时间", value: clip(todayTime, 32) },
+        { label: "明日班次", value: clip(tomorrowValue, 32) },
+        { label: "下次换班", value: clip(nextChangeValue, 32) }
+    ];
+
+    // 近期排班列表
+    var showDays = parseInt(String(settings.show_days), 10);
+    if (!isFinite(showDays)) showDays = 7;
+    if (showDays < 3) showDays = 3;
+    if (showDays > 8) showDays = 8;
+
+    var items = [];
+    for (var i = 0; i < showDays; i++) {
+        var day = todayDay + i;
+        var rec = shiftAt(ctx, day);
+        var itemLabel = (i === 0 ? "今天 · " : "") + fmtShort(day) + " " + weekdayCn(day);
+        items.push({
+            label: clip(itemLabel, 28),
+            detail: recordDetail(rec),
+            state: itemState(rec)
+        });
+    }
+
+    // 本月统计（按当前排班规则计算）
+    var ti = dayInfo(todayDay);
+    var monthStart = parseDate(ti.y + "-" + pad2(ti.m) + "-01");
+    var nextMonthY = ti.m === 12 ? ti.y + 1 : ti.y;
+    var nextMonthM = ti.m === 12 ? 1 : ti.m + 1;
+    var nextMonthStart = parseDate(nextMonthY + "-" + pad2(nextMonthM) + "-01");
+    var monthCounts = {};
+    var order = [];
+    var totalDaysInMonth = nextMonthStart - monthStart;
+    for (var d = 0; d < totalDaysInMonth; d++) {
+        var r = shiftAt(ctx, monthStart + d);
+        if (!Object.prototype.hasOwnProperty.call(monthCounts, r.name)) {
+            monthCounts[r.name] = 0;
+            order.push(r.name);
+        }
+        monthCounts[r.name] += 1;
+    }
+    var orderedNames = [];
+    for (var si = 0; si < shifts.length; si++) {
+        if (Object.prototype.hasOwnProperty.call(monthCounts, shifts[si].name) && orderedNames.indexOf(shifts[si].name) < 0) {
+            orderedNames.push(shifts[si].name);
+        }
+    }
+    for (var oi = 0; oi < order.length; oi++) {
+        if (orderedNames.indexOf(order[oi]) < 0) orderedNames.push(order[oi]);
+    }
+    var monthBits = [];
+    for (var ni = 0; ni < orderedNames.length; ni++) {
+        var mn = orderedNames[ni];
+        monthBits.push(clip(mn, 10) + " " + monthCounts[mn] + "天");
+        if (monthBits.join(" · ").length > 110) break;
+    }
+    var monthLine = clip(ti.y + "年" + ti.m + "月：" + monthBits.join(" · "), 120);
+
+    var ruleBits = [];
+    for (var ri = 0; ri < shifts.length; ri++) {
+        ruleBits.push(clip(shifts[ri].name, 12) + shifts[ri].days + "天");
+    }
+    var ruleLine = clip("循环：" + ruleBits.join("→") + "（" + cycle.total + "天一轮）", 130);
+
+    var infoBits = ["排班起点 " + fmtDay(startDay), "已记录 " + recordedDays + " 天"];
+    if (overrides.count > 0) infoBits.push("调班 " + overrides.count + " 天");
+    var infoLine = clip(infoBits.join(" · "), 90);
+
+    var noteLines = [monthLine, ruleLine, infoLine];
+    var recentDay = recentChange && recentChange.date ? parseDate(recentChange.date) : null;
+    if (recentChange && recentChange.date !== today && recentDay !== null && todayDay - recentDay >= 0 && todayDay - recentDay <= 30) {
+        noteLines.push(clip("上次换班记录：" + clip(recentChange.from, 8) + " → " + clip(recentChange.to, 8) + "（" + recentChange.date + "）", 70));
+    }
+    var note = packLines(noteLines, 300);
+
+    var tags = [
+        clip(cycle.total + "天循环", 8),
+        clip(ti.y + "年" + ti.m + "月", 8),
+        cur.override ? "今日调班" : (cur.rest ? "休息日" : "工作日")
+    ];
+
+    var status = {
+        state: cur.rest ? "idle" : "running",
+        label: label,
+        summary: summary,
+        metrics: metrics,
+        items: items,
+        note: note,
+        tags: tags
+    };
+
+    var storage = {
+        v: 1,
+        signature: signature,
+        firstSeen: firstSeen,
+        lastDate: today,
+        lastShift: cur.name,
+        recentChange: recentChange,
+        month: ti.y + "-" + pad2(ti.m),
+        monthCounts: monthCounts,
+        updatedAt: nowSec
+    };
+
+    var result = { status: status, storage: storage };
+
+    // 让刷新落在本地午夜，跨天时尽快切换班次
+    if (input.tz && typeof input.tz.offset_minutes === "number") {
+        var nextMidnight = Math.floor(Date.UTC(ti.y, ti.m - 1, ti.d + 1, 0, 0, 0) / 1000) - input.tz.offset_minutes * 60;
+        if (nextMidnight > nowSec + 60) result.next_refresh_at = nextMidnight;
+    }
+    return result;
+}
