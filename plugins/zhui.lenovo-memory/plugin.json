@@ -1,0 +1,37 @@
+{
+  "id": "zhui.lenovo-memory",
+  "name": "联想内存加速",
+  "titleAccent": "加速",
+  "author": "Zhui",
+  "version": "1.0.0",
+  "api": 1,
+  "runtime": "js",
+  "owner": "status",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "dataVersion": 1,
+  "capabilities": ["status.page", "timer", "action", "storage"],
+  "permissions": {
+    "source.read": "loopback",
+    "source.write": "loopback"
+  },
+  "loopbackDefaultUrl": "http://127.0.0.1:48762/status",
+  "loopbackBearer": true,
+  "writeSources": [{"key": "clean", "path": "/cleanup"}],
+  "refreshSeconds": 5,
+  "settings": [],
+  "navigationIcon": {
+    "path": "M2 5H22V17H20V19H17V17H15V19H12V17H10V19H7V17H5V19H2Z M5 8V14H8V8Z M10 8V14H14V8Z M16 8V14H19V8Z",
+    "background": "#16715D"
+  },
+  "statusLayout": {
+    "components": [
+      {"type": "state"},
+      {"type": "progress", "variant": "bar"},
+      {"type": "metrics", "columns": 2},
+      {"type": "summary"},
+      {"type": "actions"}
+    ],
+    "style": {"accent": "#5BD6AC", "density": "compact", "surface": "card"}
+  }
+}
