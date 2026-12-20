@@ -1,0 +1,22 @@
+{
+  "id": "local.t10-battery",
+  "name": "西伯利亚 T10 无线电量",
+  "author": "Winkair",
+  "version": "1.0.0",
+  "api": 1,
+  "runtime": "js",
+  "entry": "main.js",
+  "owner": "wireless",
+  "cover": "cover.png",
+  "dataVersion": 1,
+  "capabilities": [
+    "wireless.devices",
+    "timer"
+  ],
+  "refreshSeconds": 60,
+  "permissions": {
+    "source.read": "loopback"
+  },
+  "loopbackDefaultUrl": "http://127.0.0.1:39786/t10-battery",
+  "settings": []
+}
