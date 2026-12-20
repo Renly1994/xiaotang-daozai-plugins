@@ -42,20 +42,20 @@
   "settings": [
     {
       "key": "start_date",
-      "label": "循环起始日期（从这一天开始第 1 个班次）",
+      "label": "循环起始日期（从这一天开始第 1 个班次；之前显示尚未开始）",
       "type": "date",
       "default": "2026-12-01"
     },
     {
       "key": "shifts",
-      "label": "循环班次（名称、连续天数、起止时间、颜色）",
+      "label": "循环班次（名称须互不相同；名称、连续天数、起止时间、颜色）",
       "type": "list",
       "default": "[{\"name\":\"白班\",\"days\":\"2\",\"start\":\"08:00\",\"end\":\"20:00\",\"color\":\"blue\"},{\"name\":\"夜班\",\"days\":\"2\",\"start\":\"20:00\",\"end\":\"08:00\",\"color\":\"purple\"},{\"name\":\"休息\",\"days\":\"2\",\"start\":\"00:00\",\"end\":\"00:00\",\"color\":\"green\"}]",
       "maxItems": 20,
       "item": [
         {
           "key": "name",
-          "label": "班次名称",
+          "label": "班次名称（须互不相同）",
           "type": "text",
           "default": "白班"
         },
@@ -91,7 +91,7 @@
     },
     {
       "key": "overrides",
-      "label": "临时调班（指定某天的班次，同日多条以最后一条为准）",
+      "label": "临时调班（指定某天的班次名称；同日多条以最后一条为准）",
       "type": "list",
       "default": "[]",
       "maxItems": 20,

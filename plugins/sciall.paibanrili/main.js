@@ -117,6 +117,43 @@ function looksRest(name) {
     return /休|假|off|rest|轮空/i.test(name);
 }
 
+function notStartedRecord() {
+    return {
+        notStarted: true,
+        name: "",
+        days: 0,
+        dayInShift: 0,
+        start: "",
+        end: "",
+        color: "",
+        hasTime: false,
+        rest: false,
+        override: false,
+        key: ""
+    };
+}
+
+function shiftKey(name, start, end) {
+    return JSON.stringify([name, start || "", end || ""]);
+}
+
+function shiftBrief(rec) {
+    if (rec.notStarted) return "尚未开始";
+    var bits = [rec.name];
+    if (rec.hasTime) bits.push(rangeText(rec));
+    return bits.join(" ");
+}
+
+function findDuplicateName(shifts) {
+    var seen = {};
+    for (var i = 0; i < shifts.length; i++) {
+        var name = shifts[i].name;
+        if (Object.prototype.hasOwnProperty.call(seen, name)) return name;
+        seen[name] = true;
+    }
+    return null;
+}
+
 function parseShifts(raw) {
     var rows = parseJsonArray(raw);
     var out = [];
@@ -137,7 +174,8 @@ function parseShifts(raw) {
             end: end,
             color: color,
             hasTime: start !== end,
-            rest: looksRest(name)
+            rest: looksRest(name),
+            key: shiftKey(name, start, end)
         });
     }
     return out;
@@ -169,7 +207,18 @@ function parseOverrides(raw) {
     return { map: map, count: count };
 }
 
+function countOverridesFrom(overrides, startDay) {
+    var count = 0;
+    for (var key in overrides.map) {
+        if (Object.prototype.hasOwnProperty.call(overrides.map, key) && parseInt(key.slice(1), 10) >= startDay) {
+            count += 1;
+        }
+    }
+    return count;
+}
+
 function cycleRecordAt(cycle, startDay, dayNum) {
+    if (dayNum < startDay) return notStartedRecord();
     var offset = dayNum - startDay;
     var pos = ((offset % cycle.total) + cycle.total) % cycle.total;
     for (var i = 0; i < cycle.segs.length; i++) {
@@ -185,7 +234,8 @@ function cycleRecordAt(cycle, startDay, dayNum) {
                 color: s.color,
                 hasTime: s.hasTime,
                 rest: s.rest,
-                override: false
+                override: false,
+                key: shiftKey(s.name, s.start, s.end)
             };
         }
     }
@@ -205,7 +255,8 @@ function overrideRecord(name, shifts) {
                 color: s.color,
                 hasTime: s.hasTime,
                 rest: s.rest,
-                override: true
+                override: true,
+                key: shiftKey(s.name, s.start, s.end)
             };
         }
     }
@@ -222,11 +273,13 @@ function overrideRecord(name, shifts) {
         color: rest ? "green" : palette[h % palette.length],
         hasTime: false,
         rest: rest,
-        override: true
+        override: true,
+        key: shiftKey(name, "", "")
     };
 }
 
 function shiftAt(ctx, dayNum) {
+    if (dayNum < ctx.startDay) return notStartedRecord();
     var key = "d" + dayNum;
     if (Object.prototype.hasOwnProperty.call(ctx.overrides.map, key)) {
         return overrideRecord(ctx.overrides.map[key].name, ctx.shifts);
@@ -241,6 +294,7 @@ function rangeText(rec) {
 }
 
 function recordDetail(rec) {
+    if (rec.notStarted) return "尚未开始";
     var parts = [];
     parts.push(rec.name);
     if (rec.hasTime) parts.push(rangeText(rec));
@@ -250,15 +304,16 @@ function recordDetail(rec) {
 }
 
 function itemState(rec) {
+    if (rec.notStarted) return "idle";
     if (rec.rest) return "idle";
     return STATE_BY_COLOR[rec.color] || "running";
 }
 
-function findNextChange(ctx, todayDay, currentName) {
+function findNextChange(ctx, todayDay, currentKey) {
     var limit = Math.min(ctx.cycle.total + 45, 1265);
     for (var i = 1; i <= limit; i++) {
         var rec = shiftAt(ctx, todayDay + i);
-        if (rec.name !== currentName) {
+        if (rec.key !== currentKey) {
             return { day: todayDay + i, rec: rec, inDays: i };
         }
     }
@@ -340,9 +395,18 @@ function refresh(input) {
             updatedAt: nowSec
         }, ["待设置"]);
     }
+    var duplicateName = findDuplicateName(shifts);
+    if (duplicateName) {
+        return errorResult("班次名称重复", "「" + clip(duplicateName, 16) + "」出现了多次，请改成不同名称。", "班次名称用于判断换班和匹配临时调班，必须互不相同。可以把两个「值班」改为「值班早」「值班晚」。", {
+            v: 1,
+            lastDate: today,
+            updatedAt: nowSec
+        }, ["名称重复"]);
+    }
 
     var cycle = buildCycle(shifts);
     var ctx = { shifts: shifts, cycle: cycle, startDay: startDay, overrides: overrides };
+    var overrideCount = countOverridesFrom(overrides, startDay);
 
     var cur = shiftAt(ctx, todayDay);
     var tom = shiftAt(ctx, todayDay + 1);
@@ -363,14 +427,21 @@ function refresh(input) {
         recentChange = prev.recentChange;
     }
     var yesterdayDay = todayDay - 1;
-    if (sameSig && prev.lastDate === fmtDay(yesterdayDay) && prev.lastShift &&
-        String(prev.lastShift) !== cur.name && shiftAt(ctx, yesterdayDay).name === String(prev.lastShift)) {
-        recentChange = { date: today, from: clip(prev.lastShift, 16), to: cur.name };
+    var yesterdayRec = shiftAt(ctx, yesterdayDay);
+    var prevKey = prev && typeof prev.lastShiftKey === "string" ? prev.lastShiftKey : null;
+    var matchesYesterday = !!(prev && prev.lastDate === fmtDay(yesterdayDay) && !yesterdayRec.notStarted &&
+        ((prevKey !== null && prevKey === yesterdayRec.key) ||
+         (prevKey === null && prev.lastShift && String(prev.lastShift) === yesterdayRec.name)));
+    if (sameSig && matchesYesterday && !cur.notStarted && yesterdayRec.key !== cur.key) {
+        recentChange = { date: today, from: shiftBrief(yesterdayRec), to: shiftBrief(cur) };
     }
+    if (cur.notStarted) recentChange = null;
 
     // 状态标题与摘要
     var label;
-    if (cur.rest) {
+    if (cur.notStarted) {
+        label = "尚未开始";
+    } else if (cur.rest) {
         label = cur.name === "休息" ? "今天休息" : "今天是" + cur.name;
     } else {
         label = "今天是" + cur.name;
@@ -381,42 +452,69 @@ function refresh(input) {
     label = clip(label, 40);
 
     var summaryParts = [];
-    if (recentChange && recentChange.date === today) {
-        summaryParts.push("今日换班：" + clip(recentChange.from, 8) + " → " + clip(cur.name, 10));
-    }
-    if (cur.rest) {
-        summaryParts.push(cur.override ? "今日调班为" + cur.name : "今天不排班");
-    } else if (cur.hasTime) {
-        summaryParts.push("今日 " + rangeText(cur));
-    } else if (cur.override) {
-        summaryParts.push("今日调班为" + cur.name);
+    if (cur.notStarted) {
+        var daysToStart = startDay - todayDay;
+        if (daysToStart === 1) {
+            summaryParts.push("明天开始 · " + shiftBrief(tom));
+        } else {
+            summaryParts.push("排班从 " + fmtDay(startDay) + " 开始");
+            if (daysToStart > 1) summaryParts.push("还有 " + daysToStart + " 天");
+        }
     } else {
-        summaryParts.push("今日" + cur.name);
-    }
-    if (tom.name === cur.name) {
-        summaryParts.push("明天仍是" + tom.name);
-    } else {
-        summaryParts.push("明天" + (tom.rest ? "" : "转") + tom.name + (tom.hasTime ? "（" + rangeText(tom) + "）" : ""));
+        if (recentChange && recentChange.date === today) {
+            summaryParts.push("今日换班：" + clip(recentChange.from, 20) + " → " + clip(shiftBrief(cur), 20));
+        }
+        if (cur.rest) {
+            summaryParts.push(cur.override ? "今日调班为" + cur.name : "今天不排班");
+        } else if (cur.hasTime) {
+            summaryParts.push("今日 " + rangeText(cur));
+        } else if (cur.override) {
+            summaryParts.push("今日调班为" + cur.name);
+        } else {
+            summaryParts.push("今日" + cur.name);
+        }
+        if (tom.notStarted) {
+            summaryParts.push("明天尚未开始");
+        } else if (tom.key === cur.key) {
+            summaryParts.push("明天仍是" + tom.name);
+        } else if (tom.name === cur.name) {
+            summaryParts.push("明天" + tom.name + (tom.hasTime ? "（" + rangeText(tom) + "）" : ""));
+        } else {
+            summaryParts.push("明天" + (tom.rest ? "" : "转") + tom.name + (tom.hasTime ? "（" + rangeText(tom) + "）" : ""));
+        }
     }
     var summary = clip(summaryParts.join(" · "), 120);
 
     // 指标
-    var todayValue = clip(cur.name, 22);
-    if (!cur.override && cur.days > 1) todayValue += " · 第" + cur.dayInShift + "/" + cur.days + "天";
-    if (cur.override) todayValue += "（调班）";
+    var todayValue = "尚未开始";
+    if (!cur.notStarted) {
+        todayValue = clip(cur.name, 22);
+        if (!cur.override && cur.days > 1) todayValue += " · 第" + cur.dayInShift + "/" + cur.days + "天";
+        if (cur.override) todayValue += "（调班）";
+    }
 
-    var todayTime = cur.hasTime ? rangeText(cur) : (cur.rest ? "全天休息" : "未设时段");
+    var todayTime = cur.notStarted ? "尚未开始" : (cur.hasTime ? rangeText(cur) : (cur.rest ? "全天休息" : "未设时段"));
 
-    var tomorrowValue = clip(tom.name, 16);
-    if (tom.hasTime) tomorrowValue += " " + rangeText(tom);
-    else if (tom.rest) tomorrowValue += " · 全天";
-    if (tom.override) tomorrowValue += "（调班）";
+    var tomorrowValue;
+    if (tom.notStarted) {
+        tomorrowValue = "尚未开始";
+    } else {
+        tomorrowValue = clip(tom.name, 16);
+        if (tom.hasTime) tomorrowValue += " " + rangeText(tom);
+        else if (tom.rest) tomorrowValue += " · 全天";
+        if (tom.override) tomorrowValue += "（调班）";
+    }
 
-    var nextChange = findNextChange(ctx, todayDay, cur.name);
     var nextChangeValue = "暂无换班";
-    if (nextChange) {
-        var delta = nextChange.inDays === 1 ? "明天" : nextChange.inDays + "天后";
-        nextChangeValue = delta + " · " + fmtShort(nextChange.day) + " " + clip(nextChange.rec.name, 12);
+    if (cur.notStarted) {
+        var startRec = shiftAt(ctx, startDay);
+        nextChangeValue = "开始 · " + fmtShort(startDay) + " " + clip(startRec.name, 12);
+    } else {
+        var nextChange = findNextChange(ctx, todayDay, cur.key);
+        if (nextChange) {
+            var delta = nextChange.inDays === 1 ? "明天" : nextChange.inDays + "天后";
+            nextChangeValue = delta + " · " + fmtShort(nextChange.day) + " " + clip(nextChange.rec.name, 12);
+        }
     }
 
     var metrics = [
@@ -452,9 +550,9 @@ function refresh(input) {
     var nextMonthStart = parseDate(nextMonthY + "-" + pad2(nextMonthM) + "-01");
     var monthCounts = {};
     var order = [];
-    var totalDaysInMonth = nextMonthStart - monthStart;
-    for (var d = 0; d < totalDaysInMonth; d++) {
-        var r = shiftAt(ctx, monthStart + d);
+    var countStartDay = startDay > monthStart ? startDay : monthStart;
+    for (var d = countStartDay; d < nextMonthStart; d++) {
+        var r = shiftAt(ctx, d);
         if (!Object.prototype.hasOwnProperty.call(monthCounts, r.name)) {
             monthCounts[r.name] = 0;
             order.push(r.name);
@@ -476,7 +574,14 @@ function refresh(input) {
         monthBits.push(clip(mn, 10) + " " + monthCounts[mn] + "天");
         if (monthBits.join(" · ").length > 110) break;
     }
-    var monthLine = clip(ti.y + "年" + ti.m + "月：" + monthBits.join(" · "), 120);
+    var monthLine;
+    if (!monthBits.length) {
+        monthLine = ti.y + "年" + ti.m + "月：尚未开始";
+    } else {
+        var monthPrefix = ti.y + "年" + ti.m + "月";
+        if (countStartDay > monthStart) monthPrefix += "（自 " + fmtShort(countStartDay) + " 起）";
+        monthLine = clip(monthPrefix + "：" + monthBits.join(" · "), 120);
+    }
 
     var ruleBits = [];
     for (var ri = 0; ri < shifts.length; ri++) {
@@ -485,24 +590,24 @@ function refresh(input) {
     var ruleLine = clip("循环：" + ruleBits.join("→") + "（" + cycle.total + "天一轮）", 130);
 
     var infoBits = ["排班起点 " + fmtDay(startDay), "已记录 " + recordedDays + " 天"];
-    if (overrides.count > 0) infoBits.push("调班 " + overrides.count + " 天");
+    if (overrideCount > 0) infoBits.push("调班 " + overrideCount + " 天");
     var infoLine = clip(infoBits.join(" · "), 90);
 
     var noteLines = [monthLine, ruleLine, infoLine];
     var recentDay = recentChange && recentChange.date ? parseDate(recentChange.date) : null;
     if (recentChange && recentChange.date !== today && recentDay !== null && todayDay - recentDay >= 0 && todayDay - recentDay <= 30) {
-        noteLines.push(clip("上次换班记录：" + clip(recentChange.from, 8) + " → " + clip(recentChange.to, 8) + "（" + recentChange.date + "）", 70));
+        noteLines.push(clip("上次换班记录：" + clip(recentChange.from, 16) + " → " + clip(recentChange.to, 16) + "（" + recentChange.date + "）", 70));
     }
     var note = packLines(noteLines, 300);
 
     var tags = [
         clip(cycle.total + "天循环", 8),
         clip(ti.y + "年" + ti.m + "月", 8),
-        cur.override ? "今日调班" : (cur.rest ? "休息日" : "工作日")
+        cur.override ? "今日调班" : (cur.notStarted ? "尚未开始" : (cur.rest ? "休息日" : "工作日"))
     ];
 
     var status = {
-        state: cur.rest ? "idle" : "running",
+        state: cur.notStarted ? "paused" : (cur.rest ? "idle" : "running"),
         label: label,
         summary: summary,
         metrics: metrics,
@@ -516,7 +621,8 @@ function refresh(input) {
         signature: signature,
         firstSeen: firstSeen,
         lastDate: today,
-        lastShift: cur.name,
+        lastShift: cur.notStarted ? null : cur.name,
+        lastShiftKey: cur.notStarted ? null : cur.key,
         recentChange: recentChange,
         month: ti.y + "-" + pad2(ti.m),
         monthCounts: monthCounts,
