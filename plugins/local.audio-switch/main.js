@@ -1,7 +1,7 @@
 const FLOWS = ["output", "input"];
 const PAGE_SIZE = 3;
 const BRIDGE_HOST = "127.0.0.1:39786";
-const BRIDGE_VERSION = "2.0.0";
+const BRIDGE_VERSION = "2.1.0";
 const STATUS_PATH = "/status";
 const STATUS_URL = "http://" + BRIDGE_HOST + STATUS_PATH;
 const SWITCH_SOURCE = { key: "switch", path: "/switch" };
@@ -106,6 +106,8 @@ const ICONS = {
     minus: "M5 12H19",
     star: "M12 2L15.1 8.4L22 9.3L17 14.2L18.2 21L12 17.8L5.8 21L7 14.2L2 9.3L8.9 8.4Z",
     muted: "M9 3Q15 0 16 6V11 M8 9V11Q8 16 14 15 M5 10V11Q5 19 13 18L16 17 M19 11V13 M12 18V22 M3 3L21 21",
+    slider: "M3 8H12 M17 8H21 M3 16H7 M12 16H21 M12 8Q12 5.5 14.5 5.5Q17 5.5 17 8Q17 10.5 14.5 10.5Q12 10.5 12 8 M7 16Q7 13.5 9.5 13.5Q12 13.5 12 16Q12 18.5 9.5 18.5Q7 18.5 7 16",
+    silent: "M3 9H7L12 5V19L7 15H3Z M16 9L22 15 M22 9L16 15",
     meter: "M3 12H5L8 6L11 19L14 4L17 16L19 12H21"
 };
 
@@ -131,6 +133,10 @@ const MINT = "#63E4AB";
 const CRITICAL = "#FF837F";
 const POWER_LOW = 20;
 const UNDO_MS = 12000;
+const LEVEL_STOPS = Array.from({ length: 21 }, (_, index) => index * 5);
+const SORT_MODE_MS = 120000;
+const WRITE_WINDOW_MS = 60000;
+const WRITE_LIMIT = 10;
 const ANIMATE = { ms: 230, ease: "spring" };
 
 function readStatus(value, now) {
@@ -152,7 +158,8 @@ function readStatus(value, now) {
     if (offline) battery = null;
     const scenes = snapshot.scenes;
     const scene = clean(scenes?.message, 32) || (scenes?.playing === true ? "游戏联动中" : "");
-    return { devices, battery, offline, scene, controls: snapshot.controls === true, peak: snapshot.peak };
+    return { devices, battery, offline, scene, controls: snapshot.controls === true, peak: snapshot.peak,
+        slider: snapshot.slider === true, sliderOpened: snapshot.sliderOpened === true };
 }
 
 function keysOnly(values) {
@@ -175,6 +182,11 @@ function restoreState(saved, now) {
     state.visits = Object.fromEntries(visits.slice(-128));
     if (Array.isArray(saved?.connected)) state.connected = keysOnly(saved.connected);
     const alive = (event, duration) => validTarget(event) && Number.isSafeInteger(event.at) && now >= event.at && now - event.at < duration;
+    const sorting = saved?.sorting;
+    if (Number.isSafeInteger(sorting) && now >= sorting && now - sorting < SORT_MODE_MS) state.sorting = sorting;
+    const writes = Array.isArray(saved?.writes) ? saved.writes : [];
+    state.writes = writes.filter(time => Number.isSafeInteger(time) && time <= now && now - time < WRITE_WINDOW_MS)
+        .slice(-WRITE_LIMIT).sort((first, second) => first - second);
     const undo = saved?.undo;
     if (alive(undo, UNDO_MS) && typeof undo.from === "string" && DEVICE_KEY.test(undo.from)) {
         state.undo = { flow: undo.flow, key: undo.key, at: undo.at, from: undo.from };
@@ -184,7 +196,7 @@ function restoreState(saved, now) {
     const confirm = saved?.confirm;
     if (alive(confirm, 6500)) state.confirm = { flow: confirm.flow, key: confirm.key, at: confirm.at };
     const probe = saved?.probe;
-    if (alive(probe, 15000) && audioPercent(probe.peak)) state.probe = { flow: "input", key: probe.key, at: probe.at, peak: probe.peak };
+    if (alive(probe, 15000) && probe.flow === "input" && audioPercent(probe.peak)) state.probe = { flow: "input", key: probe.key, at: probe.at, peak: probe.peak };
     return state;
 }
 
@@ -210,25 +222,35 @@ function deviceList(devices, state, options) {
     return { all, rows, pages, previous };
 }
 
-function changeOrder(state, list, click, options) {
+function canSort(list, options) {
+    return options.reorder && list.rows.length > 1;
+}
+
+function changeOrder(state, list, click, options, now) {
     const flow = state.flow;
     const id = click.id;
     const all = list.all.map(device => device.key);
     const visible = list.rows.map(device => device.key);
     const order = state.order[flow];
-    if (id === "reset_order") {
+    if (id === "sort_rows" && canSort(list, options)) {
+        if (state.sorting != null) delete state.sorting;
+        else state.sorting = now;
+        return "";
+    }
+    if (id === "reset_order" && (state.sorting != null || !options.reorder)) {
         state.order[flow] = [];
         state.page = 0;
         delete state.hold;
         return "已恢复智能排序";
     }
-    if (id === "reorder" && options.reorder && click.interaction?.outcome === "reorder") {
+    if (id === "reorder" && state.sorting != null && canSort(list, options) && click.interaction?.outcome === "reorder") {
         const { from, to } = click.interaction;
         const row = id => visible.find(key => "row_" + key === id);
         const moving = row(from);
         const target = row(to);
         if (!moving || !target || moving === target) return "";
         const index = all.indexOf(target);
+        state.sorting = now;
         all.splice(all.indexOf(moving), 1);
         all.splice(index, 0, moving);
         state.order[flow] = keysOnly([...all, ...order]);
@@ -319,32 +341,62 @@ function deviceTabs(nodes, flow, devices) {
         button([347, 0, 40, 41], 20, "reload", "重新检测设备"));
 }
 
+function volumeTrack(nodes, device, interactive, color) {
+    const left = 53;
+    const width = 147;
+    const volume = device.volume;
+    const height = 9;
+    const track = [left, 125, width, height];
+    nodes.push({ rect: track, r: height / 2, fill: "#FFFFFF30" },
+        { ...caption(volume + "%", 247, 135, 15, device.muted ? color : WHITE, 46, 650, "right"), id: "volume", roll: true });
+    if (volume) nodes.push({ id: "volume_bar", rect: [left, 125, width * volume / 100, height], r: height / 2,
+        fill: color, opacity: device.muted ? 0.55 : 1, animate: ANIMATE });
+    if (!interactive) return;
+    const step = width / LEVEL_STOPS.length;
+    for (const [index, value] of LEVEL_STOPS.entries()) {
+        const bounds = [left + index * step, 108, step, 43];
+        nodes.push(button(bounds, 3, stopId(value, device.key), "点按调至 " + value + "%"));
+    }
+}
+
 function levelControls(nodes, device, status, state, options) {
     const style = STYLE[device.flow];
     const color = device.muted ? AMBER : style.tint;
-    const confirmed = state.confirm?.key === device.key;
-    const mute = confirmed ? "确认开麦" : !device.muted ? "静音" : device.flow === "input" ? "开麦" : "取消静音";
     if (!options.levels || device.volume === null) {
         const hint = !options.levels ? "在列表中选择要使用的设备" : "该设备不支持系统音量调节";
         nodes.push(caption(hint, 18, 137, 14, SOFT, 350));
         return;
     }
-    const volume = device.volume;
-    nodes.push({ rect: [57, 126, 137, 7], r: 3.5, fill: "#FFFFFF29" },
-        { ...caption(volume + "%", 244, 135, 14, device.muted ? AMBER : WHITE, 46, 650, "right"), id: "volume", roll: true });
-    if (volume) nodes.push({ id: "volume_bar", rect: [57, 126, Math.max(2, volume * 1.37), 7], r: 3.5,
-        fill: color, opacity: device.muted ? 0.55 : 1, animate: ANIMATE });
+    volumeTrack(nodes, device, status.controls, color);
     for (const increase of [false, true]) {
         const center = increase ? 271 : 30;
         const name = increase ? "plus" : "minus";
-        const enabled = status.controls && (increase ? volume < 100 : volume > 0);
+        const enabled = status.controls && (increase ? device.volume < 100 : device.volume > 0);
         nodes.push({ circle: [center, 129, 16], fill: "#FFFFFF14" }, symbolNode(name, center, 129, 19, enabled ? WHITE : "#FFFFFF60", 2.3));
-        if (enabled) nodes.push(button([center - 19, 110, 38, 38], 19, name + "_" + device.key, (increase ? "增加" : "降低") + " 5% 音量"));
+        if (enabled) nodes.push(button([center - 19, 110, 38, 38], 19, name + "_" + device.key, (increase ? "增加" : "降低") + " 1%"));
     }
     if (device.muted === null) return;
+    const confirmed = state.confirm?.key === device.key;
+    const mute = confirmed ? "确认开麦" : !device.muted ? "静音" : device.flow === "input" ? "开麦" : "取消静音";
     nodes.push({ rect: [298, 113, 76, 32], r: 16, fill: device.muted ? "#FFBC7526" : "#FFFFFF17" },
         caption(mute, 336, 134, 14, device.muted ? AMBER : WHITE, 70, 600, "center"));
     if (status.controls) nodes.push(button([297, 110, 78, 38], 18, (confirmed ? "unmute_" : "mute_") + device.key, mute + "当前" + style.label));
+}
+
+function cardAction(nodes, left, icon, label, color, id, hint) {
+    nodes.push({ rect: [left, 65, 76, 32], r: 16, fill: "#FFFFFF17" },
+        symbolNode(icon, left + 19, 81, 18, color, 2.2), caption(label, left + 34, 86, 14, WHITE, 38, 600),
+        button([left - 1, 60, 78, 42], 17, id, hint));
+}
+
+function microphoneReading(nodes, peak) {
+    const { color } = signalReading(peak);
+    const segments = 12;
+    const filled = Math.ceil(peak * segments / 100);
+    for (let index = 0; index < segments; index++) {
+        nodes.push({ rect: [72 + index * 5, 90, 3, 9], r: 1.5, fill: index < filled ? color : "#FFFFFF30" });
+    }
+    nodes.push(caption("峰值 " + peak + "%", 138, 99, 13, color, 76, 600));
 }
 
 function currentCard(nodes, status, state, options) {
@@ -362,20 +414,29 @@ function currentCard(nodes, status, state, options) {
     const [title, detail] = displayName(current, options.aliases);
     const wireless = current.bus === "t10-24g";
     const test = flow === "input" && status.controls;
-    const unavailable = status.offline ? "耳机未连接 · 请开启 2.4G" : "暂无电量 · 请在 HUB 选中无线耳机";
-    const subtitle = wireless && status.battery === null ? unavailable : "系统默认 · " + detail;
-    nodes.push(caption(title, 72, 79, 19, WHITE, wireless || test ? 212 : 298, 680),
-        caption(subtitle, 72, 99, 13, "#CFD6E3", test ? 212 : 300));
+    const slider = status.controls && status.slider && options.levels && audioPercent(current.volume);
+    const peak = test ? state.probe?.peak : null;
+    let right = 374;
+    if (slider) {
+        cardAction(nodes, right - 76, "slider", "滑杆", style.tint, "slider_" + current.key, "打开音量小窗 · 全轨拖动，松手生效");
+        right -= 82;
+    }
     if (test) {
-        const peak = state.probe?.peak;
-        nodes.push({ rect: [294, 64, 80, 34], r: 17, fill: "#FFFFFF19" });
-        if (audioPercent(peak)) {
-            nodes.push(caption("峰值 " + peak + "%", 334, 86, 13, peak ? MINT : AMBER, 75, 600, "center"));
-        } else {
-            nodes.push(symbolNode("meter", 316, 81, 19, style.tint), caption("检测", 332, 86, 14, WHITE, 36, 600));
-        }
-        nodes.push(button([294, 61, 80, 40], 17, "test_" + current.key, "请说话，检测约 0.8 秒系统峰值，不录音"));
-    } else if (wireless) batteryBadge(nodes, 302, 76, status.battery);
+        cardAction(nodes, right - 76, "meter", audioPercent(peak) ? "重测" : "试麦", style.tint,
+            "test_" + current.key, "点按后请说话约 1 秒 · 只检测峰值，不保存声音");
+        right -= 82;
+    }
+    const width = right - 75;
+    nodes.push(caption(title, 72, 79, 19, WHITE, width, 680));
+    if (audioPercent(peak)) microphoneReading(nodes, peak);
+    else if (wireless && status.battery !== null) {
+        batteryBadge(nodes, 72, 94, status.battery);
+        nodes.push(caption("2.4 GHz", 145, 99, 13, "#CFD6E3", width - 73));
+    } else {
+        const unknown = status.offline ? "耳机未连接" : "暂无电量 · 检查 HUB";
+        const subtitle = wireless ? unknown : test ? detail : "系统默认 · " + detail;
+        nodes.push(caption(subtitle, 72, 99, 13, "#CFD6E3", width));
+    }
     levelControls(nodes, current, status, state, options);
 }
 
@@ -411,8 +472,8 @@ function deviceRow(nodes, device, top, status, list, state, options) {
     }
     const target = "set_" + device.key;
     const hit = button([3, top, 333, 54], 14, target, active ? "当前默认设备" : "设为默认" + style.label);
-    if (device.name !== title) hit.hover.details = [device.name];
-    if (options.reorder) {
+    if (device.name !== title) hit.hover = { fill: "#FFFFFF14", details: [device.name, hit.hover.hint] };
+    if (state.sorting != null && canSort(list, options)) {
         nodes.push({ id: "row_" + device.key, clip: hit.rect, group: row, hit: { reorder: { click: target } },
             hover: { opacity: 0.84, hint: "点按选择，长按拖动排序" } });
     } else nodes.push(...row, hit);
@@ -421,18 +482,39 @@ function deviceRow(nodes, device, top, status, list, state, options) {
     nodes.push(star, button([338, top + 5, 45, 44], 17, "star_" + device.key, favorite ? "取消收藏" : "收藏并优先显示"));
 }
 
-function listHeader(nodes, list, state, status, feedback) {
+function listHeader(nodes, list, state, status, options, feedback) {
+    const tint = STYLE[state.flow].tint;
+    if (state.sorting != null) {
+        nodes.push(caption(feedback.text || "拖动设备行调整顺序", 10, 181, 14, feedback.color || SOFT, 193, 600),
+            caption("智能排序", 251, 181, 14, tint, 80, 600, "center"),
+            button([204, 159, 94, 33], 15, "reset_order", "恢复智能排序"),
+            { rect: [301, 159, 81, 33], r: 16, fill: tint },
+            caption("完成", 341, 181, 14, "#102238", 68, 700, "center"),
+            button([300, 158, 83, 35], 16, "sort_rows", "退出设备排序"));
+        return;
+    }
     const undo = state.undo?.flow === state.flow;
     const custom = state.order[state.flow].length > 0;
-    const reset = !undo && custom;
+    const sort = !undo && canSort(list, options);
+    const reset = !undo && custom && !options.reorder;
     const paging = list.pages > 1;
     const right = paging ? 272 : 383;
     const probe = state.flow === "input" && state.probe;
-    const hint = probe?.peak === 0 ? "未检出信号 · 检查静音、插孔及麦权限" : status.scene;
-    const standard = "可用" + STYLE[state.flow].label + "  ·  " + list.all.length;
-    const text = feedback?.text || hint || (status.controls ? standard : "更新本机桥接以启用音量调节");
-    nodes.push(caption(text, 10, 181, 14, feedback?.color || (hint ? STYLE[state.flow].tint : SOFT),
-        right - (undo || reset ? 90 : 17), 600));
+    const reading = probe && signalReading(probe.peak);
+    const selected = list.all.find(device => device.selected);
+    const adjustable = options.levels && audioPercent(selected?.volume);
+    const guide = status.slider ? "点按直调 · 打开滑杆拖动" : "点按音量条 · ±1% 微调";
+    const standard = adjustable ? guide : "可用" + STYLE[state.flow].label + "  ·  " + list.all.length;
+    const test = state.flow === "input" && selected && (selected.muted ? "麦克风已静音" : "点按试麦后说话约 1 秒");
+    const remaining = feedback.wait ? "岛仔限额 · 约 " + feedback.wait + " 秒后恢复" : "";
+    const text = feedback.text || remaining || reading?.text || status.scene || (status.controls ? test || standard : "更新本机桥接以启用音量调节");
+    const accent = feedback.color || (remaining ? AMBER : reading?.color || SOFT);
+    nodes.push(caption(text, 10, 181, 13, accent, right - (sort || undo || reset ? 90 : 17), 550));
+    if (sort) {
+        const left = right - 72;
+        nodes.push(caption("排序", left + 37, 181, 14, tint, 66, 600, "center"),
+            button([left, 159, 72, 33], 15, "sort_rows", "进入设备排序模式"));
+    }
     if (undo || reset) {
         const left = right - 76;
         nodes.push(caption(undo ? "撤销" : "智能排序", left + 39, 181, 14, STYLE[state.flow].tint, 70, 600, "center"),
@@ -455,7 +537,7 @@ function audioCanvas(status, state, options, feedback) {
     const nodes = [];
     deviceTabs(nodes, state.flow, status.devices);
     currentCard(nodes, status, state, options);
-    listHeader(nodes, list, state, status, feedback);
+    listHeader(nodes, list, state, status, options, feedback);
     const height = list.rows.length ? 54 * list.rows.length : 75;
     nodes.push({ rect: [0, 195, 387, height], r: 20, fill: PANEL });
     if (!list.rows.length) nodes.push(caption("接入耳机、扬声器或麦克风后会自动更新", 193, 238, 15, SOFT, 355, 500, "center"));
@@ -467,58 +549,109 @@ function audioCanvas(status, state, options, feedback) {
     return { height: 195 + height, nodes };
 }
 
+function volumeDial(nodes, center, icon, volume, tint) {
+    const radius = 9;
+    nodes.push({ circle: [center, 11, radius], stroke: tint + "40", width: 2.3 });
+    if (volume > 0) nodes.push({ arc: { c: [center, 11], r: radius, start: -90, sweep: 3.6 * volume },
+        stroke: tint, width: 2.3, cap: "round" });
+    if (icon === "output") {
+        nodes.push({ translate: [center - 5, 6], group: [
+            { path: "M0.5 3H2.7L5.6 0.8V9.2L2.7 7H0.5Z", fill: tint },
+            { path: "M7.5 2.7Q9.8 5 7.5 7.3", stroke: tint, width: 1.5, cap: "round" }
+        ] });
+    } else nodes.push(symbolNode(icon, center, 11, 12, tint, 3));
+}
+
 function pinnedDevice(status, options, input) {
     const output = status.devices.find(device => device.flow === "output" && device.selected);
-    const mic = status.devices.find(device => device.flow === "input" && device.selected);
-    const muted = mic?.muted === true;
-    const icon = output ? iconFor(output) : "output";
-    const color = output?.muted ? AMBER : STYLE.output.tint;
-    const wireless = status.devices.some(device => device.flow === "output" && device.bus === "t10-24g");
-    const title = output?.muted ? "已静音" : output ? displayName(output, options.aliases)[0] : "无输出";
-    const end = muted ? 131 : 154;
+    const micMuted = status.devices.some(device => device.flow === "input" && device.selected && device.muted);
+    const icon = output && !output.muted ? iconFor(output) : "silent";
     const level = options.levels && audioPercent(output?.volume) && !output.muted;
-    const separate = wireless && output?.bus !== "t10-24g";
-    const label = !separate && wireless && !output.muted ? "T10" : title;
-    const space = wireless ? 69 : level ? 44 : 0;
-    const nodes = [symbolNode(icon, 11, 11, 18, color),
-        caption(label, 24, 16, 13, WHITE, end - space - 25, 600)];
-    if (separate) {
-        const detail = status.offline ? "离线" : status.battery === null ? "—" : status.battery + "%";
-        nodes.push(caption("T10 " + detail, end - 2, 16, 12, batteryColor(status.battery), 65, 600, "right"));
-    } else if (status.offline) nodes.push(caption("未连接", end - 5, 16, 13, SOFT, 57, 600, "right"));
-    else if (wireless) batteryBadge(nodes, end - 66, 11, status.battery);
-    else if (level) nodes.push(caption(output.volume + "%", end, 16, 13, color, 42, 600, "right"));
-    if (muted) nodes.push(symbolNode("muted", 145, 11, 18, AMBER));
-    const pinned = { canvas: { width: 156, height: 22, nodes } };
+    const tint = !output ? SOFT : output.muted ? AMBER : "#71C8FF";
+    const dial = (nodes, center) => {
+        if (level) volumeDial(nodes, center, icon, output.volume, tint);
+        else nodes.push(symbolNode(icon, center, 11, 19, tint, 2.4));
+    };
+    const nodes = [];
+    dial(nodes, 11);
+    let width = 22;
+    const percentage = (value, color, id) => {
+        const size = value === 100 ? 37 : value >= 10 ? 30 : 23;
+        nodes.push({ ...caption(value + "%", width + 4, 15.5, 12, color, size, 650), id, roll: true });
+        width += 4 + size;
+    };
+    if (level) percentage(output.volume, tint, "pinned_volume");
+    if (status.battery !== null) {
+        const color = batteryColor(status.battery);
+        const left = width + 6;
+        nodes.push({ rect: [left, 6, 18, 10], r: 3, stroke: color, width: 1.25 },
+            { rect: [left + 20, 9, 1.5, 4], r: 0.75, fill: color });
+        if (status.battery > 0) nodes.push({ rect: [left + 2, 8, Math.max(1, 0.14 * status.battery), 6], r: 1.4, fill: color });
+        width = left + 21;
+        percentage(status.battery, color, "pinned_battery");
+    }
+    if (micMuted) {
+        nodes.push(symbolNode("muted", width + 11, 11, 17, AMBER, 2.5));
+        width += 21;
+    }
+    const pinned = { canvas: { width: width + 1, height: 22, nodes } };
     if (input.supports_pinned_side_canvas === true) {
-        const side = muted ? [symbolNode("muted", 16, 11, 19, AMBER)] : [symbolNode(icon, 16, 11, 19, color)];
-        if (wireless && status.battery !== null && status.battery <= POWER_LOW) side.push({ circle: [28, 4, 3], fill: CRITICAL });
+        const side = [];
+        if (micMuted) side.push(symbolNode("muted", 16, 11, 19, AMBER, 2.5));
+        else dial(side, 16);
+        if (status.battery !== null && status.battery <= POWER_LOW) side.push({ circle: [28, 4, 3], fill: CRITICAL });
         pinned.side_canvas = { width: 32, height: 22, nodes: side };
     }
     if (input.supports_pinned_primary === true) pinned.primary = { view: "audio" };
     return pinned;
 }
 
+function writeLimited(receipt) {
+    if (receipt.status === 429) return decode(receipt.body)?.error !== "busy";
+    return /过快|频繁|rate.limit/i.test(receipt.error || "");
+}
+
 function failedAction(receipt, operation) {
     if (receipt.status === 409) return "设备已断开或默认设备已变化";
-    if (receipt.status === 429 || /过快|频繁|rate.limit/i.test(receipt.error || "")) return "操作太频繁，请稍后再试";
+    if (writeLimited(receipt)) return "岛仔限额：60 秒内 10 次，请稍候";
+    if (receipt.status === 429) return "桥接忙，请稍后重试";
     if (receipt.status === 403) return "本机连接校验失败，请检查桥接版本";
-    if (operation === "meter") return "峰值不可用，请检查麦克风连接";
+    if (operation === "slider") return "滑杆未打开，请检查桥接版本";
+    if (operation === "meter") {
+        const errors = new Map([
+            ["mic_muted", "麦克风已静音，请先开麦"], ["mic_zero", "输入音量为 0，请先调高"],
+            ["mic_denied", "请在系统隐私设置允许麦克风"], ["mic_busy", "麦克风被独占，请关闭占用应用"],
+            ["mic_offline", "麦克风已断开，请重新连接"], ["mic_unavailable", "峰值不可用，请检查输入设备"]
+        ]);
+        return errors.get(decode(receipt.body)?.error) || "峰值不可用，请检查麦克风连接";
+    }
     return "未确认操作，请刷新核对设备状态";
 }
 
-function levelCommand(id, status, state, options, now) {
-    const flow = state.flow;
-    const current = status.devices.find(device => device.flow === flow && device.selected);
+function writeWait(state, now) {
+    if (state.writes.length < WRITE_LIMIT) return 0;
+    return Math.ceil((state.writes[0] + WRITE_WINDOW_MS - now) / 1000);
+}
+
+function stopId(value, key) {
+    return "vol_" + value + "_" + key;
+}
+
+function levelValue(id, current) {
+    const { key, volume } = current;
+    if (id === "plus_" + key) return Math.min(100, volume + 1);
+    if (id === "minus_" + key) return Math.max(0, volume - 1);
+    return LEVEL_STOPS.find(value => stopId(value, key) === id);
+}
+
+function levelCommand(id, current, status, state, options, now) {
     if (!status.controls || !current) return;
-    const key = current.key;
+    const { key, flow } = current;
     if (id === "test_" + key && flow === "input") return { flow, key, op: "meter" };
     if (!options.levels || !audioPercent(current.volume)) return;
-    const increase = id === "plus_" + key;
-    if (increase || id === "minus_" + key) {
-        const value = Math.max(0, Math.min(100, current.volume + (increase ? 5 : -5)));
-        if (value !== current.volume) return { flow, key, op: "volume", value };
-    }
+    if (id === "slider_" + key && status.slider) return { flow, key, op: "slider" };
+    const volume = levelValue(id, current);
+    if (volume !== undefined && volume !== current.volume) return { flow, key, op: "volume", value: volume };
     if (current.muted === null) return;
     const opening = flow === "input" && current.muted;
     if (id === "mute_" + key && opening) {
@@ -548,33 +681,47 @@ function needsWirelessConnection(status, target) {
     return true;
 }
 
+function offlineFeedback() {
+    return { text: "T10 未连接，请开启 2.4 GHz 无线模式", color: AMBER };
+}
+
 function performClick(click, status, state, options, now) {
     const id = typeof click?.id === "string" ? click.id : "";
-    if (!id) return {};
+    if (!id || (click.interaction != null && id !== "reorder")) return {};
+    const current = status.devices.find(device => device.flow === state.flow && device.selected);
     if (!id.startsWith("unmute_")) delete state.confirm;
+    if (id === "reorder" && state.sorting == null) return {};
     if (id === "view_input" || id === "view_output") {
+        delete state.sorting;
         state.flow = id.slice(5);
         state.page = 0;
         return {};
     }
     if (id === "next" || id === "previous") {
+        delete state.sorting;
         state.page += id === "next" ? 1 : -1;
         return {};
     }
     if (id === "reload") return { text: "已重新检测设备" };
-    if (id === "reorder" || id.startsWith("star_") || id === "reset_order") {
+    if (id === "reorder" || id === "sort_rows" || id.startsWith("star_") || id === "reset_order") {
         const list = deviceList(status.devices, state, options);
-        return { text: changeOrder(state, list, click, options) };
+        return { text: changeOrder(state, list, click, options, now) };
     }
     const choosing = id.startsWith("set_") || id.startsWith("undo_");
-    const body = choosing ? pickDevice(id, status, state, options, now) : levelCommand(id, status, state, options, now);
+    const body = choosing ? pickDevice(id, status, state, options, now) : levelCommand(id, current, status, state, options, now);
     if (needsWirelessConnection(status, body || state.confirm)) {
         delete state.confirm;
-        return { text: "T10 未连接，请开启 2.4 GHz 无线模式", color: AMBER };
+        return offlineFeedback();
     }
     if (body && validAudioCommand(body)) {
         delete state.confirm;
-        const from = status.devices.find(device => device.flow === body.flow && device.selected)?.key;
+        if (body.op === "meter") {
+            delete state.probe;
+            if (current.muted) return { text: "麦克风已静音，请先开麦", color: AMBER };
+            if (current.volume === 0) return { text: "输入音量为 0，请先调高", color: AMBER };
+        }
+        delete state.sorting;
+        const from = current?.key;
         state.pending = { id, body, from };
         return { request: { key: SWITCH_SOURCE.key, method: "POST", body } };
     }
@@ -605,25 +752,38 @@ function switchFeedback(state, before, current, pending, now, options) {
     return (undoing ? "已恢复 · " : "已切换 · ") + name;
 }
 
+function signalReading(peak) {
+    if (!peak) return { text: "无信号 · 检查插孔或硬件静音", color: AMBER };
+    if (peak < 5) return { text: "信号偏弱 · 靠近麦克风再试", color: AMBER };
+    if (peak >= 95) return { text: "峰值过高 · 建议降低输入音量", color: CRITICAL };
+    return { text: "信号正常 · 已检测到声音", color: MINT };
+}
+
 function receiptFeedback(click, pending, before, fresh, state, now, options) {
     const receipt = click.lastWrite;
     const target = pending?.body;
+    if (pending?.id === click.id && validAudioCommand(target) && !writeLimited(receipt)) {
+        state.writes = [...state.writes, now].slice(-WRITE_LIMIT);
+    }
     const fail = { text: failedAction(receipt, target?.op), color: AMBER };
     if (!fresh || receipt.error || receipt.status !== 200 || pending?.id !== click.id ||
         !validAudioCommand(target) || target.flow !== state.flow) return fail;
     const current = fresh.devices.find(device => device.flow === target.flow && device.selected && device.key === target.key);
     if (!current) return fail;
     if (!target.op) return { text: switchFeedback(state, before, current, pending, now, options), color: MINT };
-    if (target.op === "volume" && current.volume === target.value) return { text: "音量已调至 " + current.volume + "%", color: MINT };
+    if (target.op === "slider" && fresh.sliderOpened) return { text: "滑杆已打开 · 松手生效", color: MINT };
+    if (target.op === "volume" && current.volume === target.value) {
+        if (current.flow === "input") delete state.probe;
+        return { text: "音量已调至 " + current.volume + "%", color: MINT };
+    }
     if (target.op === "mute" && current.muted === target.value) {
         delete state.probe;
         return { text: current.muted ? "已静音" : "已取消静音", color: current.muted ? AMBER : MINT };
     }
-    if (target.op === "meter" && audioPercent(fresh.peak)) {
+    if (target.op === "meter" && audioPercent(fresh.peak) && current.muted === false && current.volume !== 0 &&
+        !needsWirelessConnection(fresh, target)) {
         state.probe = { flow: "input", key: current.key, peak: fresh.peak, at: now };
-        if (fresh.peak) return { text: "检测到信号 · 系统峰值 " + fresh.peak + "%", color: MINT };
-        const hint = current.muted ? "已静音 · 开麦后再测" : "无信号 · 用录音应用启用麦克风再测";
-        return { text: hint, color: AMBER };
+        return signalReading(fresh.peak);
     }
     return fail;
 }
@@ -645,12 +805,20 @@ function renderAudio(input, click) {
     const status = fresh || before;
     if (!status) {
         state.missing = true;
+        delete state.probe;
+        delete state.sorting;
         delete state.confirm;
         return { canvas: disconnected(source), storage: state };
     }
     const change = syncDevices(state, status.devices);
+    if (state.sorting != null && !canSort(deviceList(status.devices, state, options), options)) delete state.sorting;
+    if (state.probe) {
+        const microphone = status.devices.find(device => device.key === state.probe.key);
+        if (microphone?.muted || microphone?.volume === 0 || needsWirelessConnection(status, state.probe)) delete state.probe;
+    }
     const feedback = click?.lastWrite != null ? receiptFeedback(click, input.storage?.pending, before, fresh, state, now, options) :
         performClick(click, status, state, options, now);
+    feedback.wait = writeWait(state, now);
     if (!feedback.text && change) feedback.text = change;
     if (!feedback.text && state.confirm) feedback.text = "再次点按确认开麦";
     const result = { canvas: audioCanvas(status, state, options, feedback), storage: state,
@@ -712,12 +880,14 @@ function windowsAudio() {
     const slots = {
         release: 2, enumAudioEndpoints: 3, getDefaultAudioEndpoint: 4, getCount: 3,
         item: 4, activate: 3, setVolumeScalar: 7, volumeScalar: 9, setMute: 14, mute: 15, peak: 3,
-        openPropertyStore: 4, getId: 5, getValue: 5, setDefaultEndpoint: 13
+        openPropertyStore: 4, getId: 5, getValue: 5, setDefaultEndpoint: 13,
+        initialize: 3, mixFormat: 8, start: 10, stop: 11
     };
     const CLASS_ENUMERATOR = guid("BCDE0395-E52F-467C-8E3D-C4579291692E");
     const IID_ENUMERATOR = guid("A95664D2-9614-4F35-A746-DE8DB63617E6");
     const IID_VOLUME = guid("5CDF2C82-841E-4546-9722-0CF74078229A");
     const IID_METER = guid("C02216F6-8C67-4B5B-9D00-D008E73E0064");
+    const IID_AUDIO_CLIENT = guid("1CB9AD4C-DBFA-4C32-B178-C2F568A703B2");
     const CLASS_POLICY = guid("870AF99C-171D-4F9E-AF0D-E63DF40C2BC9");
     const IID_POLICY = guid("F8679F50-850A-41CF-9C72-430F290290C8");
     const FRIENDLY_NAME = Buffer.concat([guid("A45C254E-DF1C-4EFD-8020-67D146A850E0"), Buffer.from([14, 0, 0, 0])]);
@@ -726,6 +896,7 @@ function windowsAudio() {
     const ACTIVE = 1;
     const CONSOLE = 0;
     const CLSCTX_ALL = 23;
+    const SHARED_MODE = 0;
     const methods = new Map();
     const getBus = endpointBus();
 
@@ -754,16 +925,25 @@ function windowsAudio() {
         return methods.get(key).symbols.invokeCOM(object, ...args);
     }
 
+    function inScope(run, release) {
+        let result;
+        try {
+            result = run();
+        } catch (error) {
+            release();
+            throw error;
+        }
+        if (result instanceof Promise) return result.finally(release);
+        release();
+        return result;
+    }
+
     function withObject(create, run) {
         const out = Buffer.alloc(8);
         check(create(out));
         const object = read.ptr(ptr(out));
         if (!object) throw new Error("音频接口不可用");
-        try {
-            return run(object);
-        } finally {
-            invoke(object, slots.release, []);
-        }
+        return inScope(() => run(object), () => invoke(object, slots.release, []));
     }
 
     function withInstance(classId, interfaceId, run) {
@@ -844,28 +1024,59 @@ function windowsAudio() {
         });
     }
 
-    function meter(enumerator, key) {
+    function withCapture(client, verify, run) {
+        const format = Buffer.alloc(8);
+        check(invoke(client, slots.mixFormat, ["ptr"], format));
+        const address = read.ptr(ptr(format));
+        if (!address) throw new Error("输入设备格式不可用");
         try {
-            return withSelected(enumerator, "input", key, IID_METER, control => {
-                const peak = Buffer.alloc(4);
-                check(invoke(control, slots.peak, ["ptr"], peak));
-                const value = peak.readFloatLE();
-                return value >= 0 && value <= 1 ? Math.round(value * 100) : null;
-            });
-        } catch {
-            return null;
+            check(invoke(client, slots.initialize, ["u32", "u32", "i64", "i64", "ptr", "ptr"],
+                SHARED_MODE, 0, 0n, 0n, address, null));
+        } finally {
+            ole.CoTaskMemFree(address);
         }
+        verify();
+        check(invoke(client, slots.start, []));
+        return inScope(run, () => check(invoke(client, slots.stop, [])));
+    }
+
+    function withMeter(enumerator, key, run) {
+        return withDefault(enumerator, "input", CONSOLE, endpoint => {
+            const id = endpointId(endpoint);
+            const changed = () => Object.assign(new Error("默认输入设备已变化"), { code: "mic_changed" });
+            if (!id || endpointKey("input", id) !== key) throw changed();
+            return withInterface(endpoint, IID_VOLUME, volume => {
+                function verify() {
+                    if (defaultId(enumerator, "input", CONSOLE) !== id) throw changed();
+                    const issue = microphoneIssue(readLevel(volume));
+                    if (issue) throw Object.assign(new Error("麦克风当前不可检测"), { code: issue });
+                }
+                verify();
+                return withInterface(endpoint, IID_METER, control => {
+                    const peak = Buffer.alloc(4);
+                    function readPeak() {
+                        verify();
+                        check(invoke(control, slots.peak, ["ptr"], peak));
+                        const value = peak.readFloatLE();
+                        return value >= 0 && value <= 1 ? Math.round(value * 100) : null;
+                    }
+                    return withInterface(endpoint, IID_AUDIO_CLIENT, client => withCapture(client, verify, () => run(readPeak)));
+                });
+            });
+        });
+    }
+
+    function readLevel(control) {
+        const scalar = Buffer.alloc(4);
+        const mute = Buffer.alloc(4);
+        check(invoke(control, slots.volumeScalar, ["ptr"], scalar));
+        check(invoke(control, slots.mute, ["ptr"], mute));
+        return { volume: Math.round(100 * scalar.readFloatLE()), muted: mute.readInt32LE() !== 0 };
     }
 
     function level(endpoint) {
         try {
-            return withInterface(endpoint, IID_VOLUME, control => {
-                const scalar = Buffer.alloc(4);
-                const mute = Buffer.alloc(4);
-                check(invoke(control, slots.volumeScalar, ["ptr"], scalar));
-                check(invoke(control, slots.mute, ["ptr"], mute));
-                return { volume: Math.round(100 * scalar.readFloatLE()), muted: mute.readInt32LE() !== 0 };
-            });
+            return withInterface(endpoint, IID_VOLUME, readLevel);
         } catch {
             return {};
         }
@@ -906,24 +1117,22 @@ function windowsAudio() {
     return function withAudio(run) {
         const init = ole.CoInitializeEx(null, 0);
         if ((init >>> 0) !== DIFFERENT_APARTMENT) check(init);
-        try {
-            return withInstance(CLASS_ENUMERATOR, IID_ENUMERATOR, enumerator => run({
-                list: () => FLOWS.flatMap(flow => endpoints(enumerator, flow)),
-                current: (flow, role) => defaultId(enumerator, flow, role),
-                setDefault,
-                setVolume(flow, key, value) {
-                    if (!Number.isInteger(value) || value < 0 || value > 100) throw new Error("音量须为 0 至 100 的整数");
-                    return writeLevel(enumerator, flow, key, slots.setVolumeScalar, "f32", value / 100);
-                },
-                setMute(flow, key, muted) {
-                    if (typeof muted !== "boolean") throw new Error("静音状态无效");
-                    return writeLevel(enumerator, flow, key, slots.setMute, "i32", Number(muted));
-                },
-                meter: key => meter(enumerator, key)
-            }));
-        } finally {
+        return inScope(() => withInstance(CLASS_ENUMERATOR, IID_ENUMERATOR, enumerator => run({
+            list: () => FLOWS.flatMap(flow => endpoints(enumerator, flow)),
+            current: (flow, role) => defaultId(enumerator, flow, role),
+            setDefault,
+            setVolume(flow, key, value) {
+                if (!Number.isInteger(value) || value < 0 || value > 100) throw new Error("音量须为 0 至 100 的整数");
+                return writeLevel(enumerator, flow, key, slots.setVolumeScalar, "f32", value / 100);
+            },
+            setMute(flow, key, muted) {
+                if (typeof muted !== "boolean") throw new Error("静音状态无效");
+                return writeLevel(enumerator, flow, key, slots.setMute, "i32", Number(muted));
+            },
+            withMeter: (key, measure) => withMeter(enumerator, key, measure)
+        })), () => {
             if (init >= 0) ole.CoUninitialize();
-        }
+        });
     };
 }
 
@@ -982,6 +1191,7 @@ function validAudioCommand(target) {
     if (fields.length === 2) return target.op === undefined;
     if (!fields.includes("op")) return false;
     if (target.op === "meter") return fields.length === 3 && target.flow === "input";
+    if (target.op === "slider") return fields.length === 3;
     if (fields.length !== 4 || !fields.includes("value")) return false;
     if (target.op === "volume") return audioPercent(target.value);
     return target.op === "mute" && typeof target.value === "boolean";
@@ -1014,25 +1224,68 @@ function changeLevel(audio, target, snapshotOf) {
     return { status: written === true && observed === value ? 200 : 503, body };
 }
 
+async function requestSlider(withAudio, target, snapshotOf, openSlider) {
+    const { devices, current } = withAudio(audio => selectedEndpoint(audio, target));
+    const body = snapshotOf(devices);
+    if (!current) return { status: 409, body };
+    if (!audioPercent(current.volume) || (current.bus === "t10-24g" && body.t10Online === false)) return { status: 503, body };
+    if (await openSlider?.(current, devices) !== true) return { status: 503, body };
+    return { status: 200, body: { ...body, sliderOpened: true } };
+}
+
+function microphoneIssue(device, snapshot) {
+    if (device.bus === "t10-24g" && snapshot?.t10Online === false) return "mic_offline";
+    if (device.muted === true) return "mic_muted";
+    if (device.volume === 0) return "mic_zero";
+    if (device.muted !== false || !audioPercent(device.volume)) return "mic_unavailable";
+}
+
+function meterFailure(error) {
+    if (error.hresult === 0x80070005 || error.hresult === 0x800704ec) return "mic_denied";
+    if (error.hresult === 0x8889000a) return "mic_busy";
+    if (["mic_muted", "mic_zero", "mic_changed"].includes(error.code)) return error.code;
+    return "mic_unavailable";
+}
+
+async function readInputPeak(readPeak) {
+    const duration = 1200;
+    const interval = 40;
+    const deadline = Date.now() + duration;
+    let peak = null;
+    for (let elapsed = 0; elapsed <= duration; elapsed += interval) {
+        if (elapsed) await Bun.sleep(interval);
+        const value = readPeak();
+        if (audioPercent(value)) peak = Math.max(peak ?? 0, value);
+        if (Date.now() >= deadline) break;
+    }
+    return peak;
+}
+
 async function measureInput(withAudio, target, snapshotOf) {
     const before = withAudio(audio => selectedEndpoint(audio, target));
-    if (!before.current) return { status: 409, body: snapshotOf(before.devices) };
-    let peak = null;
-    for (let sample = 0; sample < 20; sample++) {
-        if (sample) await Bun.sleep(40);
-        const value = withAudio(audio => audio.meter(target.key));
-        if (audioPercent(value)) peak = Math.max(peak ?? 0, value);
+    const initial = snapshotOf(before.devices);
+    if (!before.current) return { status: 409, body: initial };
+    let issue = microphoneIssue(before.current, initial);
+    if (issue) return { status: 503, body: { ...initial, error: issue } };
+    let peak;
+    try {
+        peak = await withAudio(audio => audio.withMeter(target.key, readInputPeak));
+    } catch (error) {
+        issue = meterFailure(error);
     }
     const { devices, current } = withAudio(audio => selectedEndpoint(audio, target));
     const body = snapshotOf(devices);
-    if (!current || current.id !== before.current.id) return { status: 409, body };
-    return peak === null ? { status: 503, body } : { status: 200, body: { ...body, peak } };
+    if (!current || current.id !== before.current.id || issue === "mic_changed") return { status: 409, body };
+    issue = microphoneIssue(current, body) || issue;
+    if (issue || !audioPercent(peak)) return { status: 503, body: { ...body, error: issue || "mic_unavailable" } };
+    return { status: 200, body: { ...body, peak, meterActive: true } };
 }
 
-async function audioCommand(withAudio, target, snapshotOf, scenes) {
+async function audioCommand(withAudio, target, snapshotOf, scenes, openSlider) {
     if (!validAudioCommand(target)) return { status: 400, body: { error: "invalid_device" } };
     try {
         if (target.op === "meter") return await measureInput(withAudio, target, snapshotOf);
+        if (target.op === "slider") return await requestSlider(withAudio, target, snapshotOf, openSlider);
         if (target.op) return withAudio(audio => changeLevel(audio, target, snapshotOf));
         const result = withAudio(audio => switchDevice(audio, target, snapshotOf));
         if (result.status === 200) scenes?.manual(target.flow);
@@ -1479,7 +1732,7 @@ function serveAudio(withAudio, access, port = 39786) {
     const { controlKey, token, client } = access;
     const snapshotOf = devices => {
         const reading = access.wireless(devices);
-        return { ...publicSnapshot(devices, reading.sample), t10Online: reading.online, scenes: access.scenes?.state() };
+        return { ...publicSnapshot(devices, reading.sample), t10Online: reading.online, slider: typeof access.openSlider === "function", scenes: access.scenes?.state() };
     };
     let busy = false;
     let contact = { version: BRIDGE_VERSION, script: access.script, state: "waiting", at: 0, wirelessAt: 0 };
@@ -1545,8 +1798,8 @@ function serveAudio(withAudio, access, port = 39786) {
             if (busy) return reply(429, { error: "busy" });
             busy = true;
             try {
-                const result = await audioCommand(withAudio, target, snapshotOf, access.scenes);
-                const event = target.op === "meter" ? "measured" : target.op ? "changed" : "switched";
+                const result = await audioCommand(withAudio, target, snapshotOf, access.scenes, access.openSlider);
+                const event = { meter: "measured", slider: "slider", volume: "changed", mute: "changed" }[target.op] || "switched";
                 report(result.status === 200 ? event : "retry");
                 return reply(result.status, result.body);
             } finally {
@@ -1617,6 +1870,7 @@ function describeContact(contact) {
         switched: "切换请求已通过 Windows 回读确认。",
         changed: "系统音量或静音已回读确认。",
         measured: "已读取系统麦克风峰值。",
+        slider: "已打开音量滑杆。",
         retry: "操作未完成。请检查设备连接并刷新。",
         unavailable: "无法读取音频设备。请运行 bun main.js --check。"
     };
@@ -1649,6 +1903,339 @@ function checkCompatibleUpdate(manifest) {
         !matchesSettingTypes(manifest.settings.find(field => field.key === "aliases").item, { match: "text", name: "text" })) {
         throw new Error("已有设置不兼容，无法保留设备别名或显示偏好。");
     }
+}
+
+function sliderLevel(position) {
+    return Math.min(100, Math.max(0, Math.round((position - 28) * 100 / 356)));
+}
+
+function sliderController(flow, key, withAudio) {
+    if (!FLOWS.includes(flow) || typeof key !== "string" || !DEVICE_KEY.test(key)) throw new Error("音量设备无效");
+    const target = { flow, key };
+    let current;
+    let draft = null;
+    let notice = "";
+    let until = 0;
+    function read(audio) {
+        const { devices, current: selected } = selectedEndpoint(audio, target);
+        if (!selected || !audioPercent(selected.volume)) return null;
+        if (selected.bus === "t10-24g" && readT10State(devices).online === false) return null;
+        return { id: selected.id, volume: selected.volume, muted: selected.muted, name: displayName(selected, [])[0] };
+    }
+    function matches(first, second) {
+        return !!first && !!second && first.id === second.id && first.volume === second.volume && first.muted === second.muted;
+    }
+    function cancel(message = "已取消") {
+        draft = null;
+        notice = message;
+        until = Date.now() + 2000;
+    }
+    function refresh() {
+        const previous = current;
+        try {
+            current = withAudio(read);
+        } catch {
+            current = null;
+        }
+        if (draft !== null && !matches(previous, current)) cancel("系统音量或设备已变化，已取消");
+        return matches(previous, current);
+    }
+    function begin(value) {
+        if (!audioPercent(value) || draft !== null) return;
+        if (!refresh()) return cancel("设备状态已更新，请重新拖动");
+        draft = value;
+    }
+    function preview(value) {
+        if (draft !== null && audioPercent(value)) draft = value;
+    }
+    function release(value, active) {
+        if (draft === null) return;
+        draft = null;
+        if (!audioPercent(value) || current.volume === value || !active()) return cancel("音量未更改");
+        const baseline = current;
+        let attempted = false;
+        let applied = false;
+        try {
+            applied = withAudio(audio => {
+                if (!matches(baseline, read(audio)) || !active()) return false;
+                const guarded = {
+                    list: () => audio.list(),
+                    current: (...args) => audio.current(...args),
+                    setVolume() {
+                        if (attempted || !matches(baseline, read(audio)) || !active()) return false;
+                        attempted = true;
+                        return audio.setVolume(flow, key, value);
+                    }
+                };
+                return changeLevel(guarded, { ...target, op: "volume", value }, devices => ({ devices })).status === 200;
+            });
+        } catch {
+            applied = false;
+        }
+        refresh();
+        if (!attempted) return cancel("设备状态已变化，未写入");
+        cancel(applied && current?.volume === value ? "已调整至 " + value + "%" : "请核对系统音量");
+    }
+    function view() {
+        const muted = current?.muted === true;
+        const dragging = draft !== null;
+        const hint = !current ? "设备已断开或不再是默认设备" : dragging ? "松手生效  ·  按 Esc 取消" :
+            Date.now() < until ? notice : "拖动或点按滑条，松手生效";
+        return { name: current?.name || "设备不可用", level: draft ?? current?.volume ?? null, muted, dragging, hint };
+    }
+    refresh();
+    return { begin, preview, cancel, release, refresh, view };
+}
+
+async function audioSlider(flow, key, withAudio, onReady) {
+    if (process.platform !== "win32" || process.arch !== "x64") throw new Error("音量小窗需要 Windows x64");
+    const model = sliderController(flow, key, withAudio);
+    if (model.view().level === null) throw new Error("默认设备不可调节，请检查设备连接");
+    const { dlopen, ptr, JSCallback } = require("bun:ffi");
+    const signature = (args, returns = "i32") => ({ args: args ? args.split(" ") : [], returns });
+    const procedure = signature("ptr u32 u64 i64", "i64");
+    const kernel = dlopen("kernel32.dll", { GetModuleHandleW: signature("ptr", "ptr") });
+    const desktop = dlopen("user32.dll", {
+        RegisterClassExW: signature("ptr", "u16"), UnregisterClassW: signature("ptr ptr"),
+        CreateWindowExW: signature("u32 ptr ptr u32 i32 i32 i32 i32 ptr ptr ptr ptr", "ptr"),
+        DefWindowProcW: procedure, DestroyWindow: signature("ptr"), ShowWindow: signature("ptr i32"),
+        SetWindowRgn: signature("ptr ptr i32"), GetDpiForSystem: signature("", "u32"),
+        SystemParametersInfoW: signature("u32 u32 ptr u32"), LoadCursorW: signature("ptr u64", "ptr"),
+        SetForegroundWindow: signature("ptr"), GetForegroundWindow: signature("", "ptr"),
+        SetFocus: signature("ptr", "ptr"), GetFocus: signature("", "ptr"),
+        SetCapture: signature("ptr", "ptr"), GetCapture: signature("", "ptr"), ReleaseCapture: signature(""),
+        BeginPaint: signature("ptr ptr", "ptr"), EndPaint: signature("ptr ptr"),
+        InvalidateRect: signature("ptr ptr i32"), DrawTextW: signature("ptr ptr i32 ptr u32"),
+        SetTimer: signature("ptr u64 u32 ptr", "u64"), KillTimer: signature("ptr u64"),
+        GetMessageW: signature("ptr ptr u32 u32"), TranslateMessage: signature("ptr"),
+        DispatchMessageW: signature("ptr", "i64"), PostQuitMessage: signature("i32", "void")
+    });
+    const graphics = dlopen("gdi32.dll", {
+        CreateRoundRectRgn: signature("i32 i32 i32 i32 i32 i32", "ptr"),
+        CreateCompatibleDC: signature("ptr", "ptr"), CreateCompatibleBitmap: signature("ptr i32 i32", "ptr"),
+        SelectObject: signature("ptr ptr", "ptr"), GetStockObject: signature("i32", "ptr"),
+        DeleteDC: signature("ptr"), DeleteObject: signature("ptr"), SetDCBrushColor: signature("ptr u32", "u32"),
+        SetTextColor: signature("ptr u32", "u32"), SetBkMode: signature("ptr i32"),
+        RoundRect: signature("ptr i32 i32 i32 i32 i32 i32"), SetStretchBltMode: signature("ptr i32"),
+        StretchBlt: signature("ptr i32 i32 i32 i32 ptr i32 i32 i32 i32 u32"),
+        CreateFontW: signature("i32 i32 i32 i32 i32 u32 u32 u32 u32 u32 u32 u32 u32 ptr", "ptr")
+    });
+    const windows = desktop.symbols;
+    const draw = graphics.symbols;
+    const wide = text => Buffer.from(text + "\0", "utf16le");
+    const scale = windows.GetDpiForSystem() / 96 || 1;
+    const pixels = value => Math.round(value * scale);
+    const width = pixels(412);
+    const height = pixels(148);
+    const input = flow === "input";
+    const accent = input ? 0xbda4ff : 0x68baff;
+    const color = rgb => ((rgb & 255) << 16) | (rgb & 0xff00) | (rgb >> 16);
+    const fonts = new Map();
+    const scaled = value => Math.round(value * scale * 2);
+    function paint(window) {
+        const info = Buffer.alloc(72);
+        const screen = windows.BeginPaint(window, info);
+        const canvas = draw.CreateCompatibleDC(screen);
+        const bitmap = draw.CreateCompatibleBitmap(screen, width * 2, height * 2);
+        const old = draw.SelectObject(canvas, bitmap);
+        draw.SelectObject(canvas, draw.GetStockObject(8));
+        draw.SelectObject(canvas, draw.GetStockObject(18));
+        draw.SetBkMode(canvas, 1);
+        function round(left, top, right, bottom, radius, fill) {
+            draw.SetDCBrushColor(canvas, color(fill));
+            const diameter = scaled(radius * 2);
+            draw.RoundRect(canvas, scaled(left), scaled(top), scaled(right), scaled(bottom), diameter, diameter);
+        }
+        function text(value, left, top, right, bottom, size, weight, fill, align = 0, face = "Microsoft YaHei UI") {
+            const fontKey = face + size + weight;
+            if (!fonts.has(fontKey)) fonts.set(fontKey, draw.CreateFontW(-scaled(size), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 4, 0, wide(face)));
+            draw.SelectObject(canvas, fonts.get(fontKey));
+            draw.SetTextColor(canvas, color(fill));
+            const rect = new Int32Array([left, top, right, bottom].map(scaled));
+            windows.DrawTextW(canvas, wide(value), -1, rect, 0x8824 | align);
+        }
+        try {
+            const state = model.view();
+            const live = state.level !== null;
+            const tint = live ? accent : 0x74747c;
+            const center = 28 + 356 * (state.level || 0) / 100;
+            const icons = "Segoe MDL2 Assets";
+            round(-1, -1, 414, 150, 0, 0x4b4b50);
+            round(1, 1, 411, 147, 25, 0x18181c);
+            round(20, 16, 58, 54, 19, input ? 0x392c54 : 0x1b3854);
+            text(input ? "\ue720" : state.muted ? "\ue74f" : "\ue767", 20, 16, 58, 54, 19, 400, tint, 1, icons);
+            text(state.name, 70, 12, 281, 39, 17, 600, 0xf9f9fb);
+            text((input ? "麦克风输入" : "音频输出") + (state.muted ? "  ·  已静音" : ""), 70, 37, 280, 57, 12, 400, state.muted ? 0xffc17f : 0xa4a4af);
+            text(live ? state.level + "%" : "—", 282, 12, 349, 57, 23, 600, tint, 2, "Segoe UI");
+            round(364, 21, 392, 49, 14, 0x34343a);
+            text("\ue711", 364, 21, 392, 49, 12, 400, 0xe1e1e4, 1, icons);
+            round(20, 77, 392, 93, 8, 0x414147);
+            if (live) {
+                round(20, 77, center + 8, 93, 8, tint);
+                const radius = state.dragging ? 14 : 12;
+                round(center - radius, 86 - radius, center + radius, 86 + radius, radius, 0x25252a);
+                round(center - radius, 85 - radius, center + radius, 85 + radius, radius, 0xffffff);
+            }
+            text("0", 21, 107, 62, 132, 12, 500, 0xa4a4af, 0, "Segoe UI");
+            text(state.hint, 58, 107, 354, 132, 12, 400, state.dragging ? tint : 0xbcbcc5, 1);
+            text("100", 350, 107, 391, 132, 12, 500, 0xa4a4af, 2, "Segoe UI");
+            draw.SetStretchBltMode(screen, 4);
+            draw.StretchBlt(screen, 0, 0, width, height, canvas, 0, 0, width * 2, height * 2, 0xcc0020);
+        } finally {
+            draw.SelectObject(canvas, old);
+            draw.DeleteObject(bitmap);
+            draw.DeleteDC(canvas);
+            windows.EndPaint(window, info);
+        }
+    }
+    let closed = false;
+    let failure;
+    function dispatch(window, message, word, data) {
+        const redraw = () => windows.InvalidateRect(window, null, 0);
+        const captured = () => windows.GetCapture() === window;
+        const active = () => captured() && windows.GetForegroundWindow() === window && windows.GetFocus() === window;
+        function cancel() {
+            if (model.view().dragging) model.cancel();
+            if (captured()) windows.ReleaseCapture();
+            redraw();
+        }
+        if (message === 0x0f) paint(window);
+        else if (message === 0x14) return 1n;
+        else if (message === 0x113) {
+            model.refresh();
+            if (captured() && !model.view().dragging) windows.ReleaseCapture();
+            redraw();
+        } else if (message === 0x02) {
+            closed = true;
+            windows.KillTimer(window, 1n);
+            windows.PostQuitMessage(0);
+        } else if (message === 0x10) {
+            cancel();
+            windows.DestroyWindow(window);
+        } else if (message === 0x100 && Number(word) === 27) {
+            if (model.view().dragging) cancel();
+            else windows.DestroyWindow(window);
+        } else if ([0x08, 0x1f, 0x215, 0x204].includes(message) || (message === 0x1c && !Number(word))) {
+            cancel();
+        } else if (message === 0x201 || message === 0x200 || message === 0x202) {
+            const horizontal = (Number(data) << 16 >> 16) / scale;
+            const vertical = (Number(data) >> 16) / scale;
+            const level = sliderLevel(horizontal);
+            if (message === 0x201) {
+                if (horizontal >= 356 && horizontal <= 401 && vertical >= 10 && vertical <= 56) windows.DestroyWindow(window);
+                else if (horizontal >= 9 && horizontal <= 403 && vertical >= 58 && vertical <= 111) {
+                    windows.SetFocus(window);
+                    windows.SetCapture(window);
+                    if (active()) model.begin(level);
+                    if (!model.view().dragging && captured()) windows.ReleaseCapture();
+                    redraw();
+                }
+            } else if (model.view().dragging) {
+                if (!active() || vertical < -15 || vertical > 163 || (message === 0x200 && !(Number(word) & 1))) cancel();
+                else if (message === 0x200) model.preview(level);
+                else {
+                    model.release(level, active);
+                    if (captured()) windows.ReleaseCapture();
+                }
+                redraw();
+            }
+        } else return windows.DefWindowProcW(window, message, word, data);
+        return 0n;
+    }
+    const callback = new JSCallback((window, message, word, data) => {
+        try {
+            return dispatch(window, message, word, data);
+        } catch (error) {
+            failure = error;
+            windows.PostQuitMessage(1);
+            return 0n;
+        }
+    }, procedure);
+    const instance = kernel.symbols.GetModuleHandleW(null);
+    const name = wide("DaozaiAudioSlider");
+    const description = Buffer.alloc(80);
+    description.writeUInt32LE(80);
+    description.writeBigUInt64LE(BigInt(callback.ptr), 8);
+    description.writeBigUInt64LE(BigInt(instance), 24);
+    description.writeBigUInt64LE(BigInt(windows.LoadCursorW(null, 32512n)), 40);
+    description.writeBigUInt64LE(BigInt(ptr(name)), 64);
+    let window;
+    let registered;
+    try {
+        registered = windows.RegisterClassExW(description);
+        if (!registered) throw new Error("无法注册音量小窗");
+        const area = new Int32Array(4);
+        if (!windows.SystemParametersInfoW(48, 0, area, 0)) throw new Error("无法读取显示区域");
+        const left = Math.round((area[0] + area[2] - width) / 2);
+        window = windows.CreateWindowExW(0x88, name, wide("岛仔 · 调整音量"), 0x80000000, left, area[1] + pixels(58), width, height, null, null, instance, null);
+        if (!window) throw failure || new Error("无法创建音量小窗");
+        const region = draw.CreateRoundRectRgn(0, 0, width + 1, height + 1, pixels(52), pixels(52));
+        if (region && !windows.SetWindowRgn(window, region, 0)) draw.DeleteObject(region);
+        if (!windows.SetTimer(window, 1n, 750, null)) throw new Error("无法监测音量");
+        windows.ShowWindow(window, 5);
+        windows.SetForegroundWindow(window);
+        windows.SetFocus(window);
+        onReady?.();
+        const message = Buffer.alloc(48);
+        for (;;) {
+            const result = windows.GetMessageW(message, null, 0, 0);
+            if (result < 0) throw new Error("音量小窗消息异常");
+            if (!result) break;
+            windows.TranslateMessage(message);
+            windows.DispatchMessageW(message);
+        }
+        if (failure) throw failure;
+    } finally {
+        if (window && !closed) windows.DestroyWindow(window);
+        if (registered) windows.UnregisterClassW(name, instance);
+        for (const font of fonts.values()) draw.DeleteObject(font);
+        callback.close();
+        graphics.close();
+        desktop.close();
+        kernel.close();
+    }
+}
+
+function sliderHost(script, spawn = require("node:child_process").spawn) {
+    let active;
+    function close() {
+        const previous = active;
+        active = null;
+        if (!previous) return;
+        previous.finish(false);
+        if (previous.child.exitCode == null && !previous.child.killed) previous.child.kill();
+    }
+    function open(current) {
+        if (!validTarget(current) || !current.selected || !audioPercent(current.volume)) return false;
+        const { flow, key } = current;
+        if (active?.key === key && active.flow === flow && active.child.exitCode == null) return active.ready;
+        close();
+        const child = spawn(process.execPath, ["--no-env-file", "--no-install", script, "--slider", flow, key], {
+            windowsHide: true, stdio: ["ignore", "pipe", "ignore"]
+        });
+        let settle;
+        const ready = new Promise(resolve => { settle = resolve; });
+        const timer = setTimeout(() => { if (active?.child === child) close(); }, 1900);
+        function finish(ok) {
+            clearTimeout(timer);
+            settle(ok);
+        }
+        function exited() {
+            if (active?.child === child) active = null;
+            finish(false);
+        }
+        active = { flow, key, ready, child, finish };
+        child.once("error", exited);
+        child.once("exit", exited);
+        child.stdout.once("error", () => { if (active?.child === child) close(); });
+        child.stdout.once("data", data => {
+            if (active?.child !== child) return;
+            if (data.toString() === "1") finish(true);
+            else close();
+        });
+        return ready;
+    }
+    return { open, close };
 }
 
 async function audioPanel(api) {
@@ -1783,6 +2370,8 @@ async function audioPanel(api) {
                     choices.run = status.running ? "停止桥接" : "启动桥接";
                     choices.startup = status.startup ? "关闭登录自动启动" : "开启登录自动启动";
                     choices.scenes = "设备自动化\n三角洲行动、重连恢复与备用输出";
+                    choices.output = "输出音量滑杆";
+                    choices.input = "麦克风音量滑杆";
                 }
                 const summary = "登录启动：" + toggle(status.startup) + "　游戏联动：" + toggle(status.options?.game) +
                     "　重连恢复：" + toggle(status.options?.reconnect);
@@ -1796,6 +2385,7 @@ async function audioPanel(api) {
                 if (action === "run") await (status.running ? api.stop() : api.start());
                 if (action === "startup") await api.startup(!status.startup);
                 if (action === "scenes") await configure(status);
+                if (action === "output" || action === "input") return await api.slider(action);
             } catch (error) {
                 if (!dialog("操作未完成", String(error.message || error).slice(0, 240), { retry: "返回面板" }, true)) return;
             }
@@ -2030,6 +2620,11 @@ function panelApi() {
             await startBackground(files.main);
         },
         async stop() { await stopRunning(); },
+        async slider(flow) {
+            const current = withAudio(audio => audio.list().find(device => device.selected && device.flow === flow));
+            if (!current || !audioPercent(current.volume)) throw new Error("没有可调节的默认音频设备");
+            await audioSlider(flow, current.key, withAudio);
+        },
         async save(options) {
             if (!localContent(files.main)) throw new Error("请先安装桥接");
             const next = sceneOptions(options);
@@ -2073,6 +2668,10 @@ async function runBridge(command) {
         return;
     }
     const withAudio = windowsAudio();
+    if (command === "--slider") {
+        const [flow, key] = process.argv.slice(3);
+        return audioSlider(flow, key, withAudio, () => require("node:fs").writeSync(1, "1"));
+    }
     if (command === "--check") {
         const devices = withAudio(audio => audio.list());
         const { sample, online } = readT10State(devices);
@@ -2091,12 +2690,15 @@ async function runBridge(command) {
     const files = localFiles();
     const options = files.source.toLowerCase() === files.main.toLowerCase() ? readScenes(files) : sceneOptions();
     const scenes = makeAudioScenes(withAudio, options, undefined, devices => readT10State(devices).online);
+    const sliders = sliderHost(files.source);
+    process.once("exit", sliders.close);
     let timer;
     const onStop = () => {
         if (timer) clearInterval(timer);
+        sliders.close();
         scenes.stop();
     };
-    const bridge = serveAudio(withAudio, { client, token, controlKey, wireless: readT10State, scenes, onStop, script: files.source });
+    const bridge = serveAudio(withAudio, { client, token, controlKey, wireless: readT10State, openSlider: sliders.open, scenes, onStop, script: files.source });
     try {
         await Bun.secrets.set({ ...CONTROL, value: controlKey });
     } catch (error) {
@@ -2112,7 +2714,7 @@ async function runBridge(command) {
 }
 
 if (typeof Bun !== "undefined" && typeof process !== "undefined" &&
-    ["--start", "--setup", "--status", "--stop", "--bridge", "--check", "--check-update", "--panel", "--install"].includes(process.argv[2])) {
+    ["--start", "--setup", "--status", "--stop", "--bridge", "--check", "--check-update", "--panel", "--install", "--slider"].includes(process.argv[2])) {
     runBridge(process.argv[2]).catch(error => {
         console.error(error.code === "EADDRINUSE" ? "39786 端口已占用，请先运行 bun main.js --status。" : error.message);
         process.exitCode = 1;

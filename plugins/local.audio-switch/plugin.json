@@ -3,7 +3,7 @@
   "name": "输入输出音频切换",
   "titleAccent": "音频切换",
   "author": "Winkair",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",
@@ -50,7 +50,7 @@
   "settings": [
     {
       "key": "levels",
-      "label": "显示音量、静音与调节按钮",
+      "label": "音量滑杆、微调与静音控制",
       "type": "switch",
       "default": "true"
     },
