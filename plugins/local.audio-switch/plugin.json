@@ -3,7 +3,7 @@
   "name": "输入输出音频切换",
   "titleAccent": "音频切换",
   "author": "Winkair",
-  "version": "1.2.1",
+  "version": "2.0.0",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",
@@ -16,7 +16,8 @@
     "settings",
     "action",
     "storage",
-    "timer"
+    "timer",
+    "notice"
   ],
   "dataVersion": 1,
   "refreshSeconds": 5,
@@ -49,13 +50,13 @@
   "settings": [
     {
       "key": "levels",
-      "label": "显示音量与静音状态",
+      "label": "显示音量、静音与调节按钮",
       "type": "switch",
       "default": "true"
     },
     {
       "key": "recent",
-      "label": "将上次使用的设备置顶，方便切回",
+      "label": "优先显示最近切换和常用的设备",
       "type": "switch",
       "default": "true"
     },
@@ -79,6 +80,12 @@
           "default": "桌面音箱"
         }
       ]
+    },
+    {
+      "key": "low_battery",
+      "label": "T10 无线电量 ≤ 20% 时提醒一次",
+      "type": "switch",
+      "default": "true"
     }
   ]
 }
