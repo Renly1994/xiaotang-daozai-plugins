@@ -1,7 +1,7 @@
 {
   "id": "daozai.wireless-receivers",
   "api_version": 2,
-  "version": "1.5.23",
+  "version": "1.5.24",
   "receivers": [
     {
       "vid": "1956",
@@ -1543,6 +1543,56 @@
       "vid": "1532",
       "pid": "00A4",
       "name": "雷蛇 Razer Mouse Dock Pro 无线接收底座"
+    },
+    {
+      "vid": "1E7D",
+      "pid": "2C8E",
+      "name": "冰豹 ROCCAT Kone Pro Air 2.4G 鼠标接收器"
+    },
+    {
+      "vid": "089D",
+      "pid": "062F",
+      "name": "狼蛛 SC580 Pro 2.4G 鼠标接收器"
+    },
+    {
+      "vid": "1915",
+      "pid": "AE1C",
+      "name": "Ninjutso Sora V2 2.4G 鼠标接收器"
+    },
+    {
+      "vid": "3854",
+      "pid": "0303",
+      "name": "小蜜蜂 MADE90 2.4G 接收器"
+    },
+    {
+      "vid": "3554",
+      "pid": "FB5F",
+      "name": "EXX Alpha6 2.4G 鼠标接收器"
+    },
+    {
+      "vid": "391D",
+      "pid": "1A04",
+      "name": "VGN 蜻蜓 3 Pro Max 2.4G 鼠标接收器"
+    },
+    {
+      "vid": "3837",
+      "pid": "100C",
+      "name": "迈从 MCHOSE A5 V2 Ultra 2.4G 鼠标接收器"
+    },
+    {
+      "vid": "20BC",
+      "pid": "5073",
+      "name": "北通宙斯2 BTP-T9 2.4G 手柄接收器"
+    },
+    {
+      "vid": "2717",
+      "pid": "50E7",
+      "name": "小米无线鼠标3 彩色舒适版 2.4G 接收器"
+    },
+    {
+      "vid": "7768",
+      "pid": "6426",
+      "name": "黑爵 AJAZZ AJ159 NL 星闪鼠标接收器"
     }
   ]
 }
