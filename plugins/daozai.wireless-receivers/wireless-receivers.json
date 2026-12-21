@@ -1,7 +1,7 @@
 {
   "id": "daozai.wireless-receivers",
   "api_version": 2,
-  "version": "1.5.24",
+  "version": "1.5.25",
   "receivers": [
     {
       "vid": "1956",
@@ -1593,6 +1593,21 @@
       "vid": "7768",
       "pid": "6426",
       "name": "黑爵 AJAZZ AJ159 NL 星闪鼠标接收器"
+    },
+    {
+      "vid": "2717",
+      "pid": "5010",
+      "name": "小米无线键鼠套装 2.4G 接收器"
+    },
+    {
+      "vid": "24AE",
+      "pid": "1874",
+      "name": "雷柏 RAPOO MT550 2.4G 接收器"
+    },
+    {
+      "vid": "20BC",
+      "pid": "5191",
+      "name": "北通鲲鹏 20 精英手柄 2.4G 接收器"
     }
   ]
 }
