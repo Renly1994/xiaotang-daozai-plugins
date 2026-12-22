@@ -339,22 +339,45 @@ function itemState(rec) {
 
 function findNextChange(ctx, todayDay, currentKey) {
     var best = null;
-    var limit = Math.min(ctx.cycle.total + 45, 1265);
-    for (var i = 1; i <= limit; i++) {
-        var rec = shiftAt(ctx, todayDay + i);
-        if (rec.key !== currentKey) {
-            best = { day: todayDay + i, rec: rec, inDays: i };
-            break;
-        }
-    }
-    // 循环里没有变化时，还要看更远的临时调班，避免漏掉已排好的换班。
-    for (var key in ctx.overrides.map) {
-        if (!Object.prototype.hasOwnProperty.call(ctx.overrides.map, key)) continue;
+    var map = ctx.overrides.map;
+
+    // 先找未来调班里最早一笔真正改变班次的日期。
+    for (var key in map) {
+        if (!Object.prototype.hasOwnProperty.call(map, key)) continue;
         var day = parseInt(key.slice(1), 10);
         if (!isFinite(day) || day <= todayDay || (best && day >= best.day)) continue;
-        var overrideRec = overrideRecord(ctx.overrides.map[key].name, ctx.shifts);
+        var overrideRec = overrideRecord(map[key].name, ctx.shifts);
         if (overrideRec.key !== currentKey) {
             best = { day: day, rec: overrideRec, inDays: day - todayDay };
+        }
+    }
+
+    // 再找下一个没有被临时调班覆盖的循环换班日。
+    var offsets = [];
+    for (var off = 1; off <= ctx.cycle.total; off++) {
+        var natural = cycleRecordAt(ctx.cycle, ctx.startDay, todayDay + off);
+        if (natural && natural.key !== currentKey) offsets.push(off);
+    }
+    if (offsets.length) {
+        // 每跳过一天都至少消耗一笔调班，所以最多检查“调班数 + 1”个循环。
+        for (var cycle = 0; cycle <= ctx.overrides.count; cycle++) {
+            var found = false;
+            for (var i = 0; i < offsets.length; i++) {
+                var dayNum = todayDay + cycle * ctx.cycle.total + offsets[i];
+                if (best && dayNum >= best.day) {
+                    found = true;
+                    break;
+                }
+                if (Object.prototype.hasOwnProperty.call(map, "d" + dayNum)) continue;
+                var naturalRec = cycleRecordAt(ctx.cycle, ctx.startDay, dayNum);
+                if (!naturalRec) continue;
+                if (!best || dayNum < best.day) {
+                    best = { day: dayNum, rec: naturalRec, inDays: dayNum - todayDay };
+                }
+                found = true;
+                break;
+            }
+            if (found) break;
         }
     }
     return best;
