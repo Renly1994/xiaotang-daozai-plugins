@@ -45,7 +45,7 @@
     },
     {
       "key": "threshold",
-      "label": "睡前残留安全线",
+      "label": "睡前残留参考目标（仅个人设定，非安全阈值）",
       "type": "number",
       "default": "30",
       "min": 10,

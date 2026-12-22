@@ -2,8 +2,8 @@
  * 咖啡因时钟 · 岛仔插件入口
  *
  * 纯离线脚本：记录每一杯含咖啡因饮品，按半衰期估算此刻体内残留、
- * 目标入睡时的预计残留与降到安全线的时间。数据全部保存在返回的 storage。
- * 无网络、无本机接口、无额外权限。
+ * 目标入睡时的预计残留与降到个人参考目标的时间；所有数值仅为估算。
+ * 数据全部保存在返回的 storage。无网络、无本机接口、无额外权限。
  */
 
 const HOUR = 3600;
@@ -11,6 +11,7 @@ const DAY = 86400;
 const MAX_DRINKS = 32;
 const KEEP_SECONDS = 48 * HOUR;
 const FEEDBACK_TTL = 40;
+const CLEAR_UNDO_TTL = 15 * 60;
 const HALF_LIFE_MIN = 2;
 const HALF_LIFE_MAX = 10;
 const THRESHOLD_MIN = 10;
@@ -145,6 +146,23 @@ function normalizeFeedback(raw, nowSec) {
     };
 }
 
+function normalizeBackup(raw, nowSec) {
+    if (!raw || typeof raw !== "object" || !Array.isArray(raw.drinks)) return null;
+    const at = Number(raw.at);
+    if (!Number.isFinite(at) || at <= 0 || nowSec - at > CLEAR_UNDO_TTL || at - nowSec > 5) return null;
+    const drinks = [];
+    for (const item of raw.drinks) {
+        const drink = normalizeDrink(item, nowSec);
+        if (!drink) continue;
+        if (nowSec - drink.at > KEEP_SECONDS) continue;
+        if (drink.at > nowSec + 300) drink.at = nowSec;
+        drinks.push(drink);
+    }
+    if (!drinks.length) return null;
+    drinks.sort((a, b) => a.at - b.at);
+    return { at: Math.floor(at), drinks: drinks.slice(-MAX_DRINKS) };
+}
+
 function readState(raw, nowSec) {
     const s = raw && typeof raw === "object" ? raw : {};
     const drinks = [];
@@ -161,14 +179,22 @@ function readState(raw, nowSec) {
     const kept = drinks.slice(-MAX_DRINKS);
     return {
         drinks: kept,
+        clearedBackup: normalizeBackup(s.clearedBackup, nowSec),
         feedback: normalizeFeedback(s.feedback, nowSec)
     };
 }
 
 function toStorage(state) {
+    const backup = state.clearedBackup && state.clearedBackup.drinks.length
+        ? {
+            at: state.clearedBackup.at,
+            drinks: state.clearedBackup.drinks.map(item => ({ id: item.id, name: item.name, mg: item.mg, at: item.at }))
+        }
+        : null;
     return {
         v: 1,
         drinks: state.drinks.map(item => ({ id: item.id, name: item.name, mg: item.mg, at: item.at })),
+        clearedBackup: backup,
         feedback: state.feedback ? { kind: state.feedback.kind, text: state.feedback.text, at: state.feedback.at } : null
     };
 }
@@ -306,16 +332,16 @@ function lineNode(x1, y1, x2, y2, stroke, width = 1, extra = {}) {
 function statusSummary(model, settings, drinks) {
     if (!drinks.length) return "还没有记录，点一杯饮品开始估算";
     const bed = Math.round(model.bedMg);
-    if (model.bedSafe) return `睡前预计 ${bed} mg，低于安全线 ${settings.threshold} mg`;
+    if (model.bedSafe) return `睡前预计约 ${bed} mg，低于你设定的参考目标 ${settings.threshold} mg`;
     const over = Math.max(1, Math.round(model.bedMg - settings.threshold));
-    return `睡前预计 ${bed} mg，超出安全线 ${over} mg`;
+    return `睡前预计约 ${bed} mg，高于你设定的参考目标 ${over} mg`;
 }
 
 function buildStatus(state, settings, model, nowSec, clearFields) {
     const drinks = state.drinks;
-    const label = `当前咖啡因 ${Math.round(model.current)} mg`;
+    const label = `当前咖啡因约 ${Math.round(model.current)} mg`;
     const summary = statusSummary(model, settings, drinks);
-    const note = "按设定半衰期估算体内残留；饮品数值为常见参考，个体代谢差异大，不构成医疗建议。点击饮品立即记录，自定义输入毫克数后按回车。";
+    const note = "按设定半衰期估算体内残留，仅作作息参考，不代表安全或适合入睡；饮品数值为常见参考，个体代谢差异大，不构成医疗建议。仅统计最近 48 小时、最多 32 条记录。点击饮品立即记录，自定义输入毫克数后按回车。";
     const fields = [
         { key: "drink_name", label: "饮品名（选填）", max: 12 },
         { key: "drink_mg", label: "咖啡因 mg", max: 6 }
@@ -332,7 +358,7 @@ function buildStatus(state, settings, model, nowSec, clearFields) {
             { label: "此刻体内", value: `${Math.round(model.current)} mg` },
             { label: "今日摄入", value: `${Math.round(model.todayMg)} mg` },
             { label: "睡前预计", value: `${Math.round(model.bedMg)} mg` },
-            { label: "安全线", value: `${settings.threshold} mg` },
+            { label: "参考目标", value: `${settings.threshold} mg` },
             { label: "已记录", value: `${drinks.length} 杯` }
         ],
         note,
@@ -390,9 +416,9 @@ function buildChart(drinks, settings, model, nowSec, offsetSec) {
         nodes.push({ line: [bedX, top, bedX, bottom], stroke: "$text", width: 1, dash: [2, 3], opacity: 0.35 });
         nodes.push(circleNode(bedX, toY(model.bedMg), 3.2, model.bedSafe ? COLORS.ok : COLORS.warn));
     }
-    // 安全线文字压在深色底片上，避免与曲线、入睡虚线叠在一起看不清；
+    // 参考目标线文字压在深色底片上，避免与曲线、入睡虚线叠在一起看不清；
     // 默认放线上方，线太靠上时改放线下方，始终贴着右端。
-    const thresholdText = `安全线 ${settings.threshold} mg`;
+    const thresholdText = `参考目标 ${settings.threshold} mg`;
     const labelY = thresholdY - top < 18 ? thresholdY + 16 : thresholdY - 6;
     const chipW = Math.round(estimateTextWidth(thresholdText, 11.5)) + 14;
     nodes.push(rectNode(x1 - chipW, labelY - 12, chipW, 18, "$card", 6, { opacity: 0.86, id: "threshold-chip" }));
@@ -459,7 +485,7 @@ function buildCanvas(state, settings, model, input, nowSec, offsetSec) {
     nodes.push(textNode("清空", 346, 28.3, 12, "$text", { align: "center", weight: 700, opacity: 0.85 }));
 
     // 主读数。
-    nodes.push(textNode("此刻体内", 22, 63, 12.5, "$text", { weight: 700, opacity: 0.72 }));
+    nodes.push(textNode("此刻体内（估算）", 22, 63, 12.5, "$text", { weight: 700, opacity: 0.72 }));
     nodes.push(textNode("{caffeine}", 18, 117, 50, "$text", { weight: 800, id: "caffeine-value", roll: true }));
     const digits = String(Math.max(0, Math.round(model.current))).length;
     const unitX = 20 + digits * 29 + 6;
@@ -483,21 +509,17 @@ function buildCanvas(state, settings, model, input, nowSec, offsetSec) {
     }));
     nodes.push(textNode(`目标 ${settings.bedtime} 入睡`, 215, 64, 12.5, "$text", { weight: 600, opacity: 0.7 }));
     nodes.push(rectNode(214, 70, 143, 31, bedSafe ? COLORS.ok : COLORS.warn, 15.5, { id: "bed-pill" }));
-    nodes.push(textNode(`睡前 ${Math.round(model.bedMg)} mg`, 285.5, 91, 14.5, COLORS.pillText, {
+    nodes.push(textNode(`睡前约 ${Math.round(model.bedMg)} mg`, 285.5, 91, 14.5, COLORS.pillText, {
         align: "center",
         weight: 800,
         id: "bed-residual"
     }));
-    const overMg = Math.max(1, Math.round(model.bedMg - settings.threshold));
-    const bedLine = bedSafe
-        ? `安全线 ${settings.threshold} mg · 已达标`
-        : `超安全线 ${overMg} mg`;
+    const bedLine = `个人参考目标 ${settings.threshold} mg`;
     nodes.push(textNode(bedLine, 215, 118, 12, "$text", { weight: 700, opacity: 0.86, max_width: 143 }));
-    let advice = "现在已低于安全线";
+    let advice = "此刻已低于参考目标";
     if (!currentSafe) {
-        if (!model.safeAt) advice = "今夜难降到安全线";
-        else if (bedSafe) advice = `预计 ${relativeDayLabel(model.safeAt, nowSec, offsetSec)} 达标`;
-        else advice = `建议 ${relativeDayLabel(model.safeAt, nowSec, offsetSec)} 后再睡`;
+        if (!model.safeAt) advice = "今夜预计难低于目标";
+        else advice = `约 ${relativeDayLabel(model.safeAt, nowSec, offsetSec)} 低于目标`;
     }
     nodes.push(textNode(advice, 215, 138, 12, "$text", { weight: 700, opacity: 0.8, max_width: 143, id: "bed-advice" }));
 
@@ -551,7 +573,7 @@ function buildPinned(model, input, nowSec) {
         lineNode(8, 4, 8.8, 2.8, COLORS.accent, 1.2, { cap: "round" }),
         lineNode(12, 4, 12.8, 2.8, COLORS.accent, 1.2, { cap: "round" }),
         textNode("咖啡因", 24, 16.2, 11, "$text", { weight: 600, opacity: 0.72 }),
-        textNode("{caffeine} mg", 143, 16.6, 12.5, "$text", { align: "right", weight: 800, max_width: 82, id: "pin-caffeine" })
+        textNode("约 {caffeine} mg", 143, 16.6, 12.5, "$text", { align: "right", weight: 800, max_width: 82, id: "pin-caffeine" })
     ];
     const pinned = {
         canvas: {
@@ -604,15 +626,12 @@ function parseCustomMg(raw) {
     return Math.round(value);
 }
 
-function latestAt(drinks, nowSec) {
-    if (!drinks.length) return nowSec;
-    return Math.max(...drinks.map(item => item.at));
-}
-
 function addDrink(state, drink, nowSec) {
     state.drinks.push(drink);
     state.drinks.sort((a, b) => a.at - b.at);
     if (state.drinks.length > MAX_DRINKS) state.drinks = state.drinks.slice(-MAX_DRINKS);
+    // 新增记录后，之前清空的备份不再适用，避免撤销时把旧数据和新记录混在一起。
+    state.clearedBackup = null;
     state.feedback = { kind: "ok", text: `已记录 ${shortName(drink.name)} ${drink.mg} mg`, at: nowSec };
 }
 
@@ -631,7 +650,7 @@ function action(input) {
             id: `p-${nowSec}-${preset.action}-${state.drinks.length}`,
             name: preset.name,
             mg: preset.mg,
-            at: latestAt(state.drinks, nowSec)
+            at: nowSec
         }, nowSec);
     } else if (id === "add_drink") {
         const mg = parseCustomMg(form.drink_mg);
@@ -648,19 +667,26 @@ function action(input) {
             clearFields = true;
         }
     } else if (id === "undo_last") {
-        if (!state.drinks.length) {
-            state.feedback = { kind: "error", text: "还没有可撤销的记录", at: nowSec };
-        } else {
+        if (state.drinks.length) {
             const last = state.drinks[state.drinks.length - 1];
             state.drinks = state.drinks.slice(0, -1);
             state.feedback = { kind: "ok", text: `已撤销 ${shortName(last.name)} ${last.mg} mg`, at: nowSec };
+        } else if (state.clearedBackup) {
+            const restored = state.clearedBackup.drinks;
+            state.drinks = restored.slice();
+            state.clearedBackup = null;
+            state.feedback = { kind: "ok", text: `已恢复 ${restored.length} 杯记录`, at: nowSec };
+        } else {
+            state.feedback = { kind: "error", text: "还没有可撤销的记录", at: nowSec };
         }
     } else if (id === "clear_all") {
         if (!state.drinks.length) {
             state.feedback = { kind: "error", text: "还没有记录", at: nowSec };
         } else {
+            const removed = state.drinks.slice();
             state.drinks = [];
-            state.feedback = { kind: "ok", text: "已清空全部记录", at: nowSec };
+            state.clearedBackup = { at: nowSec, drinks: removed };
+            state.feedback = { kind: "ok", text: `已清空 ${removed.length} 杯 · 可点撤销恢复`, at: nowSec };
         }
     }
 
