@@ -22,6 +22,12 @@ var STATE_BY_COLOR = {
     blue: "running",
     purple: "running"
 };
+var EXAMPLE_START = "2026-12-01";
+var EXAMPLE_SHIFTS = [
+    { name: "白班", days: 2, start: "08:00", end: "20:00", color: "blue" },
+    { name: "夜班", days: 2, start: "20:00", end: "08:00", color: "purple" },
+    { name: "休息", days: 2, start: "00:00", end: "00:00", color: "green" }
+];
 
 function pad2(n) {
     return (n < 10 ? "0" : "") + n;
@@ -73,6 +79,13 @@ function fmtDay(dayNum) {
 function fmtShort(dayNum) {
     var i = dayInfo(dayNum);
     return pad2(i.m) + "-" + pad2(i.d);
+}
+
+function fmtChangeDate(dayNum, todayDay) {
+    var d = dayInfo(dayNum);
+    var t = dayInfo(todayDay);
+    if (d.y !== t.y) return d.y + "-" + pad2(d.m) + "-" + pad2(d.d);
+    return pad2(d.m) + "-" + pad2(d.d);
 }
 
 function weekdayCn(dayNum) {
@@ -152,6 +165,21 @@ function findDuplicateName(shifts) {
         seen[name] = true;
     }
     return null;
+}
+
+function isExampleSchedule(settings, shifts, overrides) {
+    if (overrides.count !== 0) return false;
+    var start = String(settings.start_date === null || settings.start_date === undefined ? "" : settings.start_date).trim();
+    if (start !== EXAMPLE_START) return false;
+    if (shifts.length !== EXAMPLE_SHIFTS.length) return false;
+    for (var i = 0; i < EXAMPLE_SHIFTS.length; i++) {
+        var a = shifts[i];
+        var b = EXAMPLE_SHIFTS[i];
+        if (a.name !== b.name || a.days !== b.days || a.start !== b.start || a.end !== b.end || a.color !== b.color) {
+            return false;
+        }
+    }
+    return true;
 }
 
 function parseShifts(raw) {
@@ -310,14 +338,26 @@ function itemState(rec) {
 }
 
 function findNextChange(ctx, todayDay, currentKey) {
+    var best = null;
     var limit = Math.min(ctx.cycle.total + 45, 1265);
     for (var i = 1; i <= limit; i++) {
         var rec = shiftAt(ctx, todayDay + i);
         if (rec.key !== currentKey) {
-            return { day: todayDay + i, rec: rec, inDays: i };
+            best = { day: todayDay + i, rec: rec, inDays: i };
+            break;
         }
     }
-    return null;
+    // 循环里没有变化时，还要看更远的临时调班，避免漏掉已排好的换班。
+    for (var key in ctx.overrides.map) {
+        if (!Object.prototype.hasOwnProperty.call(ctx.overrides.map, key)) continue;
+        var day = parseInt(key.slice(1), 10);
+        if (!isFinite(day) || day <= todayDay || (best && day >= best.day)) continue;
+        var overrideRec = overrideRecord(ctx.overrides.map[key].name, ctx.shifts);
+        if (overrideRec.key !== currentKey) {
+            best = { day: day, rec: overrideRec, inDays: day - todayDay };
+        }
+    }
+    return best;
 }
 
 function packLines(lines, max) {
@@ -407,6 +447,7 @@ function refresh(input) {
     var cycle = buildCycle(shifts);
     var ctx = { shifts: shifts, cycle: cycle, startDay: startDay, overrides: overrides };
     var overrideCount = countOverridesFrom(overrides, startDay);
+    var exampleSchedule = isExampleSchedule(settings, shifts, overrides);
 
     var cur = shiftAt(ctx, todayDay);
     var tom = shiftAt(ctx, todayDay + 1);
@@ -508,12 +549,12 @@ function refresh(input) {
     var nextChangeValue = "暂无换班";
     if (cur.notStarted) {
         var startRec = shiftAt(ctx, startDay);
-        nextChangeValue = "开始 · " + fmtShort(startDay) + " " + clip(startRec.name, 12);
+        nextChangeValue = "开始 · " + fmtChangeDate(startDay, todayDay) + " " + clip(startRec.name, 12);
     } else {
         var nextChange = findNextChange(ctx, todayDay, cur.key);
         if (nextChange) {
             var delta = nextChange.inDays === 1 ? "明天" : nextChange.inDays + "天后";
-            nextChangeValue = delta + " · " + fmtShort(nextChange.day) + " " + clip(nextChange.rec.name, 12);
+            nextChangeValue = delta + " · " + fmtChangeDate(nextChange.day, todayDay) + " " + clip(nextChange.rec.name, 12);
         }
     }
 
@@ -593,7 +634,9 @@ function refresh(input) {
     if (overrideCount > 0) infoBits.push("调班 " + overrideCount + " 天");
     var infoLine = clip(infoBits.join(" · "), 90);
 
-    var noteLines = [monthLine, ruleLine, infoLine];
+    var noteLines = [];
+    if (exampleSchedule) noteLines.push("当前为示例班表，请在插件设置中改成自己的排班。");
+    noteLines.push(monthLine, ruleLine, infoLine);
     var recentDay = recentChange && recentChange.date ? parseDate(recentChange.date) : null;
     if (recentChange && recentChange.date !== today && recentDay !== null && todayDay - recentDay >= 0 && todayDay - recentDay <= 30) {
         noteLines.push(clip("上次换班记录：" + clip(recentChange.from, 16) + " → " + clip(recentChange.to, 16) + "（" + recentChange.date + "）", 70));
@@ -605,6 +648,7 @@ function refresh(input) {
         clip(ti.y + "年" + ti.m + "月", 8),
         cur.override ? "今日调班" : (cur.notStarted ? "尚未开始" : (cur.rest ? "休息日" : "工作日"))
     ];
+    if (exampleSchedule) tags.push("示例排班");
 
     var status = {
         state: cur.notStarted ? "paused" : (cur.rest ? "idle" : "running"),
