@@ -268,6 +268,21 @@ function firstStat(map, names) {
     return "";
 }
 
+function teamShortCode(team) {
+    var raw = team && team.abbr ? String(team.abbr).toUpperCase().replace(/[^A-Z0-9]/g, "") : "";
+    if (raw.length > 3) return raw.slice(0, 3);
+    if (raw.length) return raw;
+    var name = team && team.name ? String(team.name) : "";
+    return name ? name.slice(0, 1) : "•";
+}
+
+function pushNeutralBadge(nodes, cx, cy, r, team, fill, stroke, textFill, fontSize) {
+    nodes.push({ circle: [cx, cy, r], fill: fill || "$track", stroke: stroke || "$dim", width: 1 });
+    nodes.push(textNode(teamShortCode(team), cx, cy + fontSize * 0.36, fontSize, textFill || "$text", {
+        align: "center", weight: 800, max_width: r * 1.9
+    }));
+}
+
 function teamFromCompetitor(competitor) {
     var team = competitor && competitor.team ? competitor.team : {};
     var rawAbbr = String(team.abbreviation || "").toUpperCase();
@@ -373,7 +388,7 @@ function teamFromCompetitor(competitor) {
         abbr: abbr,
         rawAbbr: rawAbbr,
         name: name,
-        logo: cn ? "assets/teams/" + abbr.toLowerCase() + ".png" : "",
+        logo: "",
         record: recordText,
         recordHome: recordHome,
         recordRoad: recordRoad,
@@ -409,15 +424,25 @@ function parseScoreboard(payload, now, offsetMinutes) {
         var status = competition.status || rawEvent.status || {};
         var type = status.type || {};
         var statusName = String(type.name || "").toUpperCase();
-        var kind = "final";
+        var kind = "unknown";
         if (statusName.indexOf("POSTPONED") >= 0) kind = "postponed";
         else if (statusName.indexOf("CANCELED") >= 0 || statusName.indexOf("CANCELLED") >= 0) kind = "canceled";
         else if (statusName.indexOf("SUSPENDED") >= 0) kind = "suspended";
         else if (statusName.indexOf("DELAYED") >= 0) kind = "delayed";
         var rawState = String(type.state || "").toLowerCase();
-        var state = "post";
-        if (kind === "final" && rawState === "in") state = "in";
-        else if (kind === "final" && rawState === "pre") state = "pre";
+        var state = "unknown";
+        if (kind !== "unknown") {
+            state = "post";
+        } else if (rawState === "in") {
+            state = "in";
+            kind = "in";
+        } else if (rawState === "pre") {
+            state = "pre";
+            kind = "pre";
+        } else if (rawState === "post" && (!statusName || statusName.indexOf("FINAL") >= 0)) {
+            state = "post";
+            kind = "final";
+        }
 
         var tip = Date.parse(rawEvent.date || competition.date || "");
         if (!isFinite(tip)) tip = 0;
@@ -513,7 +538,7 @@ function isFinished(event) {
 }
 
 function isAbnormal(event) {
-    return event.state === "post" && event.kind !== "final";
+    return event.state === "unknown" || (event.state === "post" && event.kind !== "final");
 }
 
 function abnormalLabel(kind) {
@@ -521,7 +546,7 @@ function abnormalLabel(kind) {
     if (kind === "canceled") return "取消";
     if (kind === "suspended") return "中断";
     if (kind === "delayed") return "延迟";
-    return "已结束";
+    return "状态待更新";
 }
 
 function liveProgress(event) {
@@ -544,19 +569,20 @@ function liveClockText(event) {
     return "进行中";
 }
 
-function statusHeadline(event) {
-    if (event.state === "in") return "直播中 · " + liveClockText(event);
+function statusHeadline(event, cached) {
+    if (event.state === "in") return (cached ? "离线缓存 · " : "直播中 · ") + liveClockText(event);
     if (event.state === "pre") return "未开赛";
     if (isAbnormal(event)) return abnormalLabel(event.kind);
     if (isFinished(event)) return "完场" + (finite(event.period, 0) > 4 ? " · 加时" : "");
-    return "已结束";
+    return "状态待更新";
 }
 
-function rowStatusTop(event) {
-    if (event.state === "in") return "直播中";
+function rowStatusTop(event, cached) {
+    if (event.state === "in") return cached ? "离线缓存" : "直播中";
     if (event.state === "pre") return "未开赛";
     if (isAbnormal(event)) return abnormalLabel(event.kind);
-    return "完场";
+    if (isFinished(event)) return "完场";
+    return "状态待更新";
 }
 
 function countEvents(events) {
@@ -740,9 +766,7 @@ function pinChipNodes(nodes, event, x, y, width, height, context, fill) {
 function matchTeamNodes(nodes, event, side, x, top, context, detail) {
     var team = event[side];
     var tone = teamTone(event, side);
-    if (team.logo) {
-        nodes.push({ image: team.logo, rect: [x - 22, top + 38, 44, 44], fit: "contain" });
-    }
+    pushNeutralBadge(nodes, x, top + 60, 20, team, "$track", "$dim", "$text", 12);
     nodes.push(textNode(team.name, x, top + 99, 15, tone.fill, {
         align: "center", weight: tone.weight, max_width: 94
     }));
@@ -770,10 +794,10 @@ function matchCardNodes(event, top, height, context, detail) {
 
     var statusX = 24;
     if (live) {
-        nodes.push({ circle: [27, top + 20, 3.5], fill: LIVE_COLOR });
+        nodes.push({ circle: [27, top + 20, 3.5], fill: context.cached ? "$muted" : LIVE_COLOR });
         statusX = 37;
     }
-    nodes.push(textNode(statusHeadline(event), statusX, top + 24, live && !detail ? 11 : 12, "$text", {
+    nodes.push(textNode(statusHeadline(event, context.cached), statusX, top + 24, live && !detail ? 11 : 12, "$text", {
         weight: 700, max_width: detail ? 266 : detailButtonX - statusX - 4
     }));
 
@@ -794,8 +818,8 @@ function matchCardNodes(event, top, height, context, detail) {
             nodes.push(textNode(scoreText(event[side].score), CENTER_X + (i ? 13 : -13),
                 stageTop + 82, 38, tone.fill, {
                     align: i ? "left" : "right", weight: tone.weight, max_width: 80,
-                    id: live ? (detail ? "detail" : "hero") + "-score-" + event.id + "-" + side[0] : undefined,
-                    roll: live ? true : undefined
+                    id: live && !context.cached ? (detail ? "detail" : "hero") + "-score-" + event.id + "-" + side[0] : undefined,
+                    roll: live && !context.cached ? true : undefined
                 }));
         }
         nodes.push({ line: [189.5, stageTop + 69, 197.5, stageTop + 69], stroke: "$muted", width: 2, cap: "round" });
@@ -829,9 +853,7 @@ function rowNodes(event, y, context) {
         var team = event[side];
         var baseline = y + 23 + 26 * i;
         var teamStyle = teamTone(event, side);
-        if (team.logo) {
-            nodes.push({ image: team.logo, rect: [20, baseline - 17, 21, 21], fit: "contain" });
-        }
+        pushNeutralBadge(nodes, 30.5, baseline - 6.5, 10, team, "$card", "$dim", "$text", 7);
         nodes.push(textNode(team.name, 48, baseline, 13, teamStyle.fill, { weight: teamStyle.weight, max_width: 82 }));
         if (context.showRecord && team.record) {
             nodes.push(textNode(team.record, 135, baseline, 10, "$muted", { max_width: 44 }));
@@ -840,8 +862,8 @@ function rowNodes(event, y, context) {
             var scoreStyle = scoreTone(event, side);
             nodes.push(textNode(scoreText(team.score), 207, baseline, 16, scoreStyle.fill, {
                 align: "right", weight: scoreStyle.weight, max_width: 38,
-                id: live ? "row-score-" + event.id + "-" + side[0] : undefined,
-                roll: live ? true : undefined
+                id: live && !context.cached ? "row-score-" + event.id + "-" + side[0] : undefined,
+                roll: live && !context.cached ? true : undefined
             }));
         }
     }
@@ -849,8 +871,8 @@ function rowNodes(event, y, context) {
     var secondary = shortDateTime(event.tip, context.offset);
     if (live) secondary = liveClockText(event);
     else if (isFinished(event) && event.period > 4) secondary = "加时";
-    if (live) nodes.push({ circle: [233, y + 21, 3], fill: LIVE_COLOR });
-    nodes.push(textNode(rowStatusTop(event), live ? 242 : 230, y + 25, 11.5, "$text", {
+    if (live) nodes.push({ circle: [233, y + 21, 3], fill: context.cached ? "$muted" : LIVE_COLOR });
+    nodes.push(textNode(rowStatusTop(event, context.cached), live ? 242 : 230, y + 25, 11.5, "$text", {
         weight: 700, max_width: live ? 65 : 77
     }));
     nodes.push(textNode(secondary, 230, y + 44, 10.5, "$muted", { max_width: 77 }));
@@ -1111,15 +1133,7 @@ function quarterTableNodes(nodes, event, top) {
         var team = event[sides[r]];
         var rowTop = top + 34 + r * 36;
         var baseline = rowTop + 22;
-        if (team.logo) {
-            nodes.push({ image: team.logo, rect: [28, rowTop + 4, 24, 24], fit: "contain" });
-        } else {
-            nodes.push(textNode(cleanLine(team.abbr || team.name, 5), 40, baseline - 1, 10, "$text", {
-                align: "center",
-                weight: 800,
-                max_width: 44
-            }));
-        }
+        pushNeutralBadge(nodes, 40, rowTop + 16, 11, team, "$card", "$dim", "$text", 7.5);
         for (i = 0; i < series.count; i += 1) {
             var rawValue = team.lines && team.lines[i] !== undefined && team.lines[i] !== null && team.lines[i] !== ""
                 ? String(team.lines[i]) : "—";
@@ -1163,7 +1177,12 @@ function scrollCanvas(header, content, bottom) {
 function detailNodes(event, context) {
     var nodes = [];
     buttonNodes(nodes, "‹ 返回", [10, 6, 65, 32], { action: "detail-back" }, "返回今日赛程", false, "detail-back");
-    nodes.push(textNode("比赛数据", 86, 29, 20, "$text", { weight: 800, max_width: 210 }));
+    nodes.push(textNode("比赛数据", 86, context.cached ? 23 : 29, 20, "$text", { weight: 800, max_width: 210 }));
+    if (context.cached) {
+        nodes.push(textNode("离线缓存 · " + shortDateTime(context.savedAt, context.offset), 86, 42, 10.5, "$muted", {
+            weight: 500, max_width: 220
+        }));
+    }
     pinChipNodes(nodes, event, 313, 6, 64, 32, context);
     nodes.push({ line: [10, 53, 377, 53], stroke: "$track", width: 1 });
 
@@ -1239,9 +1258,7 @@ function detailNodes(event, context) {
         for (b = 0; b < 2; b += 1) {
             var blockTeam = blockSides[b];
             var blockTop = blockTops[b];
-            if (blockTeam.logo) {
-                content.push({ image: blockTeam.logo, rect: [16, blockTop + 2, 16, 16], fit: "contain" });
-            }
+            pushNeutralBadge(content, 24, blockTop + 10, 8, blockTeam, "$card", "$dim", "$text", 6);
             content.push(textNode(blockTeam.name, 38, blockTop + 17, 11.5, "$text", {
                 weight: 800, max_width: 66
             }));
@@ -1295,11 +1312,6 @@ function detailNodes(event, context) {
     return scrollCanvas(nodes, content, y + 6);
 }
 
-function pinnedBadge(team) {
-    var abbr = team && team.abbr ? String(team.abbr).toLowerCase() : "";
-    return abbr && hasOwn(TEAM_CN, String(team.abbr)) ? "assets/badges/" + abbr + ".png" : "";
-}
-
 function pinnedEligible(event, context) {
     if (!event) return false;
     if (event.state === "in") return true;
@@ -1312,7 +1324,7 @@ function pinnedEligible(event, context) {
 }
 
 function pinnedPill(event, context) {
-    // 常驻画布高度固定 22，队徽和比分在两侧对称排列。
+    // 常驻画布高度固定 22，使用自制中性圆形缩写徽标，避免打包受版权保护的球队商标。
     var nodes = [{
         rect: [0, 0, 126, 22],
         r: 11,
@@ -1320,10 +1332,8 @@ function pinnedPill(event, context) {
         stroke: "#2A2D34",
         width: 0.5
     }];
-    var awayBadge = pinnedBadge(event.away);
-    var homeBadge = pinnedBadge(event.home);
-    if (awayBadge) nodes.push({ image: awayBadge, rect: [5, 2, 18, 18], fit: "contain" });
-    if (homeBadge) nodes.push({ image: homeBadge, rect: [103, 2, 18, 18], fit: "contain" });
+    pushNeutralBadge(nodes, 14, 11, 9, event.away, "#1E222A", "#4A5262", "#FFFFFF", 6.5);
+    pushNeutralBadge(nodes, 112, 11, 9, event.home, "#1E222A", "#4A5262", "#FFFFFF", 6.5);
     var now = context && isFinite(context.now) ? Number(context.now) : 0;
     var reminder = event.state === "pre" && event.tip > 0 && now > 0 && now >= event.tip - PIN_BEFORE_MS;
     var binds = null;
@@ -1381,6 +1391,8 @@ function pinnedPill(event, context) {
 }
 
 function buildPinned(events, context) {
+    // 离线缓存时撤下岛上比分胶囊，避免把旧的直播比分继续显示在灵动岛上。
+    if (context && context.cached) return null;
     if (!events.length) return { text: "NBA 今日无赛", icon: "cup" };
     // 手动选择优先：用户明确点“常驻”的比赛（包括完场终场比分）直接上岛。
     // 未手动选择时，才沿用主队优先、赛前 10 分钟与比赛中、完场自动撤下的规则。
@@ -1430,9 +1442,11 @@ function summaryFor(events, counts, focus, context) {
     var prefix = context.cached ? "离线缓存 · " : "";
     if (!events.length) return prefix + "今日暂无 NBA 比赛";
     if (focus.state === "in") {
-        var liveText = prefix + "直播：" + focus.away.name + " " + scoreText(focus.away.score) +
+        var liveLabel = context.cached ? "离线缓存：" : "直播：";
+        var liveText = liveLabel + focus.away.name + " " + scoreText(focus.away.score) +
             " - " + scoreText(focus.home.score) + " " + focus.home.name + " · " + liveClockText(focus);
-        if (counts.live > 1) liveText += "（共 " + counts.live + " 场）";
+        if (context.cached) liveText += "（缓存于 " + shortDateTime(context.savedAt, context.offset) + "）";
+        else if (counts.live > 1) liveText += "（共 " + counts.live + " 场）";
         return cleanLine(liveText, 120);
     }
     if (focus.state === "pre") {
@@ -1442,6 +1456,10 @@ function summaryFor(events, counts, focus, context) {
     if (isFinished(focus)) {
         return cleanLine(prefix + "已完赛：" + focus.away.name + " " + scoreText(focus.away.score) +
             " - " + scoreText(focus.home.score) + " " + focus.home.name, 120);
+    }
+    if (isAbnormal(focus)) {
+        return cleanLine(prefix + focus.away.name + " vs " + focus.home.name + " · " +
+            statusHeadline(focus, context.cached), 120);
     }
     return cleanLine(prefix + "今日 " + events.length + " 场比赛", 120);
 }
@@ -1574,7 +1592,7 @@ function normalizeStorage(raw) {
                 var e = raw.cache.events[i];
                 if (e && typeof e === "object" && e.away && e.home &&
                     typeof e.away.name === "string" && typeof e.home.name === "string" &&
-                    (e.state === "in" || e.state === "pre" || e.state === "post")) {
+                    (e.state === "in" || e.state === "pre" || e.state === "post" || e.state === "unknown")) {
                     events.push(e);
                 } else {
                     valid = false;
@@ -1586,6 +1604,7 @@ function normalizeStorage(raw) {
                     day: typeof raw.cache.day === "string" ? raw.cache.day : "",
                     events: events
                 };
+                if (raw.cache.offline === true) cache.offline = true;
             }
         }
     } catch (error) {
@@ -1720,8 +1739,16 @@ function compute(input) {
 
     var oldCache = storage.cache;
     if (oldCache && now - oldCache.savedAt <= MAX_CACHE_MS) {
-        // 点击“常驻”时宿主通常只回传 storage 而不带 sources；用上一份缓存原样回放，
-        // 状态仍显示 succeeded，不把用户主动点击误标成离线。
+        // 如果之前已经进入离线缓存，或缓存距离现在已超过 5 分钟，
+        // 即使是在 action() 回放（如点击详情/常驻/切标签）里也必须保持离线缓存标记，
+        // 不能把旧的直播比分重新标成“直播中”。
+        var cacheIsOffline = !replay || oldCache.offline === true || (now - oldCache.savedAt > 5 * 60 * 1000);
+        var nextCache = {
+            savedAt: oldCache.savedAt,
+            day: oldCache.day || localDay(oldCache.savedAt, offset),
+            events: oldCache.events
+        };
+        if (cacheIsOffline) nextCache.offline = true;
         var cachedContext = {
             now: now,
             offset: offset,
@@ -1730,12 +1757,12 @@ function compute(input) {
             manualPin: storage.manualPin || null,
             detailGameId: storage.detailGameId || null,
             detailTab: base.detailTab,
-            day: oldCache.day || localDay(oldCache.savedAt, offset),
-            cached: !replay,
+            day: nextCache.day,
+            cached: cacheIsOffline,
             savedAt: oldCache.savedAt,
-            replayed: replay
+            replayed: replay && !cacheIsOffline
         };
-        var replayStorage = { cache: oldCache };
+        var replayStorage = { cache: nextCache };
         if (storage.manualPin) replayStorage.manualPin = storage.manualPin;
         if (storage.detailGameId) replayStorage.detailGameId = storage.detailGameId;
         if (storage.detailTab) replayStorage.detailTab = storage.detailTab;

@@ -54,12 +54,12 @@
 cc.nba-scoreboard/
 ├─ plugin.json          插件清单（0.12.1，2 个设置项）
 ├─ main.js              QuickJS / ES5 兼容入口，refresh 与 action 为纯函数
-├─ cover.png            1280×720 封面（< 256 KiB）
-├─ assets/teams/*.png   30 支球队队徽（128px，约 443 KiB）
-├─ assets/badges/*.png  30 个常驻位圆形队徽（64×64 索引色 PNG，带三字母缩写，约 44 KiB）
+├─ cover.png            1280×720 自制几何篮球封面（< 256 KiB）
 ├─ LICENSE
 └─ README.md
 ```
+
+> 说明：为避免再分发受商标保护的球队队徽，插件内不再打包任何球队 PNG 图片，状态页与常驻胶囊统一使用纯代码绘制的中性圆形底色 + 球队三字母缩写。
 
 ## 安装与试用
 
