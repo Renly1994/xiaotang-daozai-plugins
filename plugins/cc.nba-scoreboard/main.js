@@ -1,0 +1,1790 @@
+/*
+ * NBA 比分牌 · 岛仔 SDK v1
+ *
+ * 数据来自 ESPN 公开比分接口。脚本只消费宿主提供的只读 sources.board，
+ * 不自行联网；所有时间按 input.tz 的本地偏移展示。
+ */
+
+var SCOREBOARD_URL = "https://www.espn.com/nba/scoreboard";
+var LIVE_COLOR = "#FF5B4D";
+var MAX_CACHE_MS = 24 * 60 * 60 * 1000;
+var WIDTH = 387;
+var MAX_HEIGHT = 360;
+var CLIP_TOP = 54;
+var CARD_X = 10;
+var CARD_WIDTH = WIDTH - CARD_X * 2;
+var CENTER_X = WIDTH / 2;
+var BOARD_CARD_TOP = 62;
+var BOARD_CARD_HEIGHT = 128;
+var ROW_HEIGHT = 62;
+// 常驻位只在开赛前 10 分钟和比赛中出现；比赛结束后立即撤下，不显示终场比分。
+var PIN_BEFORE_MS = 10 * 60 * 1000;
+
+var TEAM_CN = {
+    ATL: "老鹰",
+    BKN: "篮网",
+    BOS: "凯尔特人",
+    CHA: "黄蜂",
+    CHI: "公牛",
+    CLE: "骑士",
+    DAL: "独行侠",
+    DEN: "掘金",
+    DET: "活塞",
+    GS: "勇士",
+    HOU: "火箭",
+    IND: "步行者",
+    LAC: "快船",
+    LAL: "湖人",
+    MEM: "灰熊",
+    MIA: "热火",
+    MIL: "雄鹿",
+    MIN: "森林狼",
+    NO: "鹈鹕",
+    NY: "尼克斯",
+    OKC: "雷霆",
+    ORL: "魔术",
+    PHI: "76人",
+    PHX: "太阳",
+    POR: "开拓者",
+    SA: "马刺",
+    SAC: "国王",
+    TOR: "猛龙",
+    UTAH: "爵士",
+    WSH: "奇才"
+};
+
+var TEAM_ALIAS = {
+    ATL: "ATL",
+    BRK: "BKN",
+    CHO: "CHA",
+    CHH: "CHA",
+    GSW: "GS",
+    GOL: "GS",
+    NOP: "NO",
+    NOH: "NO",
+    NYK: "NY",
+    PHO: "PHX",
+    SAS: "SA",
+    UTA: "UTAH",
+    WAS: "WSH",
+    WSH: "WSH"
+};
+
+// 供主队设置识别的英文队名/昵称；值统一为无空格大写，按最长昵称优先匹配。
+var TEAM_EN = {
+    ATL: ["HAWKS"],
+    BKN: ["NETS"],
+    BOS: ["CELTICS"],
+    CHA: ["HORNETS"],
+    CHI: ["BULLS"],
+    CLE: ["CAVALIERS"],
+    DAL: ["MAVERICKS"],
+    DEN: ["NUGGETS"],
+    DET: ["PISTONS"],
+    GS: ["WARRIORS"],
+    HOU: ["ROCKETS"],
+    IND: ["PACERS"],
+    LAC: ["CLIPPERS"],
+    LAL: ["LAKERS"],
+    MEM: ["GRIZZLIES"],
+    MIA: ["HEAT"],
+    MIL: ["BUCKS"],
+    MIN: ["TIMBERWOLVES"],
+    NO: ["PELICANS"],
+    NY: ["KNICKS"],
+    OKC: ["THUNDER"],
+    ORL: ["MAGIC"],
+    PHI: ["76ERS", "SIXERS"],
+    PHX: ["SUNS"],
+    POR: ["TRAILBLAZERS", "BLAZERS"],
+    SA: ["SPURS"],
+    SAC: ["KINGS"],
+    TOR: ["RAPTORS"],
+    UTAH: ["JAZZ"],
+    WSH: ["WIZARDS"]
+};
+
+function hasOwn(object, key) {
+    return Object.prototype.hasOwnProperty.call(object, key);
+}
+
+function finite(value, fallback) {
+    var n = Number(value);
+    return isFinite(n) ? n : fallback;
+}
+
+function pad2(value) {
+    return value < 10 ? "0" + value : String(value);
+}
+
+function cleanLine(value, max) {
+    var text = value === null || value === undefined ? "" : String(value);
+    text = text.replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim();
+    if (max && text.length > max) text = text.slice(0, max - 1) + "…";
+    return text;
+}
+
+function localParts(ms, offsetMinutes) {
+    var date = new Date(ms + offsetMinutes * 60000);
+    return {
+        year: date.getUTCFullYear(),
+        month: date.getUTCMonth() + 1,
+        day: date.getUTCDate(),
+        hour: date.getUTCHours(),
+        minute: date.getUTCMinutes(),
+        weekday: date.getUTCDay()
+    };
+}
+
+function localDay(ms, offsetMinutes) {
+    var p = localParts(ms, offsetMinutes);
+    return p.year + "-" + pad2(p.month) + "-" + pad2(p.day);
+}
+
+function weekdayName(index) {
+    return "周" + "日一二三四五六".charAt(index);
+}
+
+function dayTitle(day, fallbackMs, offsetMinutes) {
+    var match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(day || ""));
+    if (match) {
+        var y = Number(match[1]);
+        var m = Number(match[2]);
+        var d = Number(match[3]);
+        var probe = new Date(Date.UTC(y, m - 1, d, 12));
+        if (isFinite(probe.getTime())) {
+            return m + "月" + d + "日 " + weekdayName(probe.getUTCDay());
+        }
+    }
+    var p = localParts(fallbackMs, offsetMinutes);
+    return p.month + "月" + p.day + "日 " + weekdayName(p.weekday);
+}
+
+function clockHM(ms, offsetMinutes) {
+    var p = localParts(ms, offsetMinutes);
+    return pad2(p.hour) + ":" + pad2(p.minute);
+}
+
+function shortDate(ms, offsetMinutes) {
+    var p = localParts(ms, offsetMinutes);
+    return p.month + "/" + p.day;
+}
+
+function shortDateTime(ms, offsetMinutes) {
+    var p = localParts(ms, offsetMinutes);
+    return p.month + "/" + p.day + " " + pad2(p.hour) + ":" + pad2(p.minute);
+}
+
+function longDateTime(ms, offsetMinutes) {
+    var p = localParts(ms, offsetMinutes);
+    return p.month + "月" + p.day + "日 " + pad2(p.hour) + ":" + pad2(p.minute);
+}
+
+function scoreNumber(value) {
+    if (value === null || value === undefined || value === "") return null;
+    var n = Number(value);
+    return isFinite(n) ? Math.round(n) : null;
+}
+
+function scoreText(value) {
+    return value === null || value === undefined ? "–" : String(value);
+}
+
+function safeLink(value) {
+    var href = String(value || "");
+    if (/^https:\/\/www\.espn\.com(?:\/|$)/.test(href)) return href;
+    return SCOREBOARD_URL;
+}
+
+function canonicalAbbr(raw) {
+    var abbr = String(raw || "").toUpperCase();
+    return hasOwn(TEAM_ALIAS, abbr) ? TEAM_ALIAS[abbr] : abbr;
+}
+
+// 主队文本框可填缩写、中文队名或英文昵称；不设/留空表示关闭主队优先。
+function resolveTeamKey(raw) {
+    var text = cleanLine(raw, 80);
+    if (!text) return "";
+    var plain = text.replace(/\s+/g, "");
+    if (plain === "不设" || plain === "不指定" || plain === "无" || plain === "-" || plain === "—") return "";
+    var upper = text.toUpperCase();
+    if (upper === "NONE" || upper === "OFF") return "";
+    var code = upper.replace(/[\s._-]+/g, "");
+    var byCode = canonicalAbbr(code);
+    if (hasOwn(TEAM_CN, byCode)) return byCode;
+    var compact = upper.replace(/[^A-Z0-9]+/g, "");
+    var best = "";
+    var bestLen = 0;
+    var abbr;
+    var names;
+    var k;
+    for (abbr in TEAM_CN) {
+        if (!hasOwn(TEAM_CN, abbr)) continue;
+        var cn = TEAM_CN[abbr];
+        if (text.indexOf(cn) >= 0 && cn.length > bestLen) {
+            best = abbr;
+            bestLen = cn.length;
+        }
+    }
+    for (abbr in TEAM_EN) {
+        if (!hasOwn(TEAM_EN, abbr)) continue;
+        names = TEAM_EN[abbr];
+        for (k = 0; k < names.length; k += 1) {
+            if (compact.indexOf(names[k]) >= 0 && names[k].length > bestLen) {
+                best = abbr;
+                bestLen = names[k].length;
+            }
+        }
+    }
+    return best;
+}
+
+function readTeamPreferences(settings) {
+    var source = settings && typeof settings === "object" ? settings : {};
+    // 0.7 起只保留主队这一项关注设置；旧版 follow_* / pin_* 字段即使仍被宿主保留也不再读取。
+    return { primary: resolveTeamKey(source.home_team) };
+}
+
+function eventHasTeam(event, abbr) {
+    if (!event || !abbr) return false;
+    return !!((event.away && event.away.abbr === abbr) || (event.home && event.home.abbr === abbr));
+}
+
+function primaryEvents(events, prefs) {
+    var list = [];
+    if (!prefs || !prefs.primary) return list;
+    var i;
+    for (i = 0; i < events.length; i += 1) {
+        if (eventHasTeam(events[i], prefs.primary)) list.push(events[i]);
+    }
+    return list;
+}
+
+function firstStat(map, names) {
+    var i;
+    for (i = 0; i < names.length; i += 1) {
+        if (hasOwn(map, names[i]) && map[names[i]]) return map[names[i]];
+    }
+    return "";
+}
+
+function teamFromCompetitor(competitor) {
+    var team = competitor && competitor.team ? competitor.team : {};
+    var rawAbbr = String(team.abbreviation || "").toUpperCase();
+    var abbr = canonicalAbbr(rawAbbr);
+    var cn = hasOwn(TEAM_CN, abbr) ? TEAM_CN[abbr] : "";
+    var name = cn || cleanLine(team.shortDisplayName || team.name || rawAbbr || "球队", 8);
+    var recordText = "";
+    var recordHome = "";
+    var recordRoad = "";
+    var records = competitor && competitor.records;
+    if (Array.isArray(records)) {
+        var i;
+        for (i = 0; i < records.length; i += 1) {
+            var record = records[i];
+            if (!record) continue;
+            var summary = cleanLine(record.summary || "", 12);
+            var recordType = String(record.type || "").toLowerCase();
+            if (/^\d+-\d+$/.test(summary)) {
+                if (recordType === "home" && !recordHome) recordHome = summary;
+                else if (recordType === "road" && !recordRoad) recordRoad = summary;
+            }
+            if (recordType === "total" && /^\d+-\d+$/.test(summary) && !recordText) recordText = summary;
+        }
+        if (!recordText) {
+            for (i = 0; i < records.length; i += 1) {
+                var fallback = records[i] && cleanLine(records[i].summary || "", 12);
+                if (fallback && /^\d+-\d+$/.test(fallback)) {
+                    recordText = fallback;
+                    break;
+                }
+            }
+        }
+    }
+
+    // 把详情页会用到的数据压成短字段，随现有 256 KiB 缓存一起保存。
+    // 旧版本缓存里的球队对象没有这些字段，详情页会按“暂无详细数据”降级。
+    var statLookup = {};
+    var statList = competitor && Array.isArray(competitor.statistics) ? competitor.statistics : [];
+    var statIndex;
+    for (statIndex = 0; statIndex < statList.length; statIndex += 1) {
+        var stat = statList[statIndex];
+        if (!stat || !stat.name) continue;
+        var statValue = stat.displayValue;
+        if (statValue === undefined || statValue === null || statValue === "") continue;
+        statLookup[String(stat.name)] = cleanLine(String(statValue), 16);
+    }
+    var stats = {
+        fgm: firstStat(statLookup, ["fieldGoalsMade"]),
+        fga: firstStat(statLookup, ["fieldGoalsAttempted"]),
+        fgPct: firstStat(statLookup, ["fieldGoalPct"]),
+        tpm: firstStat(statLookup, ["threePointFieldGoalsMade"]),
+        tpa: firstStat(statLookup, ["threePointFieldGoalsAttempted"]),
+        tpPct: firstStat(statLookup, ["threePointPct", "threePointFieldGoalPct"]),
+        ftm: firstStat(statLookup, ["freeThrowsMade"]),
+        fta: firstStat(statLookup, ["freeThrowsAttempted"]),
+        ftPct: firstStat(statLookup, ["freeThrowPct"]),
+        reb: firstStat(statLookup, ["rebounds"]),
+        ast: firstStat(statLookup, ["assists"]),
+        avgPts: firstStat(statLookup, ["avgPoints"]),
+        avgReb: firstStat(statLookup, ["avgRebounds"]),
+        avgAst: firstStat(statLookup, ["avgAssists"])
+    };
+    var leaderByKey = {};
+    var rawLeaders = competitor && Array.isArray(competitor.leaders) ? competitor.leaders : [];
+    var leaderIndex;
+    for (leaderIndex = 0; leaderIndex < rawLeaders.length; leaderIndex += 1) {
+        var category = rawLeaders[leaderIndex];
+        if (!category) continue;
+        var categoryName = String(category.name || "");
+        var leaderKey = "";
+        if (categoryName.indexOf("points") === 0) leaderKey = "points";
+        else if (categoryName.indexOf("rebounds") === 0) leaderKey = "rebounds";
+        else if (categoryName.indexOf("assists") === 0) leaderKey = "assists";
+        if (!leaderKey || leaderByKey[leaderKey]) continue;
+        var entries = Array.isArray(category.leaders) ? category.leaders : [];
+        if (!entries.length) continue;
+        var top = entries[0];
+        var athlete = top && top.athlete ? top.athlete : {};
+        var athleteName = cleanLine(athlete.shortName || athlete.displayName || athlete.fullName || "", 24);
+        var athleteValue = cleanLine(top && top.displayValue !== undefined ? String(top.displayValue) : "", 8);
+        if (!athleteName || !athleteValue) continue;
+        leaderByKey[leaderKey] = { name: athleteName, value: athleteValue };
+    }
+    var leaders = [];
+    var leaderOrder = ["points", "rebounds", "assists"];
+    for (leaderIndex = 0; leaderIndex < leaderOrder.length; leaderIndex += 1) {
+        var orderKey = leaderOrder[leaderIndex];
+        if (leaderByKey[orderKey]) {
+            leaders.push({ key: orderKey, name: leaderByKey[orderKey].name, value: leaderByKey[orderKey].value });
+        }
+    }
+    var lines = [];
+    var rawLines = competitor && Array.isArray(competitor.linescores) ? competitor.linescores : [];
+    var lineIndex;
+    for (lineIndex = 0; lineIndex < rawLines.length && lines.length < 6; lineIndex += 1) {
+        var line = rawLines[lineIndex];
+        var lineValue = line && line.displayValue !== undefined ? String(line.displayValue) :
+            (line && line.value !== undefined ? String(line.value) : "");
+        lineValue = cleanLine(lineValue, 4);
+        if (lineValue) lines.push(lineValue);
+    }
+    return {
+        abbr: abbr,
+        rawAbbr: rawAbbr,
+        name: name,
+        logo: cn ? "assets/teams/" + abbr.toLowerCase() + ".png" : "",
+        record: recordText,
+        recordHome: recordHome,
+        recordRoad: recordRoad,
+        lines: lines,
+        stats: stats,
+        leaders: leaders
+    };
+}
+
+function parseScoreboard(payload, now, offsetMinutes) {
+    if (!payload || typeof payload !== "object" || !Array.isArray(payload.events)) {
+        throw new Error("scoreboard events missing");
+    }
+    var events = [];
+    var i;
+    for (i = 0; i < payload.events.length; i += 1) {
+        var rawEvent = payload.events[i];
+        if (!rawEvent || !Array.isArray(rawEvent.competitions) || !rawEvent.competitions.length) continue;
+        var competition = rawEvent.competitions[0];
+        var competitors = competition.competitors;
+        if (!Array.isArray(competitors)) continue;
+        var awayComp = null;
+        var homeComp = null;
+        var j;
+        for (j = 0; j < competitors.length; j += 1) {
+            var competitor = competitors[j];
+            if (!competitor) continue;
+            if (competitor.homeAway === "home") homeComp = competitor;
+            else if (competitor.homeAway === "away") awayComp = competitor;
+        }
+        if (!homeComp || !awayComp) continue;
+
+        var status = competition.status || rawEvent.status || {};
+        var type = status.type || {};
+        var statusName = String(type.name || "").toUpperCase();
+        var kind = "final";
+        if (statusName.indexOf("POSTPONED") >= 0) kind = "postponed";
+        else if (statusName.indexOf("CANCELED") >= 0 || statusName.indexOf("CANCELLED") >= 0) kind = "canceled";
+        else if (statusName.indexOf("SUSPENDED") >= 0) kind = "suspended";
+        else if (statusName.indexOf("DELAYED") >= 0) kind = "delayed";
+        var rawState = String(type.state || "").toLowerCase();
+        var state = "post";
+        if (kind === "final" && rawState === "in") state = "in";
+        else if (kind === "final" && rawState === "pre") state = "pre";
+
+        var tip = Date.parse(rawEvent.date || competition.date || "");
+        if (!isFinite(tip)) tip = 0;
+        var id = cleanLine(rawEvent.id || competition.id || "", 64);
+        if (!id) id = (awayComp.team && awayComp.team.abbreviation || "a") + "-" +
+            (homeComp.team && homeComp.team.abbreviation || "h") + "-" + tip;
+        var away = teamFromCompetitor(awayComp);
+        var home = teamFromCompetitor(homeComp);
+        var finalScored = state === "post" && kind === "final";
+        var live = state === "in";
+        var awayScore = (finalScored || live) ? scoreNumber(awayComp.score) : null;
+        var homeScore = (finalScored || live) ? scoreNumber(homeComp.score) : null;
+        var awayWinner = false;
+        var homeWinner = false;
+        if (finalScored) {
+            if (awayComp.winner === true) awayWinner = true;
+            else if (homeComp.winner === true) homeWinner = true;
+            else if (awayScore !== null && homeScore !== null && awayScore !== homeScore) {
+                if (awayScore > homeScore) awayWinner = true;
+                else homeWinner = true;
+            }
+        }
+        var link = SCOREBOARD_URL;
+        var links = Array.isArray(rawEvent.links) ? rawEvent.links : [];
+        for (j = 0; j < links.length; j += 1) {
+            var candidate = links[j];
+            if (!candidate) continue;
+            var rel = Array.isArray(candidate.rel) ? candidate.rel.join(" ") : String(candidate.rel || "");
+            var href = safeLink(candidate.href);
+            if (rel.indexOf("summary") >= 0) {
+                link = href;
+                break;
+            }
+            if (link === SCOREBOARD_URL && rel.indexOf("gamecast") >= 0) link = href;
+        }
+        var venue = cleanLine(competition.venue && (competition.venue.fullName || competition.venue.name) || "", 36);
+        events.push({
+            id: id,
+            tip: tip,
+            state: state,
+            kind: kind,
+            period: finite(status.period, 0),
+            clock: finite(status.clock, 0),
+            displayClock: cleanLine(status.displayClock || "", 12),
+            statusName: statusName,
+            away: {
+                abbr: away.abbr,
+                name: away.name,
+                record: away.record,
+                recordHome: away.recordHome,
+                recordRoad: away.recordRoad,
+                logo: away.logo,
+                score: awayScore,
+                winner: awayWinner,
+                lines: away.lines,
+                stats: away.stats,
+                leaders: away.leaders
+            },
+            home: {
+                abbr: home.abbr,
+                name: home.name,
+                record: home.record,
+                recordHome: home.recordHome,
+                recordRoad: home.recordRoad,
+                logo: home.logo,
+                score: homeScore,
+                winner: homeWinner,
+                lines: home.lines,
+                stats: home.stats,
+                leaders: home.leaders
+            },
+            link: link,
+            venue: venue
+        });
+    }
+    if (payload.events.length > 0 && events.length === 0) {
+        throw new Error("no valid events in scoreboard");
+    }
+    events.sort(function (a, b) {
+        return (a.tip || 0) - (b.tip || 0) || String(a.id).localeCompare(String(b.id));
+    });
+    var day = "";
+    if (payload.day && typeof payload.day.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(payload.day.date)) {
+        day = payload.day.date;
+    } else {
+        day = localDay(now, offsetMinutes);
+    }
+    return { day: day, events: events };
+}
+
+function isFinished(event) {
+    return event.state === "post" && event.kind === "final";
+}
+
+function isAbnormal(event) {
+    return event.state === "post" && event.kind !== "final";
+}
+
+function abnormalLabel(kind) {
+    if (kind === "postponed") return "延期";
+    if (kind === "canceled") return "取消";
+    if (kind === "suspended") return "中断";
+    if (kind === "delayed") return "延迟";
+    return "已结束";
+}
+
+function liveProgress(event) {
+    return Math.max(0, finite(event.period, 0)) * 900 - finite(event.clock, 0);
+}
+
+function liveClockText(event) {
+    var name = String(event.statusName || "");
+    if (name.indexOf("HALFTIME") >= 0 || String(event.displayClock || "").toLowerCase().indexOf("half") >= 0) {
+        return "中场休息";
+    }
+    var period = finite(event.period, 0);
+    var clock = cleanLine(event.displayClock || "", 12);
+    if (!clock && finite(event.clock, 0) > 0) {
+        var total = Math.max(0, Math.round(finite(event.clock, 0)));
+        clock = pad2(Math.floor(total / 60)) + ":" + pad2(total % 60);
+    }
+    if (period >= 5) return "加时" + (period > 5 ? String(period - 4) : "") + (clock ? " " + clock : "");
+    if (period >= 1) return "第" + period + "节" + (clock ? " " + clock : "");
+    return "进行中";
+}
+
+function statusHeadline(event) {
+    if (event.state === "in") return "直播中 · " + liveClockText(event);
+    if (event.state === "pre") return "未开赛";
+    if (isAbnormal(event)) return abnormalLabel(event.kind);
+    if (isFinished(event)) return "完场" + (finite(event.period, 0) > 4 ? " · 加时" : "");
+    return "已结束";
+}
+
+function rowStatusTop(event) {
+    if (event.state === "in") return "直播中";
+    if (event.state === "pre") return "未开赛";
+    if (isAbnormal(event)) return abnormalLabel(event.kind);
+    return "完场";
+}
+
+function countEvents(events) {
+    var counts = { total: events.length, live: 0, pre: 0, final: 0, other: 0 };
+    var i;
+    for (i = 0; i < events.length; i += 1) {
+        var e = events[i];
+        if (e.state === "in") counts.live += 1;
+        else if (e.state === "pre") counts.pre += 1;
+        else if (isFinished(e)) counts.final += 1;
+        else counts.other += 1;
+    }
+    return counts;
+}
+
+function gameRank(event) {
+    if (event.state === "in") return 0;
+    if (event.state === "pre") return 1;
+    if (isFinished(event)) return 2;
+    return 3;
+}
+
+function compareRest(a, b) {
+    var ra = gameRank(a);
+    var rb = gameRank(b);
+    if (ra !== rb) return ra - rb;
+    if (ra === 0) return liveProgress(b) - liveProgress(a) || (a.tip || 0) - (b.tip || 0);
+    if (ra === 1) return (a.tip || 0) - (b.tip || 0);
+    return (b.tip || 0) - (a.tip || 0);
+}
+
+function pickFocus(events) {
+    if (!events.length) return null;
+    var live = [];
+    var pre = [];
+    var final = [];
+    var other = [];
+    var i;
+    for (i = 0; i < events.length; i += 1) {
+        var e = events[i];
+        if (e.state === "in") live.push(e);
+        else if (e.state === "pre") pre.push(e);
+        else if (isFinished(e)) final.push(e);
+        else other.push(e);
+    }
+    if (live.length) return live.slice().sort(compareRest)[0];
+    if (pre.length) return pre.slice().sort(compareRest)[0];
+    if (final.length) return final.slice().sort(compareRest)[0];
+    return other.slice().sort(compareRest)[0];
+}
+
+// 主队当天有比赛时，状态页主卡切到主队的比赛；主队当天没有比赛时回退到默认焦点选择。
+function selectFocus(events, prefs) {
+    if (!events.length) return null;
+    var main = primaryEvents(events, prefs);
+    if (main.length) return main.slice().sort(compareRest)[0];
+    return pickFocus(events);
+}
+
+function textNode(text, x, y, size, fill, extra) {
+    var node = { text: String(text), at: [x, y], size: size, fill: fill };
+    if (extra) {
+        for (var key in extra) {
+            if (hasOwn(extra, key) && extra[key] !== undefined) node[key] = extra[key];
+        }
+    }
+    return node;
+}
+
+function rounded(value) {
+    return Math.round(value * 100) / 100;
+}
+
+function drawBasketball(nodes, cx, cy, radius) {
+    nodes.push({
+        circle: [cx, cy, radius],
+        fill: "$card",
+        stroke: "$accent",
+        width: 2
+    });
+    nodes.push({
+        line: [rounded(cx - radius + 2), cy, rounded(cx + radius - 2), cy],
+        stroke: "$accent",
+        width: 1.5,
+        cap: "round"
+    });
+    nodes.push({
+        path: "M " + rounded(cx - radius * 0.52) + " " + rounded(cy - radius * 0.82) +
+            " Q " + rounded(cx) + " " + rounded(cy) + " " +
+            rounded(cx - radius * 0.52) + " " + rounded(cy + radius * 0.82),
+        stroke: "$accent",
+        width: 1.5,
+        cap: "round"
+    });
+    nodes.push({
+        path: "M " + rounded(cx + radius * 0.52) + " " + rounded(cy - radius * 0.82) +
+            " Q " + rounded(cx) + " " + rounded(cy) + " " +
+            rounded(cx + radius * 0.52) + " " + rounded(cy + radius * 0.82),
+        stroke: "$accent",
+        width: 1.5,
+        cap: "round"
+    });
+    nodes.push({
+        line: [cx, rounded(cy - radius + 2), cx, rounded(cy + radius - 2)],
+        stroke: "$accent",
+        width: 1.5,
+        cap: "round"
+    });
+}
+
+function buttonNodes(nodes, label, rect, hit, hint, selected, id, fill) {
+    nodes.push({
+        rect: rect, r: 8, fill: selected ? "$accent" : (fill || "$track"),
+        hover: { fill: selected ? "$accent" : (fill === "$card" ? "$bg" : "$card"), hint: hint }, hit: hit, id: id
+    });
+    nodes.push(textNode(label, rect[0] + rect[2] / 2, rect[1] + rect[3] / 2 + 4, 11.5,
+        selected ? "#111111" : "$text", { align: "center", weight: 700, max_width: rect[2] - 6 }));
+}
+
+function headerNodes(title, subtitle) {
+    var nodes = [
+        textNode(title, 12, 25, 22, "$text", { weight: 800, max_width: 246 }),
+        textNode(subtitle, 12, 45, 11, "$muted", { weight: 500, max_width: 362 }),
+        { line: [10, 53, 377, 53], stroke: "$track", width: 1 }
+    ];
+    buttonNodes(nodes, "ESPN", [265, 6, 52, 28], { open: SCOREBOARD_URL }, "打开 ESPN 比分页");
+    buttonNodes(nodes, "刷新", [324, 6, 53, 28], { action: "refresh" }, "立即刷新比分");
+    return nodes;
+}
+
+function teamTone(event, side) {
+    var mine = event[side];
+    var other = side === "away" ? event.home : event.away;
+    if (isFinished(event) && mine.winner !== other.winner) {
+        return mine.winner ? { fill: "$text", weight: 800 } : { fill: "$muted", weight: 500 };
+    }
+    if (event.state === "in" || event.state === "pre") {
+        return { fill: "$text", weight: 700 };
+    }
+    return { fill: "$muted", weight: 600 };
+}
+
+function scoreTone(event, side) {
+    var mine = event[side];
+    var other = side === "away" ? event.home : event.away;
+    if (isFinished(event) && mine.winner !== other.winner) {
+        return mine.winner ? { fill: "$text", weight: 800 } : { fill: "$muted", weight: 600 };
+    }
+    return { fill: "$text", weight: 800 };
+}
+
+function normalizePinKey(value) {
+    if (typeof value !== "string") return "";
+    return value.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 32);
+}
+
+function eventPinKey(event) {
+    return normalizePinKey(event && event.id !== undefined && event.id !== null ? String(event.id) : "");
+}
+
+function findManualEvent(events, pinKey) {
+    var key = normalizePinKey(pinKey);
+    if (!key) return null;
+    var i;
+    for (i = 0; i < events.length; i += 1) {
+        if (eventPinKey(events[i]) === key) return events[i];
+    }
+    return null;
+}
+
+// 常驻按钮独立于打开详情的命中区。
+function pinChipNodes(nodes, event, x, y, width, height, context, fill) {
+    var selected = context.manualEvent === event;
+    var key = eventPinKey(event);
+    buttonNodes(nodes, selected ? "已常驻" : "常驻", [x, y, width, height],
+        { action: selected ? "unpin" : "pin-" + key },
+        selected ? "取消常驻，恢复自动展示" : "把这场比赛常驻到灵动岛",
+        selected, "pin-btn-" + key, fill);
+}
+
+function matchTeamNodes(nodes, event, side, x, top, context, detail) {
+    var team = event[side];
+    var tone = teamTone(event, side);
+    if (team.logo) {
+        nodes.push({ image: team.logo, rect: [x - 22, top + 38, 44, 44], fit: "contain" });
+    }
+    nodes.push(textNode(team.name, x, top + 99, 15, tone.fill, {
+        align: "center", weight: tone.weight, max_width: 94
+    }));
+    var record = context.showRecord ? team.record : "";
+    var subtitle = detail && side === "home" ? (record ? "主场 · " + record : "主场") : record;
+    if (subtitle) {
+        nodes.push(textNode(subtitle, x, top + 114, 10.5, "$muted", {
+            align: "center", weight: 500, max_width: 96
+        }));
+    }
+}
+
+function matchCardNodes(event, top, height, context, detail) {
+    var live = event.state === "in";
+    var detailButtonX = CENTER_X - 42;
+    var nodes = [{ rect: [CARD_X, top, CARD_WIDTH, height], r: 14, fill: "$card", stroke: "$track", width: 1 }];
+    if (!detail) {
+        var detailHit = { action: "detail-" + eventPinKey(event) };
+        buttonNodes(nodes, "查看比赛数据", [detailButtonX, top + 14, 84, 22], detailHit);
+        nodes.push({
+            rect: [CARD_X, top + 40, CARD_WIDTH, height - 40], fill: "#00000000", hit: detailHit
+        });
+        pinChipNodes(nodes, event, 313, top + 8, 54, 27, context);
+    }
+
+    var statusX = 24;
+    if (live) {
+        nodes.push({ circle: [27, top + 20, 3.5], fill: LIVE_COLOR });
+        statusX = 37;
+    }
+    nodes.push(textNode(statusHeadline(event), statusX, top + 24, live && !detail ? 11 : 12, "$text", {
+        weight: 700, max_width: detail ? 266 : detailButtonX - statusX - 4
+    }));
+
+    var stageTop = top + (detail ? 0 : 6);
+    matchTeamNodes(nodes, event, "away", 68, stageTop, context, detail);
+    matchTeamNodes(nodes, event, "home", 319, stageTop, context, detail);
+    var pre = event.state === "pre";
+    if (pre || isAbnormal(event)) {
+        var middle = pre ? clockHM(event.tip, context.offset) : "—";
+        nodes.push(textNode(middle, CENTER_X, stageTop + 79, 31, "$text", {
+            align: "center", weight: 800, max_width: 138
+        }));
+    } else {
+        var sides = ["away", "home"];
+        for (var i = 0; i < sides.length; i += 1) {
+            var side = sides[i];
+            var tone = scoreTone(event, side);
+            nodes.push(textNode(scoreText(event[side].score), CENTER_X + (i ? 13 : -13),
+                stageTop + 82, 38, tone.fill, {
+                    align: i ? "left" : "right", weight: tone.weight, max_width: 80,
+                    id: live ? (detail ? "detail" : "hero") + "-score-" + event.id + "-" + side[0] : undefined,
+                    roll: live ? true : undefined
+                }));
+        }
+        nodes.push({ line: [189.5, stageTop + 69, 197.5, stageTop + 69], stroke: "$muted", width: 2, cap: "round" });
+    }
+
+    var subtitle = pre ? longDateTime(event.tip, context.offset).split(" ")[0] + " 开赛" : event.venue;
+    if (subtitle) {
+        nodes.push(textNode(subtitle, CENTER_X, stageTop + 106, 10.5, "$muted", {
+            align: "center", weight: 500, max_width: 145
+        }));
+    }
+    return nodes;
+}
+
+function rowNodes(event, y, context) {
+    var live = event.state === "in";
+    var pre = event.state === "pre";
+    var abnormal = isAbnormal(event);
+    var nodes = [
+        { rect: [CARD_X, y, CARD_WIDTH, ROW_HEIGHT], r: 12, fill: "$track" },
+        {
+            rect: [CARD_X, y, 299, ROW_HEIGHT], fill: "#00000000",
+            hit: { action: "detail-" + eventPinKey(event) }
+        },
+        { line: [220, y + 12, 220, y + 50], stroke: "$dim", width: 1, opacity: 0.28 }
+    ];
+
+    var sides = ["away", "home"];
+    for (var i = 0; i < sides.length; i += 1) {
+        var side = sides[i];
+        var team = event[side];
+        var baseline = y + 23 + 26 * i;
+        var teamStyle = teamTone(event, side);
+        if (team.logo) {
+            nodes.push({ image: team.logo, rect: [20, baseline - 17, 21, 21], fit: "contain" });
+        }
+        nodes.push(textNode(team.name, 48, baseline, 13, teamStyle.fill, { weight: teamStyle.weight, max_width: 82 }));
+        if (context.showRecord && team.record) {
+            nodes.push(textNode(team.record, 135, baseline, 10, "$muted", { max_width: 44 }));
+        }
+        if (!pre && !abnormal) {
+            var scoreStyle = scoreTone(event, side);
+            nodes.push(textNode(scoreText(team.score), 207, baseline, 16, scoreStyle.fill, {
+                align: "right", weight: scoreStyle.weight, max_width: 38,
+                id: live ? "row-score-" + event.id + "-" + side[0] : undefined,
+                roll: live ? true : undefined
+            }));
+        }
+    }
+
+    var secondary = shortDateTime(event.tip, context.offset);
+    if (live) secondary = liveClockText(event);
+    else if (isFinished(event) && event.period > 4) secondary = "加时";
+    if (live) nodes.push({ circle: [233, y + 21, 3], fill: LIVE_COLOR });
+    nodes.push(textNode(rowStatusTop(event), live ? 242 : 230, y + 25, 11.5, "$text", {
+        weight: 700, max_width: live ? 65 : 77
+    }));
+    nodes.push(textNode(secondary, 230, y + 44, 10.5, "$muted", { max_width: 77 }));
+    pinChipNodes(nodes, event, 313, y + 17, 54, 28, context, "$card");
+    return nodes;
+}
+
+function footerNodes(nodes, baseline, context) {
+    var useSavedAt = context.cached || context.replayed;
+    var leftText = useSavedAt
+        ? "缓存于 " + shortDateTime(context.savedAt, context.offset)
+        : "更新 " + shortDateTime(context.now, context.offset);
+    nodes.push(textNode(leftText, 12, baseline, 10, "$muted", { weight: 500, max_width: 175 }));
+    nodes.push(textNode("数据来源 ESPN", 375, baseline, 10, "$muted", {
+        align: "right", weight: 500, max_width: 145
+    }));
+}
+
+function pctText(value) {
+    if (value === undefined || value === null || value === "") return "";
+    var text = String(value);
+    return text.indexOf("%") >= 0 ? text : text + "%";
+}
+
+function shotText(made, attempted, pct) {
+    var volume = made && attempted ? made + "-" + attempted : "";
+    var rate = pctText(pct);
+    if (volume && rate) return volume + " · " + rate;
+    return volume || rate;
+}
+
+function detailStatRows(event) {
+    var away = event.away.stats || {};
+    var home = event.home.stats || {};
+    var rows = [];
+    function add(label, a, b) {
+        if (!a && !b) return;
+        rows.push({ label: label, a: a || "--", b: b || "--" });
+    }
+    if (event.state === "pre") {
+        add("场均得分", away.avgPts, home.avgPts);
+        add("场均篮板", away.avgReb, home.avgReb);
+        add("场均助攻", away.avgAst, home.avgAst);
+        if (away.fgPct || home.fgPct) add("投篮命中率", pctText(away.fgPct), pctText(home.fgPct));
+        if (away.tpPct || home.tpPct) add("三分命中率", pctText(away.tpPct), pctText(home.tpPct));
+        if (away.ftPct || home.ftPct) add("罚球命中率", pctText(away.ftPct), pctText(home.ftPct));
+    } else {
+        add("投篮", shotText(away.fgm, away.fga, away.fgPct), shotText(home.fgm, home.fga, home.fgPct));
+        add("三分", shotText(away.tpm, away.tpa, away.tpPct), shotText(home.tpm, home.tpa, home.tpPct));
+        add("罚球", shotText(away.ftm, away.fta, away.ftPct), shotText(home.ftm, home.fta, home.ftPct));
+        add("篮板", away.reb, home.reb);
+        add("助攻", away.ast, home.ast);
+    }
+    return rows;
+}
+
+function teamLeader(team, key) {
+    var list = team && Array.isArray(team.leaders) ? team.leaders : [];
+    var i;
+    for (i = 0; i < list.length; i += 1) {
+        if (list[i] && list[i].key === key && list[i].name && list[i].value) return list[i];
+    }
+    return null;
+}
+
+var TREND_AWAY_COLOR = "#E35569";
+var TREND_HOME_COLOR = "#4283D7";
+
+function quarterLabel(index, shortName) {
+    if (index < 4) return shortName ? "Q" + (index + 1) : "第" + (index + 1) + "节";
+    if (index === 4) return "OT";
+    return String(index - 3) + "OT";
+}
+
+// 比分板只提供每节得分，没有逐回合数据。走势图按每节结束时的累计得分绘制，
+// 图例也明确写「节末」最多领先，避免把节末分差误当成真实比赛最大分差。
+function detailTrend(event) {
+    var awayLines = event.away.lines || [];
+    var homeLines = event.home.lines || [];
+    var count = Math.min(6, Math.max(awayLines.length, homeLines.length));
+    var away = [0];
+    var home = [0];
+    var awayLead = 0;
+    var homeLead = 0;
+    var awaySum = 0;
+    var homeSum = 0;
+    var i;
+    for (i = 0; i < count; i += 1) {
+        var a = scoreNumber(awayLines[i]);
+        var h = scoreNumber(homeLines[i]);
+        awaySum += a === null ? 0 : a;
+        homeSum += h === null ? 0 : h;
+        away.push(awaySum);
+        home.push(homeSum);
+        if (awaySum - homeSum > awayLead) awayLead = awaySum - homeSum;
+        if (homeSum - awaySum > homeLead) homeLead = homeSum - awaySum;
+    }
+    return {
+        count: count,
+        away: away,
+        home: home,
+        awayLead: awayLead,
+        homeLead: homeLead
+    };
+}
+
+function detailTabNodes(nodes, active, top) {
+    var tabs = [
+        { id: "trend", label: "比赛走势", x: CARD_X },
+        { id: "quarters", label: "小节比分", x: 197 }
+    ];
+    var i;
+    for (i = 0; i < tabs.length; i += 1) {
+        var tab = tabs[i];
+        var isActive = active === tab.id;
+        var tabRect = {
+            rect: [tab.x, top, 180, 33],
+            r: 8,
+            fill: isActive ? "$card" : "$track",
+            hover: { fill: "$card", hint: isActive ? "正在查看" + tab.label : "查看" + tab.label },
+            hit: { action: "detail-tab-" + tab.id },
+            id: "detail-tab-" + tab.id
+        };
+        if (isActive) {
+            tabRect.stroke = "$accent";
+            tabRect.width = 1.2;
+        }
+        nodes.push(tabRect);
+        nodes.push(textNode(tab.label, tab.x + 90, top + 21, 12, isActive ? "$text" : "$muted", {
+            align: "center",
+            weight: isActive ? 800 : 600,
+            max_width: 150,
+            id: "detail-tab-label-" + tab.id
+        }));
+    }
+    return top + 33;
+}
+
+function trendChartNodes(nodes, event, top) {
+    var series = detailTrend(event);
+    var x0 = 55;
+    var x1 = 354;
+    var y0 = top + 52;
+    var y1 = top + 105;
+    var finalAway = series.away[series.count];
+    var finalHome = series.home[series.count];
+    var maxScore = Math.max(finalAway, finalHome);
+    var step = Math.max(5, Math.ceil((maxScore + 5) / 20) * 5);
+    var yMax = step * 4;
+    var i;
+    nodes.push({ rect: [CARD_X, top, CARD_WIDTH, 130], r: 12, fill: "$track" });
+    var legend = [
+        { team: event.away, color: TREND_AWAY_COLOR, lead: series.awayLead },
+        { team: event.home, color: TREND_HOME_COLOR, lead: series.homeLead }
+    ];
+    for (i = 0; i < legend.length; i += 1) {
+        var legendY = top + 18 + i * 15;
+        nodes.push({ rect: [22, legendY - 8, 7, 7], r: 2, fill: legend[i].color });
+        nodes.push(textNode(cleanLine(legend[i].team.name + " 节末最多领先 " + legend[i].lead + " 分", 26), 36, legendY, 10.5, "$text", {
+            weight: 600,
+            max_width: 230
+        }));
+    }
+    nodes.push(textNode("按每节累计", 365, top + 18, 10, "$muted", {
+        align: "right",
+        weight: 500,
+        max_width: 84
+    }));
+
+    for (i = 0; i <= 4; i += 1) {
+        var gy = rounded(y1 - (y1 - y0) * i / 4);
+        nodes.push({ line: [x0, gy, x1, gy], stroke: "$dim", width: 1, opacity: 0.22 });
+        nodes.push(textNode(String(Math.round(step * i)), 47, gy + 3, 9, "$muted", {
+            align: "right", weight: 500, max_width: 32
+        }));
+    }
+    for (i = 0; i <= series.count; i += 1) {
+        var gx = rounded(x0 + (x1 - x0) * i / series.count);
+        nodes.push({
+            line: [gx, y0, gx, y1],
+            stroke: "$dim",
+            width: 1,
+            opacity: i === 0 || i === series.count ? 0.24 : 0.10
+        });
+    }
+
+    var lines = [
+        { values: series.away, color: TREND_AWAY_COLOR, area: "#E355691C" },
+        { values: series.home, color: TREND_HOME_COLOR, area: "#4283D71C" }
+    ];
+    var s;
+    for (s = 0; s < 2; s += 1) {
+        var points = [];
+        for (i = 0; i <= series.count; i += 1) {
+            points.push([
+                rounded(x0 + (x1 - x0) * i / series.count),
+                rounded(y1 - (y1 - y0) * lines[s].values[i] / yMax)
+            ]);
+        }
+        nodes.push({ points: points, area: y1, fill: lines[s].area });
+    }
+    for (s = 0; s < 2; s += 1) {
+        var linePoints = [];
+        for (i = 0; i <= series.count; i += 1) {
+            linePoints.push([
+                rounded(x0 + (x1 - x0) * i / series.count),
+                rounded(y1 - (y1 - y0) * lines[s].values[i] / yMax)
+            ]);
+        }
+        nodes.push({ points: linePoints, stroke: lines[s].color, width: 2.1, cap: "round" });
+        nodes.push({ circle: [linePoints[linePoints.length - 1][0], linePoints[linePoints.length - 1][1], 2.5], fill: lines[s].color });
+    }
+
+    for (i = 0; i < series.count; i += 1) {
+        var qx = rounded(x0 + (x1 - x0) * (i + 1) / series.count);
+        nodes.push(textNode(quarterLabel(i, true), qx, y1 + 16, 10, "$muted", {
+            align: "center",
+            weight: 600,
+            max_width: 36
+        }));
+    }
+    return top + 130;
+}
+
+function quarterTableNodes(nodes, event, top) {
+    var series = detailTrend(event);
+    var tableHeight = 110;
+    var gridLeft = 67;
+    var gridRight = 369;
+    var columns = series.count + 1;
+    var columnWidth = (gridRight - gridLeft) / columns;
+    var headerBaseline = top + 21;
+    var i;
+    nodes.push({ rect: [CARD_X, top, CARD_WIDTH, tableHeight], r: 12, fill: "$track" });
+    nodes.push({ rect: [rounded(gridRight - columnWidth), top + 5, rounded(columnWidth), tableHeight - 10], r: 8, fill: "$card" });
+    nodes.push(textNode("球队", 40, headerBaseline, 11, "$muted", {
+        align: "center",
+        weight: 600,
+        max_width: 48
+    }));
+    for (i = 0; i < series.count; i += 1) {
+        nodes.push(textNode(quarterLabel(i, false), rounded(gridLeft + columnWidth * (i + 0.5)), headerBaseline, 11, "$muted", {
+            align: "center",
+            weight: 600,
+            max_width: Math.max(30, columnWidth - 4)
+        }));
+    }
+    nodes.push(textNode("总分", rounded(gridLeft + columnWidth * (series.count + 0.5)), headerBaseline, 11, "$text", {
+        align: "center",
+        weight: 700,
+        max_width: Math.max(30, columnWidth - 4)
+    }));
+    nodes.push({ line: [18, top + 29, 369, top + 29], stroke: "$dim", width: 1, opacity: 0.28 });
+    nodes.push({ line: [18, top + 68, 369, top + 68], stroke: "$dim", width: 1, opacity: 0.22 });
+    var sides = ["away", "home"];
+    var r;
+    for (r = 0; r < 2; r += 1) {
+        var team = event[sides[r]];
+        var rowTop = top + 34 + r * 36;
+        var baseline = rowTop + 22;
+        if (team.logo) {
+            nodes.push({ image: team.logo, rect: [28, rowTop + 4, 24, 24], fit: "contain" });
+        } else {
+            nodes.push(textNode(cleanLine(team.abbr || team.name, 5), 40, baseline - 1, 10, "$text", {
+                align: "center",
+                weight: 800,
+                max_width: 44
+            }));
+        }
+        for (i = 0; i < series.count; i += 1) {
+            var rawValue = team.lines && team.lines[i] !== undefined && team.lines[i] !== null && team.lines[i] !== ""
+                ? String(team.lines[i]) : "—";
+            nodes.push(textNode(rawValue, rounded(gridLeft + columnWidth * (i + 0.5)), baseline, 13, "$text", {
+                align: "center",
+                weight: 700,
+                max_width: Math.max(28, columnWidth - 6)
+            }));
+        }
+        nodes.push(textNode(scoreText(team.score), rounded(gridLeft + columnWidth * (series.count + 0.5)), baseline, 16, "$text", {
+            align: "center",
+            weight: 800,
+            max_width: Math.max(30, columnWidth - 4)
+        }));
+    }
+    return top + tableHeight;
+}
+
+function sectionHeading(nodes, top, title, caption) {
+    nodes.push(textNode(title, 12, top + 14, 14, "$text", { weight: 800, max_width: 175 }));
+    if (caption) {
+        nodes.push(textNode(caption, 375, top + 14, 10.5, "$muted", {
+            align: "right", weight: 500, max_width: 170
+        }));
+    }
+    return top + 22;
+}
+
+function scrollCanvas(header, content, bottom) {
+    var height = Math.max(200, Math.ceil(bottom + 4));
+    if (height <= MAX_HEIGHT) return { height: height, nodes: header.concat(content) };
+    header.push({
+        group: content,
+        clip: [0, CLIP_TOP, WIDTH, MAX_HEIGHT - CLIP_TOP - 2],
+        scroll: { axis: "y", content: height - CLIP_TOP - 2 }
+    });
+    return { height: MAX_HEIGHT, nodes: header };
+}
+
+// 应用内比赛详情页：每节比分、球队数据对比、主要球员和比赛信息都来自同一份比分缓存。
+function detailNodes(event, context) {
+    var nodes = [];
+    buttonNodes(nodes, "‹ 返回", [10, 6, 65, 32], { action: "detail-back" }, "返回今日赛程", false, "detail-back");
+    nodes.push(textNode("比赛数据", 86, 29, 20, "$text", { weight: 800, max_width: 210 }));
+    pinChipNodes(nodes, event, 313, 6, 64, 32, context);
+    nodes.push({ line: [10, 53, 377, 53], stroke: "$track", width: 1 });
+
+    var live = event.state === "in";
+    var pre = event.state === "pre";
+    var cx = CENTER_X;
+    var top = 60;
+    var heroHeight = 120;
+    var content = matchCardNodes(event, top, heroHeight, context, true);
+
+    var y = top + heroHeight + 7;
+    var trend = detailTrend(event);
+    var hasTabs = !pre && !isAbnormal(event) && (live || isFinished(event)) && trend.count > 0;
+    if (hasTabs) {
+        var activeTab = context.detailTab === "quarters" ? "quarters" : "trend";
+        var tabBottom = detailTabNodes(content, activeTab, y);
+        var bodyTop = tabBottom + 6;
+        if (activeTab === "quarters") {
+            y = quarterTableNodes(content, event, bodyTop);
+        } else {
+            y = trendChartNodes(content, event, bodyTop);
+        }
+        y += 12;
+    } else {
+        y = top + heroHeight + 12;
+    }
+
+    var statRows = detailStatRows(event);
+    if (statRows.length) {
+        var statsTop = sectionHeading(content, y, "球队数据", pre ? "赛季场均" : "本场技术统计");
+        var statsHeight = 32 + statRows.length * 24;
+        content.push({ rect: [CARD_X, statsTop, CARD_WIDTH, statsHeight], r: 12, fill: "$track" });
+        content.push(textNode(event.away.name, 91, statsTop + 21, 12, "$text", {
+            align: "center", weight: 700, max_width: 115
+        }));
+        content.push(textNode(event.home.name, 296, statsTop + 21, 12, "$text", {
+            align: "center", weight: 700, max_width: 115
+        }));
+        var rowIndex;
+        for (rowIndex = 0; rowIndex < statRows.length; rowIndex += 1) {
+            var statBaseline = statsTop + 45 + rowIndex * 24;
+            content.push({ line: [22, statBaseline - 17, 365, statBaseline - 17], stroke: "$dim", width: 1, opacity: 0.22 });
+            content.push(textNode(statRows[rowIndex].a, 91, statBaseline, 12, "$text", {
+                align: "center", weight: 700, max_width: 128
+            }));
+            content.push(textNode(statRows[rowIndex].label, cx, statBaseline, 11, "$muted", {
+                align: "center", weight: 500, max_width: 78
+            }));
+            content.push(textNode(statRows[rowIndex].b, 296, statBaseline, 12, "$text", {
+                align: "center", weight: 700, max_width: 128
+            }));
+        }
+        y = statsTop + statsHeight + 14;
+    }
+
+    var hasLeaders = teamLeader(event.away, "points") || teamLeader(event.home, "points") ||
+        teamLeader(event.away, "rebounds") || teamLeader(event.home, "rebounds") ||
+        teamLeader(event.away, "assists") || teamLeader(event.home, "assists");
+    if (hasLeaders) {
+        var leadersTop = sectionHeading(content, y, "球员数据", pre ? "赛季主要球员" : "本场主要球员");
+        var leadersHeight = 94;
+        content.push({ rect: [CARD_X, leadersTop, CARD_WIDTH, leadersHeight], r: 12, fill: "$track" });
+        content.push({
+            line: [22, leadersTop + 47, 365, leadersTop + 47],
+            stroke: "$dim", width: 1, opacity: 0.22
+        });
+        var leaderKeys = ["points", "rebounds", "assists"];
+        var leaderUnits = ["分", "篮板", "助攻"];
+        var leaderColumns = [109, 195, 281];
+        var blockTops = [leadersTop + 5, leadersTop + 52];
+        var blockSides = [event.away, event.home];
+        var b;
+        for (b = 0; b < 2; b += 1) {
+            var blockTeam = blockSides[b];
+            var blockTop = blockTops[b];
+            if (blockTeam.logo) {
+                content.push({ image: blockTeam.logo, rect: [16, blockTop + 2, 16, 16], fit: "contain" });
+            }
+            content.push(textNode(blockTeam.name, 38, blockTop + 17, 11.5, "$text", {
+                weight: 800, max_width: 66
+            }));
+            if (context.showRecord && blockTeam.record) {
+                content.push(textNode(blockTeam.record, 38, blockTop + 33, 10, "$muted", {
+                    weight: 500, max_width: 64
+                }));
+            }
+            var c;
+            for (c = 0; c < leaderKeys.length; c += 1) {
+                var cell = teamLeader(blockTeam, leaderKeys[c]);
+                if (cell) {
+                    content.push(textNode(cell.value + " " + leaderUnits[c], leaderColumns[c], blockTop + 17, 12, "$text", {
+                        weight: 800, max_width: 82
+                    }));
+                    content.push(textNode(cell.name, leaderColumns[c], blockTop + 33, 10, "$muted", {
+                        weight: 500, max_width: 82
+                    }));
+                } else {
+                    content.push(textNode("—", leaderColumns[c], blockTop + 17, 12, "$muted", {
+                        weight: 600, max_width: 82
+                    }));
+                }
+            }
+        }
+        y = leadersTop + leadersHeight + 14;
+    }
+
+    var infoRows = [];
+    infoRows.push({ label: "开赛", value: longDateTime(event.tip, context.offset) });
+    if (event.venue) infoRows.push({ label: "场馆", value: event.venue });
+    var recordLine = "";
+    if (event.away.record) recordLine += event.away.name + " " + event.away.record;
+    if (event.home.record) recordLine += (recordLine ? " · " : "") + event.home.name + " " + event.home.record;
+    if (recordLine) infoRows.push({ label: "战绩", value: recordLine });
+    var infoTop = sectionHeading(content, y, "比赛信息");
+    var infoHeight = 12 + infoRows.length * 23;
+    content.push({ rect: [CARD_X, infoTop, CARD_WIDTH, infoHeight], r: 12, fill: "$track" });
+    var infoIndex;
+    for (infoIndex = 0; infoIndex < infoRows.length; infoIndex += 1) {
+        var infoBaseline = infoTop + 22 + infoIndex * 23;
+        content.push(textNode(infoRows[infoIndex].label, 23, infoBaseline, 11, "$muted", {
+            weight: 500, max_width: 34
+        }));
+        content.push(textNode(cleanLine(infoRows[infoIndex].value, 46), 66, infoBaseline, 11.5, "$text", {
+            weight: 600, max_width: 296
+        }));
+    }
+    y = infoTop + infoHeight + 19;
+    footerNodes(content, y, context);
+    return scrollCanvas(nodes, content, y + 6);
+}
+
+function pinnedBadge(team) {
+    var abbr = team && team.abbr ? String(team.abbr).toLowerCase() : "";
+    return abbr && hasOwn(TEAM_CN, String(team.abbr)) ? "assets/badges/" + abbr + ".png" : "";
+}
+
+function pinnedEligible(event, context) {
+    if (!event) return false;
+    if (event.state === "in") return true;
+    var now = context && isFinite(context.now) ? Number(context.now) : 0;
+    if (event.state === "pre") {
+        return event.tip > 0 && now > 0 && now >= event.tip - PIN_BEFORE_MS;
+    }
+    // 完场及其他异常状态不进入常驻位；完整比分留在状态页和离线缓存里。
+    return false;
+}
+
+function pinnedPill(event, context) {
+    // 常驻画布高度固定 22，队徽和比分在两侧对称排列。
+    var nodes = [{
+        rect: [0, 0, 126, 22],
+        r: 11,
+        fill: "#000000",
+        stroke: "#2A2D34",
+        width: 0.5
+    }];
+    var awayBadge = pinnedBadge(event.away);
+    var homeBadge = pinnedBadge(event.home);
+    if (awayBadge) nodes.push({ image: awayBadge, rect: [5, 2, 18, 18], fit: "contain" });
+    if (homeBadge) nodes.push({ image: homeBadge, rect: [103, 2, 18, 18], fit: "contain" });
+    var now = context && isFinite(context.now) ? Number(context.now) : 0;
+    var reminder = event.state === "pre" && event.tip > 0 && now > 0 && now >= event.tip - PIN_BEFORE_MS;
+    var binds = null;
+    if (reminder) {
+        // 开赛前 10 分钟显示两行提醒；倒计时交给宿主按秒实时绑定，不需要加快插件刷新。
+        nodes.push(textNode("即将开始", 63, 9, 8, "#FFB454", {
+            align: "center",
+            weight: 700,
+            max_width: 64,
+            id: "pin-reminder-label"
+        }));
+        var tipSec = Math.floor(event.tip / 1000);
+        if (tipSec > Math.floor(now / 1000)) {
+            nodes.push(textNode("{countdown}", 63, 19.5, 10.5, "#FFFFFF", {
+                align: "center",
+                weight: 800,
+                max_width: 68,
+                id: "pin-countdown"
+            }));
+            binds = {
+                countdown: {
+                    countdown: {
+                        target_at: tipSec,
+                        format: "HH:mm:ss"
+                    }
+                }
+            };
+        } else {
+            // 倒计时到点但上游仍标记未开赛时，不显示宿主归零后的「已结束」。
+            nodes.push(textNode("稍候开赛", 63, 19.4, 9, "#FFFFFF", {
+                align: "center",
+                weight: 700,
+                max_width: 68,
+                id: "pin-reminder-wait"
+            }));
+        }
+    } else if (event.state === "pre" || isAbnormal(event)) {
+        nodes.push(textNode(event.state === "pre" ? "VS" : abnormalLabel(event.kind), 63, 15.3, 10.2, "#FFFFFF", {
+            align: "center",
+            weight: 800,
+            max_width: 44
+        }));
+    } else {
+        nodes.push({ line: [61, 11.5, 65, 11.5], stroke: "#9A9EA9", width: 1, cap: "round" });
+        nodes.push(textNode(scoreText(event.away.score), 42, 16.5, 14, "#FFFFFF", {
+            align: "center", weight: 800, max_width: 33
+        }));
+        nodes.push(textNode(scoreText(event.home.score), 84, 16.5, 14, "#FFFFFF", {
+            align: "center", weight: 800, max_width: 33
+        }));
+    }
+    var canvas = { width: 126, height: 22, fit_width: true, nodes: nodes };
+    if (binds) canvas.binds = binds;
+    return canvas;
+}
+
+function buildPinned(events, context) {
+    if (!events.length) return { text: "NBA 今日无赛", icon: "cup" };
+    // 手动选择优先：用户明确点“常驻”的比赛（包括完场终场比分）直接上岛。
+    // 未手动选择时，才沿用主队优先、赛前 10 分钟与比赛中、完场自动撤下的规则。
+    if (context && context.manualEvent) {
+        return { canvas: pinnedPill(context.manualEvent, context) };
+    }
+    var prefs = context && context.prefs ? context.prefs : null;
+    var main = primaryEvents(events, prefs);
+    var activeMain = [];
+    var i;
+    for (i = 0; i < main.length; i += 1) {
+        if (pinnedEligible(main[i], context)) activeMain.push(main[i]);
+    }
+    if (main.length) {
+        // 主队当天有比赛就只展示主队场次；主队比赛不在显示时段时留空，不混入其他球队。
+        if (!activeMain.length) return null;
+        activeMain.sort(compareRest);
+        var mainPills = [];
+        var mainLimit = Math.min(activeMain.length, 4);
+        var k;
+        for (k = 0; k < mainLimit; k += 1) mainPills.push(pinnedPill(activeMain[k], context));
+        return { canvas: mainPills.length === 1 ? mainPills[0] : mainPills };
+    }
+    // 未设主队，或主队当天没有比赛：沿用默认的直播优先与最多 4 场轮换。
+    var active = [];
+    for (i = 0; i < events.length; i += 1) {
+        if (pinnedEligible(events[i], context)) active.push(events[i]);
+    }
+    if (!active.length) return null;
+    var live = [];
+    for (i = 0; i < active.length; i += 1) {
+        if (active[i].state === "in") live.push(active[i]);
+    }
+    if (live.length) {
+        live.sort(compareRest);
+        var pills = [];
+        var limit = Math.min(live.length, 4);
+        for (i = 0; i < limit; i += 1) pills.push(pinnedPill(live[i], context));
+        return { canvas: pills.length === 1 ? pills[0] : pills };
+    }
+    var focus = pickFocus(active);
+    if (!focus) return null;
+    return { canvas: pinnedPill(focus, context) };
+}
+
+function summaryFor(events, counts, focus, context) {
+    var prefix = context.cached ? "离线缓存 · " : "";
+    if (!events.length) return prefix + "今日暂无 NBA 比赛";
+    if (focus.state === "in") {
+        var liveText = prefix + "直播：" + focus.away.name + " " + scoreText(focus.away.score) +
+            " - " + scoreText(focus.home.score) + " " + focus.home.name + " · " + liveClockText(focus);
+        if (counts.live > 1) liveText += "（共 " + counts.live + " 场）";
+        return cleanLine(liveText, 120);
+    }
+    if (focus.state === "pre") {
+        return cleanLine(prefix + "下一场：" + focus.away.name + " vs " + focus.home.name +
+            " · " + longDateTime(focus.tip, context.offset), 120);
+    }
+    if (isFinished(focus)) {
+        return cleanLine(prefix + "已完赛：" + focus.away.name + " " + scoreText(focus.away.score) +
+            " - " + scoreText(focus.home.score) + " " + focus.home.name, 120);
+    }
+    return cleanLine(prefix + "今日 " + events.length + " 场比赛", 120);
+}
+
+function statsLine(counts, cached) {
+    var parts = [];
+    if (cached) parts.push("离线缓存");
+    parts.push(counts.total ? "共 " + counts.total + " 场" : "暂无比赛");
+    if (counts.live) parts.push("直播 " + counts.live);
+    if (counts.pre) parts.push("未开赛 " + counts.pre);
+    if (counts.final) parts.push("完场 " + counts.final);
+    if (counts.other) parts.push("其他 " + counts.other);
+    return parts.join(" · ");
+}
+
+function boardResult(events, context, storage) {
+    var manualEvent = findManualEvent(events, context.manualPin);
+    context.manualEvent = manualEvent;
+    if (!manualEvent) {
+        // 手动选择的场次不在当前赛程里（例如跨天或数据已切换）时，清除旧选择并回退自动规则。
+        context.manualPin = null;
+        if (storage) delete storage.manualPin;
+    }
+    var detailEvent = findManualEvent(events, context.detailGameId);
+    if (detailEvent) {
+        context.detailGameId = eventPinKey(detailEvent);
+        context.detailTab = context.detailTab === "quarters" ? "quarters" : "trend";
+        if (storage) {
+            if (context.detailTab === "quarters") storage.detailTab = "quarters";
+            else delete storage.detailTab;
+        }
+    } else {
+        context.detailGameId = null;
+        context.detailTab = "trend";
+        if (storage) {
+            delete storage.detailGameId;
+            delete storage.detailTab;
+        }
+    }
+    var counts = countEvents(events);
+    var prefs = context.prefs || null;
+    // 手动选中的场次同时成为状态页主卡；取消常驻后再恢复主队/直播优先的自动焦点。
+    var focus = manualEvent || selectFocus(events, prefs);
+    var nodes = headerNodes(dayTitle(context.day, context.now, context.offset), statsLine(counts, context.cached));
+    var nowSeconds = Math.floor(context.now / 1000);
+    var pinned = buildPinned(events, context);
+    // 岛仔 SDK 对网络取数的下限是 60 秒；所有状态都按最短周期请求刷新。
+    var nextRefresh = 60;
+
+    if (!events.length) {
+        nodes.push({ rect: [CARD_X, BOARD_CARD_TOP, CARD_WIDTH, 113], r: 14, fill: "$track" });
+        drawBasketball(nodes, CENTER_X, 98, 17);
+        nodes.push(textNode("今天没有 NBA 赛程", CENTER_X, 147, 18, "$text", {
+            align: "center", weight: 800, max_width: 315
+        }));
+        footerNodes(nodes, 194, context);
+        return {
+            status: {
+                state: context.cached ? "offline" : "succeeded",
+                label: "NBA 比分",
+                summary: summaryFor(events, counts, focus, context),
+                observed_at: Math.floor((context.cached || context.replayed ? context.savedAt : context.now) / 1000)
+            },
+            canvas: { height: 208, nodes: nodes },
+            pinned: pinned,
+            storage: storage,
+            next_refresh_at: nowSeconds + nextRefresh
+        };
+    }
+
+    if (detailEvent) {
+        var detail = detailNodes(detailEvent, context);
+        var detailResult = {
+            status: {
+                state: context.cached ? "offline" : "succeeded",
+                label: "NBA 比分",
+                summary: summaryFor(events, counts, detailEvent, context),
+                observed_at: Math.floor((context.cached || context.replayed ? context.savedAt : context.now) / 1000)
+            },
+            canvas: detail,
+            storage: storage,
+            next_refresh_at: nowSeconds + nextRefresh
+        };
+        if (pinned) detailResult.pinned = pinned;
+        return detailResult;
+    }
+
+    var content = matchCardNodes(focus, BOARD_CARD_TOP, BOARD_CARD_HEIGHT, context, false);
+    var i;
+    var contentBottom = BOARD_CARD_TOP + BOARD_CARD_HEIGHT;
+    var rows = [];
+    for (i = 0; i < events.length; i += 1) {
+        if (events[i] !== focus) rows.push(events[i]);
+    }
+    rows.sort(compareRest);
+    if (rows.length) {
+        var y = sectionHeading(content, contentBottom + 4, "其他比赛 · " + rows.length + " 场");
+        for (i = 0; i < rows.length; i += 1) {
+            content = content.concat(rowNodes(rows[i], y, context));
+            contentBottom = y + ROW_HEIGHT;
+            y = contentBottom + 6;
+        }
+    }
+    var footerY = contentBottom + 18;
+    footerNodes(content, footerY, context);
+    var result = {
+        status: {
+            state: context.cached ? "offline" : "succeeded",
+            label: "NBA 比分",
+            summary: summaryFor(events, counts, focus, context),
+            observed_at: Math.floor((context.cached || context.replayed ? context.savedAt : context.now) / 1000)
+        },
+        canvas: scrollCanvas(nodes, content, footerY + 6),
+        storage: storage,
+        next_refresh_at: nowSeconds + nextRefresh
+    };
+    if (pinned) result.pinned = pinned;
+    return result;
+}
+
+function normalizeStorage(raw) {
+    var cache = null;
+    try {
+        if (raw && typeof raw === "object" && raw.cache && typeof raw.cache === "object" && Array.isArray(raw.cache.events)) {
+            var savedAt = Number(raw.cache.savedAt);
+            var valid = isFinite(savedAt) && savedAt > 0;
+            var events = [];
+            var i;
+            for (i = 0; i < raw.cache.events.length; i += 1) {
+                var e = raw.cache.events[i];
+                if (e && typeof e === "object" && e.away && e.home &&
+                    typeof e.away.name === "string" && typeof e.home.name === "string" &&
+                    (e.state === "in" || e.state === "pre" || e.state === "post")) {
+                    events.push(e);
+                } else {
+                    valid = false;
+                }
+            }
+            if (valid) {
+                cache = {
+                    savedAt: savedAt,
+                    day: typeof raw.cache.day === "string" ? raw.cache.day : "",
+                    events: events
+                };
+            }
+        }
+    } catch (error) {
+        cache = null;
+    }
+    // 旧版保存的 finalSeen 不再使用，下一次成功计算时自然从 storage 中清理掉。
+    var next = { cache: cache };
+    var manualPin = normalizePinKey(raw && raw.manualPin);
+    if (manualPin) next.manualPin = manualPin;
+    var detailGameId = normalizePinKey(raw && raw.detailGameId);
+    if (detailGameId) next.detailGameId = detailGameId;
+    if (detailGameId && raw && raw.detailTab === "quarters") next.detailTab = "quarters";
+    return next;
+}
+
+function sourceStateResult(base, storage, summary, title, instructions, pinnedText) {
+    var nodes = headerNodes(dayTitle(localDay(base.now, base.offset), base.now, base.offset), summary);
+    nodes.push({ rect: [CARD_X, BOARD_CARD_TOP, CARD_WIDTH, 141], r: 14, fill: "$track" });
+    drawBasketball(nodes, 39, 92, 14);
+    nodes.push(textNode(title, 23, 130, 18, "$text", { weight: 800, max_width: 337 }));
+    for (var i = 0; i < instructions.length; i += 1) {
+        nodes.push(textNode(instructions[i], 23, 155 + i * 21, 12, "$muted", { max_width: 337 }));
+    }
+    var nowSeconds = Math.floor(base.now / 1000);
+    return {
+        status: {
+            state: "offline", label: "NBA 比分", summary: summary, observed_at: nowSeconds
+        },
+        canvas: { height: 214, nodes: nodes },
+        pinned: { text: pinnedText, icon: "cup" },
+        storage: storage,
+        next_refresh_at: nowSeconds + 60
+    };
+}
+
+function unconfiguredResult(base, storage) {
+    return sourceStateResult(base, storage, "等待授权 ESPN 比分数据源", "连接 ESPN 比分数据源",
+        ["前往 设置 → 插件 → 已安装", "找到 NBA 比分牌并授权 ESPN 数据源"], "NBA 待授权");
+}
+
+function offlineResult(base, storage) {
+    return sourceStateResult(base, storage, "比分数据源暂不可用", "未能获取 NBA 比分",
+        ["请检查网络和 ESPN 数据源授权", "稍后自动重试，也可以点击「刷新」"], "NBA 数据离线");
+}
+
+function fallbackResult(input) {
+    var now = finite(input && input.now, 0);
+    if (!now) now = Date.now();
+    var offset = 480;
+    try {
+        var supplied = input && input.tz && Number(input.tz.offset_minutes);
+        if (isFinite(supplied)) offset = supplied;
+        else offset = -new Date(now).getTimezoneOffset();
+    } catch (error) {
+        offset = 480;
+    }
+    var storage = { cache: null };
+    try {
+        storage = normalizeStorage(input && input.storage);
+    } catch (error) {
+        storage = { cache: null };
+    }
+    return sourceStateResult({ now: now, offset: offset }, storage, "页面显示遇到问题，稍后重试",
+        "比分牌暂时无法绘制", ["点击右上角「刷新」再试一次"], "NBA 出错");
+}
+
+function compute(input) {
+    var now = finite(input && input.now, 0);
+    if (!now) now = Date.now();
+    var replay = !!(input && input._action === true);
+    var offset = null;
+    var suppliedOffset = input && input.tz && input.tz.offset_minutes;
+    if (suppliedOffset !== undefined && suppliedOffset !== null && suppliedOffset !== "") {
+        offset = Number(suppliedOffset);
+    }
+    if (!isFinite(offset)) {
+        try {
+            offset = -new Date(now).getTimezoneOffset();
+        } catch (error) {
+            offset = 480;
+        }
+    }
+    if (!isFinite(offset)) offset = 480;
+    var settings = (input && input.settings) || {};
+    var storage = normalizeStorage(input && input.storage);
+    var base = {
+        now: now,
+        offset: offset,
+        showRecord: String(settings.show_record) !== "false",
+        prefs: readTeamPreferences(settings),
+        manualPin: storage.manualPin || null,
+        detailGameId: storage.detailGameId || null,
+        detailTab: storage.detailTab || "trend"
+    };
+    var sources = input && input.sources ? input.sources : {};
+    var source = sources && sources.board ? sources.board : null;
+    var sourceStatus = source && typeof source.status === "string" ? source.status : "offline";
+
+    if (sourceStatus === "unconfigured") {
+        return unconfiguredResult(base, storage);
+    }
+
+    if (sourceStatus === "ready" && typeof source.text === "string") {
+        var parsed = null;
+        try {
+            parsed = parseScoreboard(JSON.parse(source.text), now, offset);
+        } catch (error) {
+            parsed = null;
+        }
+        if (parsed) {
+            var cache = { savedAt: now, day: parsed.day, events: parsed.events };
+            var context = {
+                now: now,
+                offset: offset,
+                showRecord: base.showRecord,
+                prefs: base.prefs,
+                manualPin: storage.manualPin || null,
+                detailGameId: storage.detailGameId || null,
+                detailTab: base.detailTab,
+                day: parsed.day,
+                cached: false,
+                savedAt: now,
+                replayed: false
+            };
+            var freshStorage = { cache: cache };
+            if (storage.manualPin) freshStorage.manualPin = storage.manualPin;
+            if (storage.detailGameId) freshStorage.detailGameId = storage.detailGameId;
+            if (storage.detailTab) freshStorage.detailTab = storage.detailTab;
+            return boardResult(parsed.events, context, freshStorage);
+        }
+    }
+
+    var oldCache = storage.cache;
+    if (oldCache && now - oldCache.savedAt <= MAX_CACHE_MS) {
+        // 点击“常驻”时宿主通常只回传 storage 而不带 sources；用上一份缓存原样回放，
+        // 状态仍显示 succeeded，不把用户主动点击误标成离线。
+        var cachedContext = {
+            now: now,
+            offset: offset,
+            showRecord: base.showRecord,
+            prefs: base.prefs,
+            manualPin: storage.manualPin || null,
+            detailGameId: storage.detailGameId || null,
+            detailTab: base.detailTab,
+            day: oldCache.day || localDay(oldCache.savedAt, offset),
+            cached: !replay,
+            savedAt: oldCache.savedAt,
+            replayed: replay
+        };
+        var replayStorage = { cache: oldCache };
+        if (storage.manualPin) replayStorage.manualPin = storage.manualPin;
+        if (storage.detailGameId) replayStorage.detailGameId = storage.detailGameId;
+        if (storage.detailTab) replayStorage.detailTab = storage.detailTab;
+        return boardResult(oldCache.events, cachedContext, replayStorage);
+    }
+    return offlineResult(base, storage);
+}
+
+function refresh(input) {
+    try {
+        return compute(input);
+    } catch (error) {
+        return fallbackResult(input);
+    }
+}
+
+function action(input) {
+    try {
+        var source = input && typeof input === "object" ? input : {};
+        var storage = normalizeStorage(source.storage);
+        var id = source.action && typeof source.action.id === "string" ? source.action.id : "";
+        if (id === "unpin") {
+            delete storage.manualPin;
+        } else if (id === "detail-tab-trend") {
+            delete storage.detailTab;
+        } else if (id === "detail-tab-quarters") {
+            if (storage.detailGameId) storage.detailTab = "quarters";
+        } else if (id === "detail-back") {
+            delete storage.detailGameId;
+            delete storage.detailTab;
+        } else if (id.indexOf("pin-") === 0) {
+            var key = normalizePinKey(id.slice(4));
+            if (key) storage.manualPin = key;
+        } else if (id.indexOf("detail-") === 0) {
+            var detailKey = normalizePinKey(id.slice(7));
+            if (detailKey) {
+                storage.detailGameId = detailKey;
+                delete storage.detailTab;
+            }
+        }
+        var nextInput = {};
+        var name;
+        for (name in source) {
+            if (hasOwn(source, name)) nextInput[name] = source[name];
+        }
+        nextInput.storage = storage;
+        nextInput._action = true;
+        return compute(nextInput);
+    } catch (error) {
+        return fallbackResult(input);
+    }
+}
