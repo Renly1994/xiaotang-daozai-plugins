@@ -1,7 +1,7 @@
 {
   "id": "daozai.wireless-receivers",
   "api_version": 2,
-  "version": "1.5.27",
+  "version": "1.5.29",
   "receivers": [
     {
       "vid": "1956",
@@ -1638,6 +1638,26 @@
       "vid": "3554",
       "pid": "FC03",
       "name": "CX 2.4G 键鼠共用接收器"
+    },
+    {
+      "vid": "258A",
+      "pid": "0138",
+      "name": "SINO WEALTH 2.4G 鼠标接收器"
+    },
+    {
+      "vid": "1915",
+      "pid": "232A",
+      "name": "RAWM 仁魔 2.4G 鼠标接收器"
+    },
+    {
+      "vid": "36F9",
+      "pid": "C001",
+      "name": "西伯利亚 XIBERIA 2.4G 耳机接收器"
+    },
+    {
+      "vid": "3554",
+      "pid": "FB56",
+      "name": "VGN 蜻蜓 F2 大师+ 2.4G 鼠标接收器"
     }
   ]
 }
