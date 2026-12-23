@@ -380,6 +380,9 @@ function bagAdd(st, cfg, key, qty, value) {
 function bagQty(st, key) { return st.bag[key] ? st.bag[key].q : 0; }
 function bagCount(st) { var n = 0; for (var k in st.bag) n += st.bag[k].q; return n; }
 function bagValue(st) { var v = 0; for (var k in st.bag) v += st.bag[k].v; return v; }
+function bagSnapshot(st) {
+  return Object.keys(st.bag).sort().map(function (k) { return k + ":" + st.bag[k].q + ":" + st.bag[k].v; }).join("|");
+}
 function bagTake(st, key, qty) {
   var b = st.bag[key];
   if (!b || b.q < qty) return 0;
@@ -585,6 +588,8 @@ function harvestOne(st, cfg, env, idx, now) {
 function act(st, id, cfg, env, input, now) {
   var set = input.settings || {};
   var m, i, u, lv, cost, def, res;
+  var sale = st.sale;
+  delete st.sale;
 
   /* 切页与翻页 */
   if (id.indexOf("tab_") === 0) {
@@ -693,14 +698,33 @@ function act(st, id, cfg, env, input, now) {
     if (!cnt) return "还没有成熟的作物";
     checkAch(st, cfg, now);
     st.confetti = true;
-    return "一键收获 " + cnt + " 格 · 估值 " + fmt(val) + " 金，去「出售」变现";
+    return "一键收获 " + cnt + " 格 · 估值 " + fmt(val) + " 金，去仓库选择出售";
   }
 
-  /* 出售仓库全部 */
+  /* 旧快捷入口和仓库卡片都只打开库存，单独确认后才出售。 */
   if (id === "sell") {
-    var v = bagValue(st), c2 = bagCount(st);
-    if (c2 <= 0) return "仓库是空的，先去收获或等动物产出";
-    st.bag = {};
+    st.tab = "bag"; st.page = 0;
+    return "选择要出售的品种，留意商队订单需要的存货";
+  }
+  if (id === "sell_cancel") return "已取消出售";
+  if (st.tab === "bag" && (id === "sell_all" || id.indexOf("pick_") === 0)) {
+    var key = id === "sell_all" ? "" : id.slice(5);
+    var qty = key ? bagQty(st, key) : bagCount(st);
+    if (!(qty > 0)) return "暂无可出售的库存";
+    st.sale = { key: key, q: qty, v: key ? st.bag[key].v : bagValue(st), until: now + 30000 };
+    if (!key) st.sale.stock = bagSnapshot(st);
+    return "请确认要出售的物品和金币";
+  }
+  if (id === "sell_confirm" || id === "sell_one") {
+    if (st.tab !== "bag" || !sale || (id === "sell_one" && !sale.key)) return "请重新选择库存";
+    var c2 = sale.key ? bagQty(st, sale.key) : bagCount(st);
+    if (c2 <= 0 || c2 !== sale.q || (sale.key ? st.bag[sale.key].v : bagValue(st)) !== sale.v ||
+        (!sale.key && sale.stock !== bagSnapshot(st))) {
+      return "库存已变化，请重新选择";
+    }
+    if (id === "sell_one") c2 = 1;
+    var v = sale.key ? bagTake(st, sale.key, c2) : sale.v;
+    if (!sale.key) st.bag = {};
     st.coins += v; st.stats.coins += v; st.daily.coins += v;
     gainXp(st, cfg, Math.round(v / 40) * cfg.xpMul, now);
     checkAch(st, cfg, now);
@@ -1275,16 +1299,41 @@ function drawLog(st, cfg, env, now) {
   if (!st.log.length) text("还没有记录", 193, 150, 10, P.muted, { align: "center" });
 }
 
+function drawBag(st, cfg) {
+  var sale = st.sale;
+  if (sale) {
+    card(8, 120, W - 16, 164);
+    text(sale.key ? itemName(G, sale.key) : "全部库存", W / 2, 156, 15, P.ink, { align: "center", weight: 700 });
+    text(fmt(sale.q) + " 件 · 合计 " + fmt(sale.v) + " 金", W / 2, 180, 12, P.gold, { align: "center" });
+    text("售出后无法撤销", W / 2, 202, 10, P.muted, { align: "center" });
+    btn(22, 225, 96, 30, "取消", "sell_cancel");
+    if (sale.key && sale.q > 1) btn(134, 225, 118, 30, "卖 1 件", "sell_one", fmt(Math.round(sale.v / sale.q)) + " 金");
+    btn(268, 225, 96, 30, "确认卖 " + fmt(sale.q) + " 件", "sell_confirm");
+    return;
+  }
+  var keys = Object.keys(st.bag).filter(function (key) { return st.bag[key].q > 0; }).sort();
+  text("仓库 " + fmt(bagCount(st)) + "/" + cfg.bagCap + " 件 · 估值 " + fmt(bagValue(st)) + " 金", 10, 128, 11, P.ink);
+  btn(W - 90, 112, 82, 21, "全部出售", "sell_all", "", keys.length > 0);
+  if (!keys.length) text("仓库是空的，收获后再来看看", W / 2, 210, 11, P.muted, { align: "center" });
+  pager(st, keys.length, 4, 284);
+  keys.slice(st.page * 4, st.page * 4 + 4).forEach(function (key, i) {
+    var item = st.bag[key], y = 138 + i * 36;
+    card(8, y, W - 16, 32);
+    text(itemName(G, key) + " ×" + item.q, 18, y + 21, 11, P.ink, { weight: 700 });
+    text(fmt(item.v) + " 金", W - 105, y + 21, 11, P.gold, { align: "right" });
+    btn(W - 90, y + 5, 82, 22, "选择出售", "pick_" + key);
+  });
+}
+
 function drawFooter(st, cfg, env, now) {
   var ready = 0;
   for (var i = 0; i < cfg.plotsCap; i++) {
     var p = st.plots[i];
     if (p && plotEnd(p, G, st, env, cfg) <= now) ready++;
   }
-  var bq = bagCount(st), bv = bagValue(st);
-  var bagFullF = bq >= cfg.bagCap;
+  var bq = bagCount(st);
   btn(8, 306, 119, 26, "一键收获", "harvest", ready ? "成熟 " + ready + " 格" : "暂无成熟", ready > 0);
-  btn(133, 306, 119, 26, "出售仓库", "sell", bagFullF ? fmt(bq) + " 件（已满）" : (bq ? fmt(bq) + " 件 / " + fmt(bv) + " 金" : "仓库是空的"), bq > 0);
+  btn(133, 306, 119, 26, "查看仓库", "sell", fmt(bq) + "/" + cfg.bagCap + " 件" + (bq >= cfg.bagCap ? "（已满）" : ""));
   btn(258, 306, 119, 26, "买饲料", "feed", "40 金 / 20 份 · 现有 " + st.feed, st.coins >= 40);
   rect(8, 336, W - 16, 16, P.soft, { r: 4 });
   text(short(st.last_event, 56), 14, 347, 9, P.ink);
@@ -1301,6 +1350,7 @@ function render(st, cfg, env, now) {
   else if (t === "dex") drawDex(st, cfg, env, now);
   else if (t === "ach") drawAch(st, cfg, env, now);
   else if (t === "log") drawLog(st, cfg, env, now);
+  else if (t === "bag") drawBag(st, cfg);
   else drawFarm(st, cfg, env, now);
   drawFooter(st, cfg, env, now);
   return { height: H, nodes: N };
@@ -1390,7 +1440,7 @@ function output(st, input, cfg, env, now) {
            (deliverable ? "有 " + deliverable + " 张订单可以交付，比直接出售更划算" : "作物按真实时间生长，关掉岛仔也在长；下次回来一并结算")),
     actions: [
       { id: "harvest", label: "一键收获" },
-      { id: "sell", label: "出售仓库" },
+      { id: "sell", label: "查看仓库" },
       { id: "feed", label: "买饲料" }
     ]
   };
@@ -1419,6 +1469,7 @@ function prepare(input) {
   var cfg = configOf(set, st, input, now);
   var env = envOf(st, cfg, input, now);
   settle(st, cfg, env, now);
+  if (st.sale && !(st.sale.until > now)) delete st.sale;
   return { st: st, cfg: cfg, env: env, now: now, set: set };
 }
 function refresh(input) {
@@ -1431,6 +1482,7 @@ function action(input) {
   var id = str(a.id || "");
   /* 工坊子标签 */
   if (id === "shop_up" || id === "shop_animal") {
+    delete c.st.sale;
     c.st.shop_tab = id === "shop_animal" ? "animal" : "up";
     c.st.page = 0;
     c.st.tab = "shop";
