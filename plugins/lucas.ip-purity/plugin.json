@@ -1,0 +1,71 @@
+{
+  "id": "lucas.ip-purity",
+  "name": "IP 纯净度",
+  "titleAccent": "纯净度",
+  "author": "Lucas",
+  "version": "1.0.0",
+  "api": 1,
+  "runtime": "js",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "status",
+  "capabilities": [
+    "status.page",
+    "island.pinned",
+    "timer",
+    "storage",
+    "action"
+  ],
+  "dataVersion": 1,
+  "permissions": {
+    "source.read": "loopback",
+    "source.write": "loopback"
+  },
+  "refreshSeconds": 60,
+  "settings": [],
+  "statusLayout": {
+    "components": [
+      {
+        "type": "state"
+      },
+      {
+        "type": "progress",
+        "variant": "bar"
+      },
+      {
+        "type": "summary"
+      },
+      {
+        "type": "metrics",
+        "columns": 2
+      },
+      {
+        "type": "badge"
+      },
+      {
+        "type": "text"
+      },
+      {
+        "type": "actions"
+      }
+    ],
+    "style": {
+      "accent": "#3FA46A",
+      "density": "compact",
+      "surface": "card",
+      "icon": "cloud"
+    }
+  },
+  "loopbackDefaultUrl": "http://127.0.0.1:18767/info",
+  "writeSources": [
+    {
+      "key": "test_proxy",
+      "path": "/test"
+    },
+    {
+      "key": "test_direct",
+      "path": "/test-direct"
+    }
+  ],
+  "loopbackBearer": true
+}
