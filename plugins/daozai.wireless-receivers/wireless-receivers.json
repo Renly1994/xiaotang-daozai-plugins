@@ -1,7 +1,7 @@
 {
   "id": "daozai.wireless-receivers",
   "api_version": 2,
-  "version": "1.5.27",
+  "version": "1.5.28",
   "receivers": [
     {
       "vid": "1956",
@@ -1638,6 +1638,11 @@
       "vid": "3554",
       "pid": "FC03",
       "name": "CX 2.4G 键鼠共用接收器"
+    },
+    {
+      "vid": "258A",
+      "pid": "0138",
+      "name": "SINO WEALTH 2.4G 鼠标接收器"
     }
   ]
 }
