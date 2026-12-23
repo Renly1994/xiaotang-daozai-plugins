@@ -1,7 +1,7 @@
 {
   "id": "daozai.wireless-receivers",
   "api_version": 2,
-  "version": "1.5.25",
+  "version": "1.5.27",
   "receivers": [
     {
       "vid": "1956",
@@ -1608,6 +1608,36 @@
       "vid": "20BC",
       "pid": "5191",
       "name": "北通鲲鹏 20 精英手柄 2.4G 接收器"
+    },
+    {
+      "vid": "20BC",
+      "pid": "5162",
+      "name": "北通盘古 BTP-PG01A 2.4G 接收器"
+    },
+    {
+      "vid": "24AE",
+      "pid": "1418",
+      "name": "雷柏 8K Nano 2.4G 接收器"
+    },
+    {
+      "vid": "17EF",
+      "pid": "60EE",
+      "name": "ThinkPad TrackPoint Keyboard II 2.4G 接收器"
+    },
+    {
+      "vid": "3554",
+      "pid": "F575",
+      "name": "GravaStar Mercury 系列 2.4G 接收器"
+    },
+    {
+      "vid": "24AE",
+      "pid": "1473",
+      "name": "雷柏 VT9 MAX 大师版 V2 2.4G 鼠标接收器"
+    },
+    {
+      "vid": "3554",
+      "pid": "FC03",
+      "name": "CX 2.4G 键鼠共用接收器"
     }
   ]
 }
