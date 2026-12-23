@@ -1,0 +1,55 @@
+{
+  "id": "juchen.island-farm",
+  "name": "岛上放置：岛仔农场",
+  "titleAccent": "岛仔农场",
+  "author": "juchen",
+  "version": "1.0.0",
+  "api": 1,
+  "runtime": "js",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "status",
+  "capabilities": [
+    "status.page",
+    "status.canvas",
+    "action",
+    "settings",
+    "storage",
+    "timer",
+    "island.pinned",
+    "notice"
+  ],
+  "dataVersion": 1,
+  "permissions": {},
+  "settings": [
+    {
+      "key": "farm_name",
+      "label": "农场名字",
+      "type": "text",
+      "default": "我的农场"
+    },
+    {
+      "key": "notify",
+      "label": "成熟 / 出锅 / 成就提醒",
+      "type": "switch",
+      "default": "true"
+    }
+  ],
+  "refreshSeconds": 60,
+  "statusLayout": {
+    "components": [
+      { "type": "canvas" }
+    ],
+    "style": {
+      "accent": "#5E9E57",
+      "density": "compact",
+      "surface": "card",
+      "emphasis": "normal",
+      "icon": "cup"
+    }
+  },
+  "navigationIcon": {
+    "path": "M12 4C7 4 4 8 4 13C4 17 7 20 11 20C12 17 12 14 14 11C16 8 19 7 21 7C21 4 16 4 12 4Z M5 20C8 15 12 11 17 8",
+    "background": "#5E9E57"
+  }
+}
