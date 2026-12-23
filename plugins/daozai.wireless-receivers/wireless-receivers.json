@@ -1,7 +1,7 @@
 {
   "id": "daozai.wireless-receivers",
   "api_version": 2,
-  "version": "1.5.26",
+  "version": "1.5.27",
   "receivers": [
     {
       "vid": "1956",
@@ -1628,6 +1628,16 @@
       "vid": "3554",
       "pid": "F575",
       "name": "GravaStar Mercury 系列 2.4G 接收器"
+    },
+    {
+      "vid": "24AE",
+      "pid": "1473",
+      "name": "雷柏 VT9 MAX 大师版 V2 2.4G 鼠标接收器"
+    },
+    {
+      "vid": "3554",
+      "pid": "FC03",
+      "name": "CX 2.4G 键鼠共用接收器"
     }
   ]
 }
