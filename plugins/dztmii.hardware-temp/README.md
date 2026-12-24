@@ -25,7 +25,7 @@
 **安全部署位置**：桥接程序部署在管理员保护目录 `%ProgramData%\HardwareTempBridge`（即 `C:\ProgramData\HardwareTempBridge`），**不放在桌面等普通用户可写目录**，避免低权限进程替换 EXE/DLL 后被管理员权限加载导致提权风险。脚本会先用全新 DACL 锁定该目录本身：关闭继承、移除原有全部授权（不残留任何其他显式写入权限），只保留 Administrators / SYSTEM 完全控制与普通 Users 只读执行，属主设为 Administrators，并对每个写入的托管文件与子目录逐个复核 ACL。
 
 1. 把下方第 4 节「C# 源码」整段保存为文件 `TempBridge.cs`（保存到当前用户桌面，例如 `%USERPROFILE%\Desktop\TempBridge.cs`）。
-2. **右键开始菜单选择「终端(管理员)」或「Windows PowerShell(管理员)」**，运行下面这段脚本（纯 ASCII 文本，无 BOM 依赖，在 Windows PowerShell 5.1 与 PowerShell 7 中行为一致）。脚本按顺序执行：检查管理员身份 → 检查部署目录及其上级路径是否存在重解析点（符号链接 / 联接点）、桌面是否存在 `TempBridge.cs` → 在 `%ProgramData%` 下新建**独立且 ACL 锁定的暂存目录**，在其中下载官方 LibreHardwareMonitor v0.9.6、复制源码并编译 `TempBridge.exe`，并对暂存目录内全部文件与子目录逐个重置并复核 ACL → 全部通过后，先检查部署目录内待替换的托管目标（含子项）无重解析点，再锁定部署目录 DACL，**只替换本插件托管的文件（LibreHardwareMonitor 包内文件与 `TempBridge.exe` / `TempBridge.cs`），不清空目录、不删除或改动目录中的无关文件** → 最后自动清理暂存目录。**如果缺少源码、下载失败、编译失败或 ACL 校验不通过，脚本会在触碰原有安装前停止并清理暂存目录，原安装完整保留，且全程不会启动桥接。**
+2. **右键开始菜单选择「终端(管理员)」或「Windows PowerShell(管理员)」**，运行下面这段脚本（纯 ASCII 文本，无 BOM 依赖，在 Windows PowerShell 5.1 与 PowerShell 7 中行为一致）。脚本按顺序执行：检查管理员身份 → 检查部署目录及其上级路径是否存在重解析点（符号链接 / 联接点）、桌面是否存在 `TempBridge.cs` → 在 `%ProgramData%` 下新建**独立且 ACL 锁定的暂存目录**，在其中下载官方 LibreHardwareMonitor v0.9.6、复制源码并编译 `TempBridge.exe`，并对暂存目录内全部文件与子目录逐个重置并复核 ACL → 全部通过后，先检查部署目录内待替换的托管目标（含子项）以及运行时日志 `bridge.log` 的安全性（日志路径若已是目录或重解析点会直接拒绝），再锁定部署目录 DACL，**只替换本插件托管的文件（LibreHardwareMonitor 包内文件与 `TempBridge.exe` / `TempBridge.cs`），不清空目录、不删除或改动目录中的无关文件** → 最后把运行时日志 `bridge.log` 重建为锁定 ACL 的全新普通文件（仅 Administrators/SYSTEM 可写、Users 只读，消除旧文件宽松权限或多余硬链接的风险）并自动清理暂存目录。**如果缺少源码、下载失败、编译失败、目标重解析点或 ACL 等暂存/预检不通过，脚本会在触碰原有安装前停止并清理暂存目录，此时原安装完整保留；正式替换阶段仅按清单逐文件覆盖托管文件。脚本全程不会启动桥接。**
 
 ```powershell
 $ErrorActionPreference = 'Stop'
@@ -214,6 +214,19 @@ try {
         }
     }
 
+    # Runtime log target pre-check (bridge appends to bridge.log at startup):
+    # reject a directory (non-regular file) or any reparse point BEFORE touching the live install.
+    $logDest = Join-Path $dir 'bridge.log'
+    $logItem = Get-Item -LiteralPath $logDest -Force -ErrorAction SilentlyContinue
+    if ($null -ne $logItem) {
+        if ($logItem.PSIsContainer) {
+            throw "Log path $logDest is a directory (non-regular file); refusing to deploy. Existing installation was left unchanged."
+        }
+        if (($logItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Log path $logDest is a reparse point (symlink / junction); refusing to deploy. Existing installation was left unchanged."
+        }
+    }
+
     # 4) Apply: lock the install directory DACL (never wipe its contents), then copy ONLY managed files
     #    (everything present in verified staging = LHM package files + TempBridge.exe + TempBridge.cs).
     #    Unrelated files placed in $dir by the user are never deleted or modified.
@@ -245,6 +258,18 @@ try {
         }
         $replacedFileCount++
     }
+
+    # Runtime log file: remove the old directory entry (verified above as non-reparse regular file; File.Delete
+    # removes only the link itself, never a hardlink's other targets) and create a fresh log file protected by
+    # the locked DACL, so an old loose ACL or extra link cannot redirect admin log writes.
+    if (Test-Path -LiteralPath $logDest) {
+        [System.IO.File]::Delete($logDest)
+    }
+    [System.IO.File]::WriteAllBytes($logDest, (New-Object byte[] 0))
+    Set-LockedAcl -Path $logDest -IsDir:$false
+    if (-not (Test-SafeAcl -Path $logDest -IsDir:$false)) {
+        throw "Final ACL of $logDest is not 'Administrators/SYSTEM writable, Users read+execute only'. Do not run the bridge."
+    }
 } finally {
     if (Test-Path -LiteralPath $stageDir) {
         Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue
@@ -256,7 +281,7 @@ Write-Host "Bridge updated in $dir ($replacedFileCount managed files installed/v
 Write-Host "Next: start TempBridge.exe from an elevated PowerShell as described in README (Start / stop manually)." -ForegroundColor Green
 ```
 
-**校验失败时请勿运行桥接**：若脚本报错并中止（例如 `Final ACL of ... is not ...` 或 `Reparse point found` / `is a reparse point`），说明目录权限或路径被额外修改、或安全软件拦截了 ACL 设置，请不要用任何方式启动该目录下的 `TempBridge.exe`。可按提示用 `icacls "%ProgramData%\HardwareTempBridge"` 排查，或删除该目录后重新运行本脚本（重装走同一套重置与复核流程）。
+**校验失败时请勿运行桥接**：若脚本报错并中止（例如 `Final ACL of ... is not ...`、`Reparse point found`、`is a reparse point` 或 `Log path ... is a directory`），说明目录或日志路径的权限/类型不安全、被重解析点重定向或安全软件拦截了 ACL 设置，请不要用任何方式启动该目录下的 `TempBridge.exe`。可按提示用 `icacls "%ProgramData%\HardwareTempBridge"` 排查，或删除该目录后重新运行本脚本（重装走同一套暂存与复核流程）。
 
 **普通用户写入应失败的验证（安装或重装后，普通非管理员 PowerShell 中执行）**：结果应为「已拒绝写入」，且目录中不会生成 `write-test.txt`，已部署的 EXE 仍可被读取/执行：
 ```powershell
@@ -297,7 +322,7 @@ Test-Path -LiteralPath (Join-Path $p 'TempBridge.exe')
 
 #### 4. 桥接源码（TempBridge.cs，MIT 许可）
 
-该源码即上文编译脚本的输入文件，仅做传感器读取与本机 HTTP 回环应答，无外部网络请求（仅在自身目录写一份传感器名称调试日志 `bridge.log`）。
+该源码即上文编译脚本的输入文件，仅做传感器读取与本机 HTTP 回环应答，无外部网络请求（仅在自身目录向已受 ACL 保护的日志文件 `bridge.log` 追加运行日志）。
 
 ```csharp
 using System;
