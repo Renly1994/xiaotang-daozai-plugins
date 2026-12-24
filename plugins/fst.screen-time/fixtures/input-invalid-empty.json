@@ -1,0 +1,18 @@
+{
+  "sources": {
+    "default": {
+      "status": "ready",
+      "text": "{}"
+    }
+  },
+  "now": 1798095600000,
+  "settings": {
+    "goal_hours": "8",
+    "break_minutes": "60",
+    "work_start": "09:00",
+    "work_end": "18:00",
+    "distract_minutes": "15",
+    "switch_limit": "40"
+  },
+  "storage": {}
+}
