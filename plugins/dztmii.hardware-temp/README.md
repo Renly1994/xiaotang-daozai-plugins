@@ -4,7 +4,7 @@
 在状态详情页查看 CPU 与显卡温度、趋势与超温提醒。
 也能把实时温度挂在灵动岛常驻位随时瞟一眼，支持自定义告警温度、累计峰值清零和「静音 60 分」免打扰按钮；岛收起时常驻位显示 `CPU` / `GPU` 标识和按温度高低变色的温度数字（低温冰蓝、舒适翠绿、偏热黄橙、高温红）。
 
-> **参考值与缺失说明**：插件展示的温度均为传感器参考读数，可能因硬件型号与传感器标定存在误差。详情页显示「未知」或「--」表示**没有读到有效的核心温度**（如显卡仅有热点或显存温度传感器、或硬件暂不受支持），**不代表该硬件温度正常**；样本超过 120 秒未更新会标记为「已过期」，过期数据不更新峰值、趋势，也不触发超温告警。
+> **参考值与缺失说明**：插件展示的温度均为传感器参考读数，可能因硬件型号与传感器标定存在误差。详情页显示「未知」或「--」表示**没有读到有效的核心温度**（如显卡仅有热点或显存温度传感器、或硬件暂不受支持），**不代表该硬件温度正常**；样本超过 120 秒未更新会标记为「已过期」，过期数据不更新峰值、趋势，也不触发超温告警；时间戳早于上次记录的新样本会显示「读数待更新」，不会把更早的旧读数当作当前温度。
 
 ## 启用
 安装后在「设置 → 插件 → 已安装」启用，点插件下方的「授权数据源」确认预填的本机回环地址 `http://127.0.0.1:18123/status` 即可，无需手动输入。
@@ -14,43 +14,206 @@
 ## 来源与范围
 - **权限与读取字段**：仅申请 `source.read: "loopback"`，不访问外网、不声明 `network`。向已授权的 `http://127.0.0.1:18123/status` 发送 HTTP GET，读取字段：`ok`（桥接就绪标志）、`cpu_temp`（CPU 温度 °C）、`gpu_temp`（显卡核心温度 °C，缺失为 `null`）、`cpu_load` / `gpu_load`（CPU / 显卡占用率 %，0–100）、`gpu_name`（所选显卡名称）、`gpu_temp_sensor`（显卡核心温度来源传感器名，如 `GPU Core`）、`ts`（桥接采样 Unix 时间戳）。
 - **传感器与多显卡对应**：桥接基于开源库 LibreHardwareMonitor v0.9.6（MIT 许可）驱动硬件传感器。CPU 兼容 Intel / AMD（排除 Distance to TjMax 干扰项，优先 CPU Package / Tctl·Tdie / Core Max）。显卡兼容 NVIDIA / AMD / Intel（含 Arc 独显）：**严格按同一 GPU 硬件对象配对名称、核心温度与核心负载**；核心温度只接受核心传感器（`GPU Core`、AMD 核心边缘二极管 `GPU Edge` 等），**明确排除热点（Hot Spot / Junction）与显存（Memory）温度**，不会用热点或显存温度冒充核心温度；多显卡均读到核心温度时取核心温度最高的一张卡，其名称、核心温度、核心负载均来自这同一张卡，未读到核心温度时 `gpu_temp` 返回 `null`。
-- **数据有效性校验**：桥接每 2 秒轮询一次；轮询异常时桥接返回 `{"ok":false,"reason":"poll_error"}` 而**不保留旧温度 JSON**。插件端校验 `ts` 新鲜度（有效期 120 秒，拒绝明显未来漂移或无法解析的时间戳）、温度合理范围（0–120°C）与负载范围（0–100%）。无有效新样本时**不续 `expires_at` 有效期、不写峰值/趋势、不发超温告警**，并在详情页明确区分「温度舒适/正常」「部分温度未知」「温度读数未知」「温度数据已过期」与「高温告警」。默认每 10 秒刷新，仅监听本机 `127.0.0.1:18123`。
+- **数据有效性校验**：桥接每 2 秒轮询一次；轮询异常时桥接返回 `{"ok":false,"reason":"poll_error"}` 而**不保留旧温度 JSON**。插件端校验 `ts` 新鲜度（有效期 120 秒，拒绝明显未来漂移或无法解析的时间戳）、温度合理范围（0–120°C）与负载范围（0–100%）。无有效新样本时**不续 `expires_at` 有效期、不写峰值/趋势、不发超温告警**，并在详情页明确区分「温度舒适/正常」「部分温度未知」「温度读数未知」「温度数据已过期」与「高温告警」。
+- **乱序样本与恢复**：若收到的样本 `ts` 早于上次已记录的新样本、且上次记录仍在 120 秒有效期内（例如桥接刚重启或系统时钟被往回校正），该样本**不会作为当前读数展示**（详情页显示「读数待更新」、常驻位显示 `--`），也不写入峰值、趋势或触发告警，`storage.last_ts` 保持为较新的样本；待收到时间戳更新的样本，或上次记录超过 120 秒过期后，自动以新样本重建基准并恢复正常显示。
+- **趋势采样时间**：完全未知（CPU 与 GPU 均无有效读数）的样本不会推进 `last_sample_at` 采样间隔；只有真正把有效读数写入趋势点时才会推进采样时间，避免未知样本挡住随后首个有效样本入库。默认每 10 秒刷新，仅监听本机 `127.0.0.1:18123`。
 
 ### 桥接服务部署与启停
 
 #### 1. 一键准备（管理员 PowerShell 中运行）
 
-**安全部署位置**：桥接程序部署在管理员保护目录 `%ProgramData%\HardwareTempBridge`（即 `C:\ProgramData\HardwareTempBridge`），**不放在桌面等普通用户可写目录**，避免低权限进程替换 EXE/DLL 后被管理员权限加载导致提权风险。首版脚本会将该目录 ACL 设置为「仅 Administrators 与 SYSTEM 完全控制、普通 Users 只读与执行」。
+**安全部署位置**：桥接程序部署在管理员保护目录 `%ProgramData%\HardwareTempBridge`（即 `C:\ProgramData\HardwareTempBridge`），**不放在桌面等普通用户可写目录**，避免低权限进程替换 EXE/DLL 后被管理员权限加载导致提权风险。脚本用全新的 DACL 覆盖该目录：关闭继承、移除原有全部授权（不残留任何其他显式写入权限），只保留 Administrators / SYSTEM 完全控制与普通 Users 只读执行，属主设为 Administrators，并在写入前与部署后分别校验。
 
-1. 把下方第 4 节「C# 源码」整段保存为文件 `TempBridge.cs`（例如先保存到桌面 `%USERPROFILE%\Desktop\TempBridge.cs`）。
-2. **右键开始菜单选择「终端(管理员)」或「Windows PowerShell(管理员)」**，运行下面这段脚本。它会检查当前是否为管理员，然后在该管理员目录中下载官方 LibreHardwareMonitor v0.9.6、收紧目录权限，并用 Windows 自带的 .NET 编译器编译出无窗口后台程序 `TempBridge.exe`（全程无需安装 Visual Studio）：
+1. 把下方第 4 节「C# 源码」整段保存为文件 `TempBridge.cs`（保存到当前用户桌面，例如 `%USERPROFILE%\Desktop\TempBridge.cs`）。
+2. **右键开始菜单选择「终端(管理员)」或「Windows PowerShell(管理员)」**，运行下面这段脚本（纯 ASCII 文本，无 BOM 依赖，在 Windows PowerShell 5.1 与 PowerShell 7 中行为一致）。脚本按顺序执行：检查管理员身份 → 检查部署目录及其上级路径和目录内已有文件是否存在重解析点（符号链接 / 联接点）→ 创建或复用目录并用全新 DACL 锁定、校验 → 清空复用目录中的旧文件（含旧 EXE / DLL）→ 在受保护目录中下载官方 LibreHardwareMonitor v0.9.6、复制 `TempBridge.cs` 并用 Windows 自带 .NET 编译器编译 → 对目录及其中每个文件逐个重置并复核 ACL。**任何一步校验不通过都会立即停止，不会启动桥接。**
 
 ```powershell
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-# 必须以管理员身份运行
+# NOTE: this script is intentionally ASCII-only so it behaves the same in Windows PowerShell 5.1
+# (which treats BOM-less files as ANSI) and PowerShell 7 regardless of how the file was saved.
+
+# 0) Must run as administrator
 $wi = [Security.Principal.WindowsIdentity]::GetCurrent()
 $wp = New-Object Security.Principal.WindowsPrincipal($wi)
 if (-not $wp.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    throw "请右键以管理员身份运行 PowerShell 后再执行本脚本。"
+    throw "Please run this script from an elevated PowerShell (Run as administrator)."
 }
 
 $dir = Join-Path $env:ProgramData 'HardwareTempBridge'
-New-Item -ItemType Directory -Force -Path $dir | Out-Null
-# 收紧目录 ACL：仅管理员组(*S-1-5-32-544)、SYSTEM(*S-1-5-18) 可写，普通用户组(*S-1-5-32-545) 只读执行
-& icacls $dir /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX" | Out-Null
+$adminSid = 'S-1-5-32-544'    # BUILTIN\Administrators: one of the only two writers
+$systemSid = 'S-1-5-18'       # NT AUTHORITY\SYSTEM: the other writer
+$usersSid = 'S-1-5-32-545'    # BUILTIN\Users: read and execute only
 
+# Resolve the owner of an object to its SID
+function Get-OwnerSid([string]$Path) {
+    $a = Get-Acl -LiteralPath $Path
+    return (New-Object System.Security.Principal.NTAccount($a.Owner)).Translate([System.Security.Principal.SecurityIdentifier]).Value
+}
+
+# Strict ACL check: owner must be Administrators or SYSTEM; the ONLY allowed entries are
+# Administrators/SYSTEM FullControl and Users ReadAndExecute; no other principals, no deny entries,
+# no broader rights; directories must have inheritance disabled and explicit CI|OI, no propagation flags.
+function Test-SafeAcl {
+    param([string]$Path, [switch]$IsDir)
+
+    $acl = Get-Acl -LiteralPath $Path
+    if ($IsDir -and (-not $acl.AreAccessRulesProtected)) { return $false }
+    if (@($adminSid, $systemSid) -notcontains (Get-OwnerSid $Path)) { return $false }
+
+    $allow = [System.Security.AccessControl.AccessControlType]::Allow
+    # Ignore the Synchronize bit (.NET appends it automatically when creating an ACE; it grants nothing extra)
+    $syncBit = [int][System.Security.AccessControl.FileSystemRights]::Synchronize
+    $fullBits = ([int][System.Security.AccessControl.FileSystemRights]::FullControl) -band (-bnot $syncBit)
+    $rxBits = ([int][System.Security.AccessControl.FileSystemRights]::ReadAndExecute) -band (-bnot $syncBit)
+    $wantInh = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
+    $noProp = [System.Security.AccessControl.PropagationFlags]::None
+
+    $sawAdmin = $false
+    foreach ($r in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+        if ($r.AccessControlType -ne $allow) { return $false }
+        $sid = $r.IdentityReference.Value
+        $bits = ([int]$r.FileSystemRights) -band (-bnot $syncBit)
+        if ($sid -eq $adminSid -or $sid -eq $systemSid) {
+            if ($bits -ne $fullBits) { return $false }
+            if (-not $r.IsInherited) { $sawAdmin = $true }
+        } elseif ($sid -eq $usersSid) {
+            if ($bits -ne $rxBits) { return $false }
+        } else {
+            return $false
+        }
+        if ($IsDir -and (-not $r.IsInherited)) {
+            if ($r.InheritanceFlags -ne $wantInh -or $r.PropagationFlags -ne $noProp) { return $false }
+        }
+    }
+    return $sawAdmin
+}
+
+# Overwrite the DACL with a brand new one: no inheritance from the parent, all old explicit grants
+# dropped, only the three principals above; owner set to Administrators.
+function Set-LockedAcl {
+    param([string]$Path, [switch]$IsDir)
+
+    $admins = New-Object System.Security.Principal.SecurityIdentifier($adminSid)
+    $system = New-Object System.Security.Principal.SecurityIdentifier($systemSid)
+    $users = New-Object System.Security.Principal.SecurityIdentifier($usersSid)
+    $allow = [System.Security.AccessControl.AccessControlType]::Allow
+
+    if ($IsDir) {
+        $acl = New-Object System.Security.AccessControl.DirectorySecurity
+        $inh = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
+        $prop = [System.Security.AccessControl.PropagationFlags]::None
+        $acl.SetOwner($admins)
+        $acl.SetAccessRuleProtection($true, $false)
+        $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($admins, [System.Security.AccessControl.FileSystemRights]::FullControl, $inh, $prop, $allow)))
+        $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($system, [System.Security.AccessControl.FileSystemRights]::FullControl, $inh, $prop, $allow)))
+        $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($users, [System.Security.AccessControl.FileSystemRights]::ReadAndExecute, $inh, $prop, $allow)))
+    } else {
+        $acl = New-Object System.Security.AccessControl.FileSecurity
+        $acl.SetOwner($admins)
+        $acl.SetAccessRuleProtection($true, $false)
+        $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($admins, [System.Security.AccessControl.FileSystemRights]::FullControl, $allow)))
+        $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($system, [System.Security.AccessControl.FileSystemRights]::FullControl, $allow)))
+        $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($users, [System.Security.AccessControl.FileSystemRights]::ReadAndExecute, $allow)))
+    }
+    Set-Acl -LiteralPath $Path -AclObject $acl
+}
+
+# 1) Reparse point check: the deploy dir and every existing ancestor must not be a symlink / junction
+$probe = $dir
+while ($probe) {
+    if (Test-Path -LiteralPath $probe) {
+        $attr = [System.IO.File]::GetAttributes($probe)
+        if (($attr -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Path $probe is a reparse point (symlink / junction); refusing to deploy so the target cannot be redirected. Nothing was written. Remove it and retry."
+        }
+    }
+    $parent = Split-Path -Parent $probe
+    if (-not $parent -or $parent -eq $probe) { break }
+    $probe = $parent
+}
+
+# 2) Create the directory, or reuse an existing one (its ACL is reset and old contents wiped below)
+if (Test-Path -LiteralPath $dir) {
+    if (-not (Test-Path -LiteralPath $dir -PathType Container)) { throw "$dir exists but is not a directory; stopping." }
+} else {
+    [void][System.IO.Directory]::CreateDirectory($dir)
+}
+
+# 3) BEFORE writing any file: reset the directory DACL (drops all old explicit grants, disables inheritance)
+#    and verify the final ACL; stop immediately if it is not exactly what we want.
+Set-LockedAcl -Path $dir -IsDir
+if (-not (Test-SafeAcl -Path $dir -IsDir)) {
+    throw "Final ACL of $dir is not 'Administrators/SYSTEM writable, Users read+execute only'. Deployment stopped, nothing was written, do not run the bridge. Inspect with: icacls `"$dir`""
+}
+
+# 4) Reused directory: wipe all old contents (old EXE / DLL / subdirectories); stop on any reparse point
+foreach ($item in @(Get-ChildItem -LiteralPath $dir -Force)) {
+    if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Reparse point found: $($item.FullName). Deployment stopped, do not run the bridge."
+    }
+    Remove-Item -LiteralPath $item.FullName -Recurse -Force
+}
+
+# 5) Inside the protected directory: download official LibreHardwareMonitor v0.9.6, copy TempBridge.cs, compile
+$srcCs = Join-Path ([Environment]::GetFolderPath('Desktop')) 'TempBridge.cs'
+if (-not (Test-Path -LiteralPath $srcCs -PathType Leaf)) {
+    throw "TempBridge.cs not found on the current user's Desktop ($srcCs). Save the C# source from section 4 as Desktop\TempBridge.cs and rerun."
+}
 $zip = Join-Path $dir 'lhm.zip'
 Invoke-WebRequest -Uri "https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases/download/v0.9.6/LibreHardwareMonitor.zip" -OutFile $zip
 Expand-Archive -Path $zip -DestinationPath $dir -Force
-Remove-Item $zip -Force
-Copy-Item "$env:USERPROFILE\Desktop\TempBridge.cs" (Join-Path $dir 'TempBridge.cs') -Force
+Remove-Item -LiteralPath $zip -Force
+Copy-Item -LiteralPath $srcCs -Destination (Join-Path $dir 'TempBridge.cs') -Force
 
-$csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-& $csc /nologo /target:winexe /out:"$dir\TempBridge.exe" /r:"$dir\LibreHardwareMonitorLib.dll" "$dir\TempBridge.cs"
-if ($LASTEXITCODE -ne 0) { throw "编译失败，请确认 .NET Framework 4.x 环境正常" }
-Write-Host "桥接程序已部署到受保护目录：$dir\TempBridge.exe" -ForegroundColor Green
+$csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+$exePath = Join-Path $dir 'TempBridge.exe'
+& $csc /nologo /target:winexe "/out:$exePath" "/r:$dir\LibreHardwareMonitorLib.dll" "$dir\TempBridge.cs"
+if ($LASTEXITCODE -ne 0) {
+    Remove-Item -LiteralPath $exePath -Force -ErrorAction SilentlyContinue
+    throw "Compilation failed; removed any TempBridge.exe. Make sure .NET Framework 4.x is available and rerun."
+}
+
+# 6) Post-deploy recheck: reset and verify the ACL of the directory and EVERY child (new TempBridge.exe,
+#    all extracted DLLs, subdirectories), rejecting any reparse point.
+$all = @(Get-ChildItem -LiteralPath $dir -Recurse -Force)
+$bad = New-Object System.Collections.ArrayList
+if (-not (Test-SafeAcl -Path $dir -IsDir)) { [void]$bad.Add($dir) }
+foreach ($item in $all) {
+    if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        [void]$bad.Add($item.FullName + " (reparse point)")
+        continue
+    }
+    try {
+        Set-LockedAcl -Path $item.FullName -IsDir:$item.PSIsContainer
+    } catch {
+        [void]$bad.Add($item.FullName + " (" + $_.Exception.Message + ")")
+        continue
+    }
+    if (-not (Test-SafeAcl -Path $item.FullName -IsDir:$item.PSIsContainer)) { [void]$bad.Add($item.FullName) }
+}
+if ($bad.Count -gt 0) {
+    Remove-Item -LiteralPath $exePath -Force -ErrorAction SilentlyContinue
+    throw ("ACL verification failed for these objects; removed TempBridge.exe and stopped. Do not run the bridge: " + ($bad -join '; '))
+}
+
+Write-Host "Bridge deployed to the protected directory and passed the ACL check: $exePath" -ForegroundColor Green
+Write-Host "Next: start TempBridge.exe from an elevated PowerShell as described in README (Start / stop manually)." -ForegroundColor Green
+```
+
+**校验失败时请勿运行桥接**：若脚本报错并中止（例如 `Final ACL of ... is not ...` 或 `Reparse point found` / `is a reparse point`），说明目录权限或路径被额外修改、或安全软件拦截了 ACL 设置，请不要用任何方式启动该目录下的 `TempBridge.exe`。可按提示用 `icacls "%ProgramData%\HardwareTempBridge"` 排查，或删除该目录后重新运行本脚本（重装走同一套重置与复核流程）。
+
+**普通用户写入应失败的验证（安装或重装后，普通非管理员 PowerShell 中执行）**：结果应为「已拒绝写入」，且目录中不会生成 `write-test.txt`，已部署的 EXE 仍可被读取/执行：
+```powershell
+$p = Join-Path $env:ProgramData 'HardwareTempBridge'
+try {
+    Set-Content -LiteralPath (Join-Path $p 'write-test.txt') -Value 'x' -ErrorAction Stop
+    '写入成功（异常！请勿运行桥接并复查 ACL）'
+} catch {
+    '已拒绝写入（符合预期）：' + $_.Exception.Message
+}
+Test-Path -LiteralPath (Join-Path $p 'TempBridge.exe')
 ```
 
 #### 2. 手动启动与手动停止（首版推荐方式）
@@ -68,14 +231,15 @@ Write-Host "桥接程序已部署到受保护目录：$dir\TempBridge.exe" -Fore
   Stop-Process -Name TempBridge -Force -ErrorAction SilentlyContinue
   ```
   停止后岛仔插件会自动进入「温度探针未连接」离线状态；重新启动桥接并授权后，收到新鲜样本即自动恢复，无需重启岛仔。
-- **更新方式**：后续更新桥接代码时，在管理员 PowerShell 中先停止旧桥接进程，再重新执行第 1 节脚本编译覆盖 `$dir` 内文件并启动；请勿在普通权限下修改 `$dir` 中的 EXE、DLL 或脚本（ACL 也已阻止普通用户写入）。
+- **更新方式**：后续更新桥接代码时，在管理员 PowerShell 中先停止旧桥接进程，再重新执行第 1 节脚本（脚本会重新用全新 DACL 覆盖目录、清空旧文件、重新下载编译并逐个复核 ACL）；请勿在普通权限下修改 `$dir` 中的 EXE、DLL 或脚本（ACL 已阻止普通用户写入）。
 
 #### 3. 桥接接口安全限制说明
 
 - 仅绑定 IPv4 回环地址 `127.0.0.1:18123`，局域网其他机器无法访问。
 - 严格限制 **GET 方法**与**精确路径 `/status`、`/health`**：其他方法返回 `405`，其他路径（含带查询串或非 `/health` 前缀路径）返回 `404`，且**绝不返回传感器温度数据**（错误响应仅返回固定错误码 JSON）。
 - **校验本机 Host 头**：仅接受 `Host: 127.0.0.1[:18123]` 或 `localhost[:18123]`，缺失或非法 Host 返回 `403`（防止网页 DNS rebinding 读取本机温度）。
-- **限制并发**：通过信号量限制同时在处理的连接数最多为 8，并使用固定工作线程池与读写超时（1.5 秒），防止本地恶意或异常进程耗尽线程；请求读取大小上限 4KB。
+- **完整请求头与大小限制**：只处理以空行（`\r\n\r\n`）完整结束、且总长不超过 4KB 的请求头；若连接中断、超时或超过 4KB 仍未收到完整请求头，直接返回 `400`/`431` 固定错误码 JSON 并断开，**不解析、不处理任何部分请求，也不返回传感器数据**。
+- **限制并发**：通过信号量限制同时在处理的连接数最多为 8（超出直接返回 `429`），使用固定工作线程池与读写超时（1.5 秒），防止本地恶意或异常进程耗尽线程。
 
 #### 4. 桥接源码（TempBridge.cs，MIT 许可）
 
@@ -424,14 +588,26 @@ namespace HardwareTempBridge
                     ns.ReadTimeout = 1500;
                     ns.WriteTimeout = 1500;
 
+                    // 只接受「完整且不超过 4KB」的请求头：未读到 CRLFCRLF 结束符（连接中断/超时/超限）一律拒绝，
+                    // 绝不解析或处理部分请求，也不返回传感器数据
+                    const int MaxHeaderBytes = 4096;
                     var ms = new MemoryStream();
                     byte[] buf = new byte[1024];
                     long deadline = Environment.TickCount + 2000;
                     bool gotHeaders = false;
-                    while (Environment.TickCount < deadline && ms.Length < 4096)
+                    bool overflow = false;
+                    while (!gotHeaders)
                     {
+                        if (ms.Length >= MaxHeaderBytes)
+                        {
+                            overflow = true;
+                            break;
+                        }
+                        if (Environment.TickCount >= deadline) break;
+                        int room = MaxHeaderBytes - (int)ms.Length;
+                        int want = Math.Min(buf.Length, room);
                         int read = 0;
-                        try { read = ns.Read(buf, 0, buf.Length); } catch { break; }
+                        try { read = ns.Read(buf, 0, want); } catch { break; }
                         if (read <= 0) break;
                         ms.Write(buf, 0, read);
                         byte[] cur = ms.GetBuffer();
@@ -444,7 +620,12 @@ namespace HardwareTempBridge
                                 break;
                             }
                         }
-                        if (gotHeaders) break;
+                    }
+
+                    if (!gotHeaders)
+                    {
+                        RejectAndDrain(ns, client, overflow ? 431 : 400, overflow ? "{\"error\":\"headers_too_large\"}" : "{\"error\":\"bad_request\"}");
+                        return;
                     }
 
                     string req = Encoding.ASCII.GetString(ms.GetBuffer(), 0, (int)ms.Length);
@@ -454,13 +635,24 @@ namespace HardwareTempBridge
                     if (lines.Length > 0)
                     {
                         string[] first = lines[0].Split(' ');
-                        if (first.Length >= 2) { method = first[0]; target = first[1]; }
+                        if (first.Length == 3 && first[2].StartsWith("HTTP/") && first[1].StartsWith("/"))
+                        {
+                            method = first[0];
+                            target = first[1];
+                        }
+                    }
+
+                    // 0) 请求行必须完整合法（方法 + 以 / 开头的路径 + HTTP 版本）
+                    if (method.Length == 0 || target.Length == 0)
+                    {
+                        RejectAndDrain(ns, client, 400, "{\"error\":\"bad_request\"}");
+                        return;
                     }
 
                     // 1) 严格限定 GET 方法
                     if (method != "GET")
                     {
-                        WriteResponse(ns, 405, "{\"error\":\"method_not_allowed\"}");
+                        RejectAndDrain(ns, client, 405, "{\"error\":\"method_not_allowed\"}");
                         return;
                     }
 
@@ -469,7 +661,7 @@ namespace HardwareTempBridge
                     bool isStatus = target == "/status";
                     if (!isHealth && !isStatus)
                     {
-                        WriteResponse(ns, 404, "{\"error\":\"not_found\"}");
+                        RejectAndDrain(ns, client, 404, "{\"error\":\"not_found\"}");
                         return;
                     }
 
@@ -488,7 +680,7 @@ namespace HardwareTempBridge
                     }
                     if (!IsAllowedHost(hostVal))
                     {
-                        WriteResponse(ns, 403, "{\"error\":\"forbidden_host\"}");
+                        RejectAndDrain(ns, client, 403, "{\"error\":\"forbidden_host\"}");
                         return;
                     }
 
@@ -508,10 +700,43 @@ namespace HardwareTempBridge
             catch { }
         }
 
+        // 拒绝响应：先写完固定错误 JSON，再半关闭发送并向客户端方向短暂排空未读字节，
+// 避免因缓冲区残留未读数据触发 RST，导致客户端收不到 400/403/404/405/431 响应
+        private static void RejectAndDrain(NetworkStream ns, TcpClient client, int status, string body)
+        {
+            try { WriteResponse(ns, status, body); } catch { }
+            try
+            {
+                Socket sock = client.Client;
+                sock.Shutdown(SocketShutdown.Send);
+                sock.ReceiveTimeout = 200;
+                byte[] drain = new byte[2048];
+                long until = Environment.TickCount + 500;
+                while (Environment.TickCount < until)
+                {
+                    int n;
+                    try { n = sock.Receive(drain); } catch { break; }
+                    if (n <= 0) break;
+                }
+            }
+            catch { }
+        }
+
         private static void WriteResponse(Stream ns, int status, string body)
         {
             byte[] bodyBytes = Encoding.UTF8.GetBytes(body);
-            string reason = status == 200 ? "OK" : (status == 404 ? "Not Found" : (status == 405 ? "Method Not Allowed" : (status == 403 ? "Forbidden" : "Too Many Requests")));
+            string reason;
+            switch (status)
+            {
+                case 200: reason = "OK"; break;
+                case 400: reason = "Bad Request"; break;
+                case 403: reason = "Forbidden"; break;
+                case 404: reason = "Not Found"; break;
+                case 405: reason = "Method Not Allowed"; break;
+                case 429: reason = "Too Many Requests"; break;
+                case 431: reason = "Request Header Fields Too Large"; break;
+                default: reason = "Error"; break;
+            }
             string headers = "HTTP/1.1 " + status + " " + reason + "\r\n" +
                 "Content-Type: application/json; charset=utf-8\r\n" +
                 "Content-Length: " + bodyBytes.Length + "\r\n" +

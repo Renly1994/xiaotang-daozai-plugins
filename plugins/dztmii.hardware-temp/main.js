@@ -235,15 +235,44 @@ function _compute(input, extraMuteUntil) {
         });
     }
 
-    // 有效且新鲜的样本：只有 ts 前进（新样本）时才更新峰值、趋势与告警
-    var isNewSample = rawTs > lastTs;
+    // 乱序样本：时间戳早于上次已记录的新样本，且旧样本仍在 120 秒有效期内（基准未过期）
+    // 不能把更早的旧读数当成当前温度展示，也不写峰值/趋势/告警；等时间戳更新或旧基准过期后自动恢复
+    var baselineStale = lastTs > 0 && (nowSec - lastTs) > STALE_SECONDS;
+    if (rawTs < lastTs && !baselineStale) {
+        var remainSec = Math.max(0, STALE_SECONDS - Math.max(0, nowSec - lastTs));
+        return _buildOutput({
+            state: "idle",
+            label: "读数待更新",
+            summary: "收到的样本时间戳（" + Math.max(0, nowSec - rawTs) + " 秒前）早于上次已记录的新样本，可能桥接刚重启或系统时钟被校正；为避免把更早的读数当成当前温度，本次样本不展示。",
+            alert: "无需手动处理：收到时间戳更新的样本会自动恢复；若桥接时钟确实回退，上次记录约 " + remainSec + " 秒后超出有效期，届时新样本会自动重建基准。",
+            metrics: [
+                { label: "CPU 温度", value: "--（待更新）" },
+                { label: "显卡温度", value: "--（待更新）" },
+                { label: "CPU 峰值", value: cpuPeak > 0 ? _fmtTemp(cpuPeak) : "--" },
+                { label: "显卡峰值", value: gpuPeak > 0 ? _fmtTemp(gpuPeak) : "--" }
+            ],
+            series: chartMetric === "gpu" ? gpuSeries : cpuSeries,
+            seriesLabel: chartMetric === "gpu" ? "显卡温度(°C)" : "CPU温度(°C)",
+            note: refNote + "\n乱序样本不写入峰值、趋势，也不触发超温告警；趋势曲线与峰值保留上次有效数据。",
+            tags: ["样本乱序", "待更新"],
+            observedAt: lastTs,
+            expiresAt: lastTs + STALE_SECONDS,
+            cpuTemp: null,
+            gpuTemp: null,
+            storage: st0
+        });
+    }
+
+    // 有效且新鲜、且不是乱序的样本：只有 ts 前进（新样本）或旧基准已过期后重建基准时才更新峰值、趋势与告警
+    var isNewSample = rawTs !== lastTs;
     var bothMissing = cpuT === null && gpuT === null;
     var partialMissing = (cpuT === null) !== (gpuT === null);
 
     if (isNewSample) {
         if (cpuT !== null && cpuT > cpuPeak) cpuPeak = cpuT;
         if (gpuT !== null && gpuT > gpuPeak) gpuPeak = gpuT;
-        if (nowMs - lastSampleAt >= SAMPLE_INTERVAL_MS || lastSampleAt === 0) {
+        // 仅在实际写入趋势点时推进采样时间：全未知样本不占位，避免挡住随后首个有效样本
+        if ((cpuT !== null || gpuT !== null) && (nowMs - lastSampleAt >= SAMPLE_INTERVAL_MS || lastSampleAt === 0)) {
             if (cpuT !== null) { cpuSeries.push(Math.round(cpuT * 10) / 10); cpuSeries = cpuSeries.slice(-48); }
             if (gpuT !== null) { gpuSeries.push(Math.round(gpuT * 10) / 10); gpuSeries = gpuSeries.slice(-48); }
             lastSampleAt = nowMs;
