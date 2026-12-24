@@ -341,7 +341,7 @@ function buildStatus(state, settings, model, nowSec, clearFields) {
     const drinks = state.drinks;
     const label = `当前咖啡因约 ${Math.round(model.current)} mg`;
     const summary = statusSummary(model, settings, drinks);
-    const note = "按设定半衰期估算体内残留，仅作作息参考，不代表安全或适合入睡；饮品数值为常见参考，个体代谢差异大，不构成医疗建议。仅统计最近 48 小时、最多 32 条记录。点击饮品立即记录，自定义输入毫克数后按回车。";
+    const note = "按设定半衰期估算体内残留，仅作作息参考，不代表安全或适合入睡；饮品数值为常见参考，个体代谢差异大，不构成医疗建议。仅统计最近 48 小时、最多 32 条记录；已满 32 条时暂不新增，需先撤销或清空。点击饮品立即记录，自定义输入毫克数后按回车。";
     const fields = [
         { key: "drink_name", label: "饮品名（选填）", max: 12 },
         { key: "drink_mg", label: "咖啡因 mg", max: 6 }
@@ -627,12 +627,17 @@ function parseCustomMg(raw) {
 }
 
 function addDrink(state, drink, nowSec) {
+    // 有效记录已满 32 条时拒绝新记录：不写入、不挤掉最早一条，提示先撤销或清空。
+    if (state.drinks.length >= MAX_DRINKS) {
+        state.feedback = { kind: "error", text: `已满 ${MAX_DRINKS} 条 · 未记录，请先撤销`, at: nowSec };
+        return false;
+    }
     state.drinks.push(drink);
     state.drinks.sort((a, b) => a.at - b.at);
-    if (state.drinks.length > MAX_DRINKS) state.drinks = state.drinks.slice(-MAX_DRINKS);
     // 新增记录后，之前清空的备份不再适用，避免撤销时把旧数据和新记录混在一起。
     state.clearedBackup = null;
     state.feedback = { kind: "ok", text: `已记录 ${shortName(drink.name)} ${drink.mg} mg`, at: nowSec };
+    return true;
 }
 
 function action(input) {
@@ -658,13 +663,12 @@ function action(input) {
             state.feedback = { kind: "error", text: "请输入 1–500 的咖啡因毫克数", at: nowSec };
         } else {
             const name = trimText(form.drink_name, 12) || "自定义";
-            addDrink(state, {
+            clearFields = addDrink(state, {
                 id: `c-${nowSec}-${state.drinks.length}`,
                 name,
                 mg,
                 at: nowSec
             }, nowSec);
-            clearFields = true;
         }
     } else if (id === "undo_last") {
         if (state.drinks.length) {
