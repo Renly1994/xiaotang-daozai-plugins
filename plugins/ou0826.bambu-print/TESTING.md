@@ -42,8 +42,12 @@ Get-ChildItem .\fixtures\*.json | ForEach-Object {
 | `upgrade-from-1.0.0` | 1.0.0 实际生成的 storage（层数/温度在 `last.metrics`）+ 桥在但打印机离线 | `offline` · 上次读数与上次温度从旧字段回读 |
 | `bad-api` | `api:2` | `error` · 状态格式不符 |
 | `unconfigured` | 尚未授权 | `idle` · 请授权本机状态桥 |
+| `notice-finish` | 上次 `running`，这次 `FINISH` | 出现 `notice`：`打印完成` · `benchy.3mf · 已完成 100%` |
+| `notice-fail` | 上次 `running`，这次 `FAILED`（2 项 HMS） | 出现 `notice`：`打印失败` · `…，告警 2 项，请在打印机上查看` |
+| `notice-repeat` | 上次已是 `succeeded`，这次还是 `FINISH` | **无** `notice`（不重复打扰） |
+| `notice-old-record` | 1.0.2 的 storage（没有 `state`）+ `FINISH` | **无** `notice`（升级后首次不误报） |
 
-画布检查：用例共 12 个，覆盖机型映射——
+画布检查：覆盖机型映射——
 
 | 用例 | 机型 | 期望图片 |
 | --- | --- | --- |
@@ -57,6 +61,10 @@ Get-ChildItem .\fixtures\*.json | ForEach-Object {
 （`{label, percent, metrics:[{层数/喷嘴/热床}], model, at}`，另带一个 1.0.0 遗留的 `temps` 数字数组）。
 新版字段缺失时会回读 `last.metrics`，所以原位升级后的第一次离线仍能看到层数与温度；
 这些旧值同样只进「上次」区，不会回填当前区。
+
+提醒（`notice`，需岛仔 v0.6.75+ 的 `notice` 能力；0.6.80 上验证）：只在「`running`/`paused` → `succeeded`/`error`」
+的跃迁发一条，`id` 为 `finish-<observed>` / `fail-<observed>`；终态持续刷新不再发；旧记录没有 `state` 时首帧不误报。
+0.6.80 的 `--plugin-test` 下输出会带 `"openPage": true`（宿主声明支持时）。
 
 三种离线都核对过「当前区无旧值 + 历史区两行」：`progress_pct` 与 `metrics` 为空，
 `items` 恰好是「上次读数」（进度 · 层数 · 多久以前）和「上次温度」两项；离线文案不再引用旧的任务状态。

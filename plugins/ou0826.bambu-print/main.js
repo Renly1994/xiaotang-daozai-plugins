@@ -317,7 +317,33 @@ function refresh(input) {
         };
     }
 
-    return {
+    // 打印完成 / 失败：只在「进行中 → 终态」这一次跃迁发岛上提醒（notice）。
+    // 同一轮打印的终态会持续很多次刷新，靠 storage.last.state 判断，避免重复打扰。
+    var prevState = (last && typeof last.state === 'string') ? last.state : '';
+    var notice = null;
+    if ((state === 'succeeded' || state === 'error') &&
+        (prevState === 'running' || prevState === 'paused')) {
+        var who = file || model;
+        var noticeTitle = state === 'succeeded' ? '打印完成' : '打印失败';
+        var noticeBody;
+        if (state === 'succeeded') {
+            noticeBody = who + ' · 已完成' + (percent != null ? ' ' + Math.round(percent) + '%' : '');
+        } else {
+            noticeBody = who + ' · 打印失败' +
+                (printError > 0 ? '（错误码 ' + Math.round(printError) + '）' : '') +
+                (hmsCount > 0 ? '，告警 ' + hmsCount + ' 项' : '') +
+                '，请在打印机上查看';
+        }
+        notice = {
+            id: (state === 'succeeded' ? 'finish-' : 'fail-') + observed,
+            title: noticeTitle,
+            body: cut(noticeBody, 120)
+        };
+        // 岛仔 0.6.80+：点提醒能直接打开本插件的状态页；旧宿主不认这个字段，检测到支持才带。
+        if (input && input.supports_notice_open_page === true) { notice.openPage = true; }
+    }
+
+    var out = {
         status: status,
         canvas: printerCanvas(model, false),
         storage: {
@@ -328,8 +354,11 @@ function refresh(input) {
                 temps: historyTempsText,
                 percent: percent == null ? null : clamp(percent, 0, 100),
                 model: model,
+                state: state,
                 at: observed
             }
         }
     };
+    if (notice) { out.notice = notice; }
+    return out;
 }
