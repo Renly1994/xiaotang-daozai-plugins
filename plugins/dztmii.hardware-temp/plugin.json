@@ -72,5 +72,28 @@
       "type": "switch",
       "default": "true"
     }
-  ]
+  ],
+  "statusLayout": {
+    "components": [
+      {
+        "type": "state"
+      },
+      {
+        "type": "summary"
+      },
+      {
+        "type": "alert"
+      },
+      {
+        "type": "metrics",
+        "columns": 2
+      },
+      {
+        "type": "chart"
+      },
+      {
+        "type": "actions"
+      }
+    ]
+  }
 }
