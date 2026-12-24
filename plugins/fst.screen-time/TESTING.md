@@ -1,63 +1,80 @@
-# 校验与试装步骤（屏幕使用时间 1.4.1）
+# 校验与试装步骤（屏幕使用时间 1.4.2）
 
 ## 1. 本地校验（模拟数据，不需要采集器）
 
-在仓库根目录或插件目录运行，`fixtures/` 下是 10 组模拟输入（今日 / 昨日 / 本周 / 本月 / 摸鱼提醒 / 碎片化提醒 / 切换页 / 含未归类应用 / 旧版 v1 快照 / 旧版 v1 断点快照）：
+在仓库根目录或插件目录运行，`fixtures/` 下是 17 组模拟输入：今日 / 昨日 / 本周 / 本月 / 摸鱼提醒 / 碎片化提醒 / 切换页 / 含未归类应用 / 旧版 v1 快照 / 旧版 v1 断点快照，以及新增的空对象无效数据 / 缺 `generatedAt` / 过期快照 / 非今日快照 / 时间线截断（今日、昨日）/ 自定义归类页地址。
 
 ```powershell
 $island = 'D:/你的目录/daozai.exe'
 $manifest = (Resolve-Path './plugins/fst.screen-time/plugin.json').Path
-& $island --plugin-test $manifest --input ./plugins/fst.screen-time/fixtures/input-v2-today.json
-& $island --plugin-test $manifest --input ./plugins/fst.screen-time/fixtures/input-v2-yesterday.json
-& $island --plugin-test $manifest --input ./plugins/fst.screen-time/fixtures/input-v2-week.json
-& $island --plugin-test $manifest --input ./plugins/fst.screen-time/fixtures/input-v2-month.json
-& $island --plugin-test $manifest --input ./plugins/fst.screen-time/fixtures/input-v2-distract.json
-& $island --plugin-test $manifest --input ./plugins/fst.screen-time/fixtures/input-v2-fragment.json
-& $island --plugin-test $manifest --input ./plugins/fst.screen-time/fixtures/input-v2-switches.json
-& $island --plugin-test $manifest --input ./plugins/fst.screen-time/fixtures/input-v2-unknown.json
-& $island --plugin-test $manifest --input ./plugins/fst.screen-time/fixtures/input.json
-& $island --plugin-test $manifest --input ./plugins/fst.screen-time/fixtures/input-break.json
+Get-ChildItem ./plugins/fst.screen-time/fixtures -Filter *.json | ForEach-Object {
+  & $island --plugin-test $manifest --input $_.FullName
+}
 ```
 
-期望：10 次全部返回码 `0`。不带 `--input` 时同样返回 `0`（未授权状态返回等待画布）。
+期望：17 次全部返回码 `0`（本地实测 17/17）。不带 `--input` 时同样返回 `0`（未授权状态返回等待画布）。
 
-## 2. 启动本机采集器
+关键断言（本地实测结果）：
 
-需要 Windows 与 .NET 11 SDK（或直接从 <https://github.com/fanshuteng01-max/DaozaiScreenTime-collector> 下载发布包）。本目录 `fixtures/collector/` 是采集器源码镜像：
+| 输入 | 画布 / 摘要 | 提醒 |
+|---|---|---|
+| `input-invalid-empty.json`（`{}`） | 数据无效 | 无 |
+| `input-invalid-missing-generated.json` | 数据无效 | 无 |
+| `input-stale.json`（generatedAt 超过 3 分钟） | 快照已过期 | 无 |
+| `input-old-day.json`（日期为昨天） | 等待今日数据 | 无 |
+| `input-truncated.json` | 时间线「近期 40/2000 段」 | 正常 |
+| `input-truncated-yesterday.json` | 「近期 40 / 共 2000 段」 | 正常 |
+| `input-custom-classify.json` | 复制归类网址 = 设置的地址 | 正常 |
+
+## 2. 启动本机采集器（v1.1.0）
+
+需要 Windows 与 .NET 11 SDK（或从 <https://github.com/fanshuteng01-max/DaozaiScreenTime-collector> Releases 下载 `DaozaiScreenTime-v1.1.0.zip`）。本目录 `fixtures/collector/` 是同一份 v1.1.0 源码镜像：
 
 ```powershell
 cd ./plugins/fst.screen-time/fixtures/collector
 .\build.cmd          # 或 dotnet build -c Release 后把 4 个运行时文件复制到 collector-dist\
 .\启动采集器.cmd
+# 版本与自测
+.\collector-dist\DaozaiScreenTime.exe --version     # 1.1.0
+.\collector-dist\DaozaiScreenTime.exe --self-test   # self-test passed: midnight, prune, timeline-cap, snapshot-size
 # 健康检查：应返回 {"ok":true}
 Invoke-WebRequest http://127.0.0.1:18765/ping -UseBasicParsing
+# 无令牌访问私有快照应返回 401
+Invoke-WebRequest http://127.0.0.1:18765/today -UseBasicParsing -SkipHttpErrorCheck | Select-Object StatusCode
+# 读取带访问令牌的授权地址
+Get-Content "$env:LOCALAPPDATA\DaozaiScreenTime\授权地址.txt" -Encoding UTF8
 ```
 
-可选参数 `--port`（默认 18765）、`--idle`（默认 180 秒）；`rules.json` 归类与更多配置见采集器仓库 README。
+可选参数 `--port`（默认 18765）、`--idle`（默认 180 秒）；`rules.json` 归类与更多配置见采集器仓库 README。授权地址会随实际端口和访问令牌写入 `授权地址.txt`；也可双击 `复制授权地址.cmd` 复制。
 
 ## 3. 在岛仔里试装
 
 1. 岛仔「设置 → 插件 → 已安装 → 开发者工具 → 安装本地插件…」，选择 `plugins/fst.screen-time/plugin.json`，启用。
-2. 插件详情 →「授权数据源」：确认 `http://127.0.0.1:18765/today`。
-3. 「设置 → 页面管理 → 状态详情」打开「屏幕使用时间」，进入状态页。
+2. 插件详情 →「授权数据源」：填入 `授权地址.txt` 中的**数据源授权地址**（`http://127.0.0.1:18765/t/<令牌>/today`，不要填无令牌的 `/today`），保存授权。
+3. 插件设置 →「应用归类页地址」：填入 `授权地址.txt` 中的**应用归类页地址**（`http://127.0.0.1:18765/t/<令牌>/rules`）。
+4. 「设置 → 页面管理 → 状态详情」打开「屏幕使用时间」，进入状态页。
 
 ## 4. 功能核对
 
-- 今日：8 小时内切换「今日 / 昨日 / 本周 / 本月 / 切换」五个标签，画面标题、大号时长、目标圆环随之变化，重启岛仔后保留上次标签。
-- 时间线：鼠标滑过色带，应显示「应用名 · HH:MM–HH:MM」。
-- 切换页：若采集器当天出现规则库之外的应用，底部显示「未归类 N 个」与「复制归类网址」按钮，点击后剪贴板为 `http://127.0.0.1:18765/rules`；浏览器打开可点类别归类，返回插件页后该应用立即改到新类别。
-- 提醒：把「工作时段连续摸鱼提醒」设为 1 分钟并播放音乐，应收到「摸鱼提醒」；把「每小时切换次数上限」调小可触发「切换太频繁啦」；正文是否可见取决于岛仔「设置 → 消息提醒 → 显示通知正文」开关（默认关闭属于宿主隐私设定）。
+- 今日：5 秒内切换「今日 / 昨日 / 本周 / 本月 / 切换」五个标签，画面标题、大号时长、目标圆环随之变化，重启岛仔后保留上次标签。
+- 时间线：鼠标滑过色带，应显示「应用名 · HH:MM–HH:MM」；当快照因字节预算截断时间线时，标题右侧显示「近期 N/共 M 段」。
+- 切换页：若采集器当天出现规则库之外的应用，底部显示「未归类 N 个」与「复制归类网址」按钮，点击后剪贴板应为插件设置里的归类页地址（默认 `http://127.0.0.1:18765/rules`；填了带令牌地址则为带令牌地址）；浏览器打开可点类别归类，返回插件页后该应用立即改到新类别。
+- 归类页安全：直接用 GET 打开 `/classify?...` 或提交无 CSRF 的表单应被拒绝（405 / 403）；只有 `/rules` 页面里带隐藏 CSRF 字段的 POST 能写入规则。
+- 提醒：把「工作时段连续摸鱼提醒」设为 1 分钟并播放音乐，应收到「摸鱼提醒」；把「每小时切换次数上限」调小可触发「切换太频繁啦」；同一会话同一档位只提醒一次，进入下一档或新会话会再提醒；未归类应用每天提醒一次。正文是否可见取决于岛仔「设置 → 消息提醒 → 显示通知正文」开关（默认关闭属于宿主隐私设定）。
 - 异常路径：
   - 撤销数据源授权 → 画布显示「等待采集器」；
   - 运行 `停止采集器.cmd` 后再刷新 → 同样显示等待文案；
   - 重新 `启动采集器.cmd` → 下一次刷新（5 秒内）恢复读数；
-  - 数据源返回非 JSON 或缺少字段 → 仍显示等待文案，不报错崩溃。
+  - 数据源返回 `{}`、缺 `generatedAt` 或非 JSON → 显示「数据无效」/ 等待文案，不崩溃、不触发提醒；
+  - 手动停止采集器超过 3 分钟后刷新 → 显示「快照已过期」，不展示旧数据也不触发提醒；
+  - 跨过午夜（或把系统时间调到次日）→ 同一应用计数切到新的一天；采集器 `--self-test` 已包含 23:59:59→00:00:00 同一应用未切换回归；
+  - 持续运行超过 90 天 / 时间线超过 2000 段 / 两天各 480 段 40 字应用名 → `--self-test` 已覆盖裁剪、保留最近记录与 120 KiB 字节预算。
 - 常驻：插件设置页打开「在岛上常驻显示」，收起岛仔后可见「屏幕 6h32m ● 当前应用」等胶囊，并随视图切换。
 
 ## 5. 打包
 
 ```powershell
-& $island --plugin-pack $manifest ./fst.screen-time-1.4.1.zip
+& $island --plugin-pack $manifest ./fst.screen-time-1.4.2.zip
 ```
 
 包内应包含 `plugin.json`、`main.js`、`cover.png` 与 `icons/` 下 26 个 SVG（合计不到 10 KiB）。

@@ -1,5 +1,6 @@
 // 屏幕使用时间 · 岛仔状态页插件
-// 只读取用户授权的本机回环地址（默认 http://127.0.0.1:18765/today），
+// 只读取用户授权的本机回环地址（采集器在 %LOCALAPPDATA%\DaozaiScreenTime\授权地址.txt 生成，
+// 形如 http://127.0.0.1:18765/t/<访问令牌>/today），
 // 由同目录附带的 DaozaiScreenTime 采集器统计前台应用时长。
 
 const CAT_COLOR = {
@@ -24,6 +25,9 @@ const RIGHT = 375;
 const SW = 339;
 const VIEW_IDS = ["today", "yesterday", "week", "month", "switches"];
 const VIEW_TABS = [["today", "今日"], ["yesterday", "昨日"], ["week", "本周"], ["month", "本月"], ["switches", "切换"]];
+// 采集器每 1 秒采样、每 15 秒落盘；快照超过 3 分钟视为过期，避免旧数据继续冒充“正在使用”或触发提醒。
+const SNAP_MAX_AGE_MS = 3 * 60 * 1000;
+const SNAP_MAX_FUTURE_MS = 5 * 60 * 1000;
 
 function catColor(id) {
   return CAT_COLOR[id] || CAT_COLOR.other;
@@ -92,6 +96,16 @@ function clockParts(ms, input) {
   }
   const d = new Date(ms + off * 60000);
   return { hour: d.getUTCHours(), minute: d.getUTCMinutes() };
+}
+
+function localDateKey(ms, input) {
+  const off = tzOffsetMinutes(input);
+  if (off === null) {
+    const d = new Date(ms);
+    return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate());
+  }
+  const d = new Date(ms + off * 60000);
+  return d.getUTCFullYear() + "-" + pad2(d.getUTCMonth() + 1) + "-" + pad2(d.getUTCDate());
 }
 
 function truncate(s, maxChars) {
@@ -187,18 +201,19 @@ function appGlyph(nodes, cx, cy, size, id, name, category, letterSize) {
   });
 }
 
-function waiting() {
+function waiting(message) {
+  const msg = message || "等待采集器";
   const mainNodes = [
     { circle: [17, 19, 4], fill: "#94A3B8", opacity: 0.6 },
     { text: "屏幕使用时间", at: [27, 23], size: 13, fill: "$text", weight: 600 },
-    { text: "等待采集器", at: [14, 43], size: 11, fill: "$text", opacity: 0.6 },
+    { text: msg, at: [14, 43], size: 11, fill: "$text", opacity: 0.6 },
   ];
   const pinNodes = [
     { text: "屏幕", at: [10, 15], size: 11, fill: "$muted", weight: 600 },
-    { text: "未连接", at: [139, 15], size: 12, fill: "$muted", align: "right", weight: 600 },
+    { text: msg === "等待采集器" ? "未连接" : "离线", at: [139, 15], size: 12, fill: "$muted", align: "right", weight: 600 },
   ];
   return {
-    status: { state: "succeeded", label: "屏幕使用时间", summary: "等待采集器" },
+    status: { state: "succeeded", label: "屏幕使用时间", summary: msg },
     canvas: { height: 56, nodes: mainNodes },
     pinned: { canvas: { width: 149, nodes: pinNodes } },
   };
@@ -262,6 +277,7 @@ function normTimeline(arr) {
 
 function normDay(d) {
   d = d && typeof d === "object" ? d : {};
+  const timeline = normTimeline(d.timeline);
   return {
     day: typeof d.day === "string" ? d.day : "",
     totalSeconds: Number.isFinite(d.totalSeconds) ? d.totalSeconds : 0,
@@ -271,7 +287,9 @@ function normDay(d) {
     last: typeof d.last === "string" ? d.last : "",
     categories: normCats(d.categories, true),
     apps: normApps(d.apps, 8),
-    timeline: normTimeline(d.timeline),
+    timeline: timeline,
+    timelineTruncated: d.timelineTruncated === true,
+    timelineTotal: Number.isFinite(d.timelineTotal) && d.timelineTotal >= 0 ? d.timelineTotal : timeline.length,
   };
 }
 
@@ -333,18 +351,34 @@ function normDaysList(arr) {
   return out;
 }
 
-function parseSnap(src) {
+// 解析并校验采集器快照（兼容 version 1 / 2）。
+// 返回值区分：合法快照（含合法空日）、无效数据、过期/时间异常数据；不再用 Date.now() 伪造 generatedAt。
+function parseSnap(src, nowMs) {
   let raw = null;
   if (src.kind === "json") raw = src.data;
   else if (typeof src.text === "string" && src.text.length > 0) {
-    try { raw = JSON.parse(src.text); } catch (e) { return null; }
+    try { raw = JSON.parse(src.text); } catch (e) { return { ok: false, reason: "invalid" }; }
   }
-  if (!raw || typeof raw !== "object") return null;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, reason: "invalid" };
+
+  const version = Number(raw.version);
+  if (version !== 1 && version !== 2) return { ok: false, reason: "invalid" };
+  if (typeof raw.day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(raw.day)) return { ok: false, reason: "invalid" };
+  if (!Number.isFinite(raw.generatedAt) || raw.generatedAt <= 0) return { ok: false, reason: "invalid" };
+  if (!Array.isArray(raw.categories) && !Array.isArray(raw.apps) && !Number.isFinite(raw.totalSeconds)) {
+    return { ok: false, reason: "invalid" };
+  }
+  if (Number.isFinite(raw.totalSeconds) && raw.totalSeconds < 0) return { ok: false, reason: "invalid" };
+
+  const now = Number.isFinite(nowMs) && nowMs > 0 ? nowMs : Date.now();
+  const age = now - raw.generatedAt;
+  if (age > SNAP_MAX_AGE_MS) return { ok: false, reason: "stale" };
+  if (age < -SNAP_MAX_FUTURE_MS) return { ok: false, reason: "invalid" };
 
   let total = 0;
   let cats = normCats(raw.categories, true);
   if (cats.length === 0) {
-    // 只有 apps 的降级情况
+    // 只有 apps 的降级情况（v1 / v2 均可）
     const apps0 = normApps(raw.apps, 0);
     const map = {};
     for (const a of apps0) {
@@ -359,52 +393,65 @@ function parseSnap(src) {
 
   const apps = normApps(raw.apps, 8);
   const timeline = normTimeline(raw.timeline);
-
   const y = raw.yesterday && typeof raw.yesterday === "object" ? normDay(raw.yesterday) : normDay({});
   const w = raw.week && typeof raw.week === "object" ? raw.week : {};
   const m = raw.month && typeof raw.month === "object" ? raw.month : {};
 
+  const current = raw.current && typeof raw.current === "object" && typeof raw.current.name === "string" && Number.isFinite(raw.current.seconds)
+    ? {
+        id: String(raw.current.id || raw.current.name), name: raw.current.name,
+        category: typeof raw.current.category === "string" ? raw.current.category : "other",
+        seconds: Math.max(0, raw.current.seconds),
+        since: Number.isFinite(raw.current.since) && raw.current.since > 0
+          ? raw.current.since
+          : raw.generatedAt - Math.max(0, raw.current.seconds) * 1000,
+      }
+    : null;
+
   return {
-    version: Number(raw.version) || 1,
-    day: typeof raw.day === "string" ? raw.day : "",
-    hour: Number.isFinite(raw.hour) ? raw.hour : 0,
-    minute: Number.isFinite(raw.minute) ? raw.minute : 0,
-    yesterdayToDateSeconds: Number.isFinite(raw.yesterdayToDateSeconds) ? raw.yesterdayToDateSeconds : 0,
-    pairs: normPairs(raw.pairs, 8),
-    transitions: normTransitions(raw.transitions, 8),
-    unknown: normUnknown(raw.unknown),
-    generatedAt: Number.isFinite(raw.generatedAt) && raw.generatedAt > 0 ? raw.generatedAt : Date.now(),
-    active: raw.active === true,
-    totalSeconds: Number.isFinite(raw.totalSeconds) && raw.totalSeconds > 0 ? raw.totalSeconds : total,
-    switches: Number.isFinite(raw.switches) ? raw.switches : 0,
-    longestSessionSeconds: Number.isFinite(raw.longestSessionSeconds) ? raw.longestSessionSeconds : 0,
-    yesterdaySeconds: Number.isFinite(raw.yesterdaySeconds) ? raw.yesterdaySeconds : y.totalSeconds,
-    switchesLastHour: Number.isFinite(raw.switchesLastHour) ? raw.switchesLastHour : 0,
-    current: raw.current && typeof raw.current === "object" && typeof raw.current.name === "string" && Number.isFinite(raw.current.seconds)
-      ? { id: String(raw.current.id || raw.current.name), name: raw.current.name, category: typeof raw.current.category === "string" ? raw.current.category : "other", seconds: raw.current.seconds }
-      : null,
-    categories: cats,
-    apps: apps,
-    timeline: timeline,
-    yesterday: y,
-    week: {
-      monday: typeof w.monday === "string" ? w.monday : "",
-      days: normDaysList(w.days),
-      totalSeconds: Number.isFinite(w.totalSeconds) ? w.totalSeconds : 0,
-      avgSeconds: Number.isFinite(w.avgSeconds) ? w.avgSeconds : 0,
-      prevTotalSeconds: Number.isFinite(w.prevTotalSeconds) ? w.prevTotalSeconds : 0,
-      prevToDateSeconds: Number.isFinite(w.prevToDateSeconds) ? w.prevToDateSeconds : 0,
-      categories: normCats(w.categories, false),
-      apps: normApps(w.apps, 8),
-    },
-    month: {
-      month: typeof m.month === "string" ? m.month : "",
-      days: normDaysList(m.days),
-      totalSeconds: Number.isFinite(m.totalSeconds) ? m.totalSeconds : 0,
-      avgSeconds: Number.isFinite(m.avgSeconds) ? m.avgSeconds : 0,
-      activeDays: Number.isFinite(m.activeDays) ? m.activeDays : 0,
-      categories: normCats(m.categories, false),
-      apps: normApps(m.apps, 8),
+    ok: true,
+    snap: {
+      version: version,
+      day: raw.day,
+      hour: Number.isFinite(raw.hour) ? raw.hour : 0,
+      minute: Number.isFinite(raw.minute) ? raw.minute : 0,
+      yesterdayToDateSeconds: Number.isFinite(raw.yesterdayToDateSeconds) ? raw.yesterdayToDateSeconds : 0,
+      pairs: normPairs(raw.pairs, 8),
+      transitions: normTransitions(raw.transitions, 8),
+      unknown: normUnknown(raw.unknown),
+      generatedAt: raw.generatedAt,
+      active: raw.active === true,
+      totalSeconds: Number.isFinite(raw.totalSeconds) && raw.totalSeconds >= 0 ? raw.totalSeconds : total,
+      switches: Number.isFinite(raw.switches) ? Math.max(0, raw.switches) : 0,
+      longestSessionSeconds: Number.isFinite(raw.longestSessionSeconds) ? Math.max(0, raw.longestSessionSeconds) : 0,
+      yesterdaySeconds: Number.isFinite(raw.yesterdaySeconds) ? Math.max(0, raw.yesterdaySeconds) : y.totalSeconds,
+      switchesLastHour: Number.isFinite(raw.switchesLastHour) ? Math.max(0, raw.switchesLastHour) : 0,
+      current: current,
+      categories: cats,
+      apps: apps,
+      timeline: timeline,
+      timelineTruncated: raw.timelineTruncated === true,
+      timelineTotal: Number.isFinite(raw.timelineTotal) && raw.timelineTotal >= 0 ? raw.timelineTotal : timeline.length,
+      yesterday: y,
+      week: {
+        monday: typeof w.monday === "string" ? w.monday : "",
+        days: normDaysList(w.days),
+        totalSeconds: Number.isFinite(w.totalSeconds) ? w.totalSeconds : 0,
+        avgSeconds: Number.isFinite(w.avgSeconds) ? w.avgSeconds : 0,
+        prevTotalSeconds: Number.isFinite(w.prevTotalSeconds) ? w.prevTotalSeconds : 0,
+        prevToDateSeconds: Number.isFinite(w.prevToDateSeconds) ? w.prevToDateSeconds : 0,
+        categories: normCats(w.categories, false),
+        apps: normApps(w.apps, 8),
+      },
+      month: {
+        month: typeof m.month === "string" ? m.month : "",
+        days: normDaysList(m.days),
+        totalSeconds: Number.isFinite(m.totalSeconds) ? m.totalSeconds : 0,
+        avgSeconds: Number.isFinite(m.avgSeconds) ? m.avgSeconds : 0,
+        activeDays: Number.isFinite(m.activeDays) ? m.activeDays : 0,
+        categories: normCats(m.categories, false),
+        apps: normApps(m.apps, 8),
+      },
     },
   };
 }
@@ -563,12 +610,15 @@ function buildDayView(view, d, settings, input) {
     if (d.current) {
       appGlyph(nodes, 76, 137.5, 14, d.current.id, d.current.name, d.current.category, 8);
       nodes.push({ text: d.current.name + " · " + fmtShort(d.current.seconds), x: 88, y: 142, size: 10, fill: "$text", weight: 600, max_width: 128 });
-      nodes.push({ text: "正在使用", x: 363, y: 142, size: 9.5, fill: "$dim", align: "right" });
+      nodes.push({ text: d.timelineTruncated ? "近期 " + d.timeline.length + "/" + Math.max(d.timeline.length, d.timelineTotal) + " 段" : "正在使用", x: 363, y: 142, size: 9.5, fill: "$dim", align: "right" });
     } else {
-      nodes.push({ text: "当前空闲", x: 363, y: 142, size: 10, fill: "$muted", align: "right" });
+      nodes.push({ text: d.timelineTruncated ? "近期 " + d.timeline.length + "/" + Math.max(d.timeline.length, d.timelineTotal) + " 段" : "当前空闲", x: 363, y: 142, size: 10, fill: "$muted", align: "right" });
     }
   } else {
-    nodes.push({ text: "共 " + d.timeline.length + " 段记录", x: 363, y: 142, size: 10, fill: "$muted", align: "right" });
+    const tlText = d.timelineTruncated
+      ? "近期 " + d.timeline.length + " / 共 " + Math.max(d.timeline.length, d.timelineTotal) + " 段"
+      : "共 " + d.timeline.length + " 段记录";
+    nodes.push({ text: tlText, x: 363, y: 142, size: 10, fill: "$muted", align: "right" });
   }
 
   const SX = 24, SW = 339, SY = 151, SH = 16;
@@ -807,7 +857,7 @@ function buildMonthView(m, settings, input, genMs) {
 }
 
 // 切换关系
-function buildSwitchesView(s, input) {
+function buildSwitchesView(s, settings, input) {
   const nodes = tabBar("switches");
   nodes.push(updatedLabel(s.generatedAt, input));
 
@@ -870,7 +920,7 @@ function buildSwitchesView(s, input) {
   if (hasUnk) {
     const names = s.unknown.slice(0, 2).map((u) => u.name).join("、");
     nodes.push({ text: "未归类 " + s.unknown.length + " 个 · " + truncate(names, 16), x: 24, y: ub, size: 10, fill: "$muted", max_width: 238 });
-    nodes.push({ rect: [270, ub - 14, 93, 20], r: 10, fill: "#5B9DFF26", hit: { copy: "http://127.0.0.1:18765/rules" }, hover: { lift: 1, opacity: 1, hint: "点击复制归类网址" } });
+    nodes.push({ rect: [270, ub - 14, 93, 20], r: 10, fill: "#5B9DFF26", hit: { copy: classifyUrl(settings) }, hover: { lift: 1, opacity: 1, hint: "点击复制归类网址" } });
     nodes.push({ text: "复制归类网址", x: 316.5, y: ub, size: 9.5, fill: ACCENT, weight: 650, align: "center" });
   }
 
@@ -898,6 +948,14 @@ function inWorkingTime(settings, curMin) {
   return curMin >= start || curMin < end;
 }
 
+// 同一应用、同一会话的稳定标识：优先用采集器给出的会话开始时间，缺失时由 now 与已用时长反推。
+// 提醒 ID 同时带日期和会话边界，避免下一轮使用复用上一轮的 ID。
+function sessionKey(s, cur, now) {
+  const sec = cur && Number.isFinite(cur.seconds) ? Math.max(0, cur.seconds) : 0;
+  const since = cur && Number.isFinite(cur.since) && cur.since > 0 ? cur.since : now - sec * 1000;
+  return s.day + "-" + (cur && cur.id ? cur.id : "?") + "-" + Math.floor(since / 60000);
+}
+
 function computeNotice(s, settings, input) {
   const now = Number.isFinite(input.now) && input.now > 0 ? input.now : Date.now();
   const parts = clockParts(now, input);
@@ -905,29 +963,29 @@ function computeNotice(s, settings, input) {
   const work = inWorkingTime(settings, curMin);
   const cur = s.current;
 
-  // 1) 工作时段内连续摸鱼（娱乐类应用）
+  // 1) 工作时段内连续摸鱼（娱乐类应用）：每满一个阈值档位提醒一次（同一会话同一档位只提醒一次）
   const distractMin = clampInt(settings.distract_minutes, 15, 0, 120);
   if (distractMin > 0 && work && cur && cur.category === "fun" && cur.seconds >= distractMin * 60) {
     const k = Math.floor(cur.seconds / (distractMin * 60));
     return {
-      id: "distract-" + cur.id + "-" + k,
+      id: "distract-" + sessionKey(s, cur, now) + "-" + k,
       title: "摸鱼提醒",
       body: truncate(cur.name + " 已连续使用 " + fmtShort(cur.seconds) + "，先放一放吧。", 110),
     };
   }
 
-  // 2) 连续使用过久 → 休息
+  // 2) 连续使用过久 → 休息：每满一个阈值档位提醒一次（同一会话同一档位只提醒一次）
   const breakMin = clampInt(settings.break_minutes, 60, 0, 180);
   if (breakMin > 0 && cur && cur.seconds >= breakMin * 60) {
     const k = Math.floor(cur.seconds / (breakMin * 60));
     return {
-      id: "break-" + cur.id + "-" + k,
+      id: "break-" + sessionKey(s, cur, now) + "-" + k,
       title: "该歇一会儿了",
       body: truncate(cur.name + " 已连续使用 " + fmtShort(cur.seconds) + "，起身活动两分钟。", 110),
     };
   }
 
-  // 3) 碎片化指数过高（每小时切换次数）
+  // 3) 碎片化指数过高：每个工作小时最多提醒一次
   const switchLimit = clampInt(settings.switch_limit, 40, 0, 200);
   if (switchLimit > 0 && work && s.totalSeconds >= 1800) {
     const frag = s.switches / (s.totalSeconds / 3600);
@@ -1034,6 +1092,15 @@ function normalizeView(v) {
   return VIEW_IDS.indexOf(v) >= 0 ? v : "today";
 }
 
+// 归类页地址：默认按默认端口；若采集器使用了自定义端口或带访问令牌的路径，可在设置里填实际地址。
+function classifyUrl(settings) {
+  const def = "http://127.0.0.1:18765/rules";
+  const raw = settings && typeof settings.classify_url === "string" ? settings.classify_url.trim() : "";
+  if (!raw) return def;
+  if (!/^http:\/\/(127\.0\.0\.1|localhost)(:\d{1,5})?\/[A-Za-z0-9_\-./?=&%]*$/.test(raw)) return def;
+  return raw;
+}
+
 function build(input, view) {
   const src = input.source;
   const settings = (input.settings || {});
@@ -1043,9 +1110,15 @@ function build(input, view) {
   if (src.status !== "ready") {
     return waiting();
   }
-  const s = parseSnap(src);
-  if (!s) return waiting();
-  if (input.today && s.day && s.day !== input.today) return waiting();
+  const now = Number.isFinite(input.now) && input.now > 0 ? input.now : Date.now();
+  const parsed = parseSnap(src, now);
+  if (!parsed.ok) {
+    if (parsed.reason === "stale") return waiting("快照已过期");
+    if (parsed.reason === "invalid") return waiting("数据无效");
+    return waiting();
+  }
+  const s = parsed.snap;
+  if (s.day && s.day !== localDateKey(now, input)) return waiting("等待今日数据");
 
   let page;
   if (view === "yesterday") {
@@ -1053,11 +1126,11 @@ function build(input, view) {
     const d = {
       title: "昨日屏幕使用", generatedAt: s.generatedAt, totalSeconds: y.totalSeconds, switches: y.switches,
       longestSessionSeconds: y.longestSessionSeconds, categories: y.categories, apps: y.apps,
-      timeline: y.timeline, current: null,
+      timeline: y.timeline, timelineTruncated: y.timelineTruncated, timelineTotal: y.timelineTotal, current: null,
     };
     page = buildDayView("yesterday", d, settings, input);
   } else if (view === "switches") {
-    page = buildSwitchesView(s, input);
+    page = buildSwitchesView(s, settings, input);
   } else if (view === "week") {
     page = buildWeekView(s.week, settings, input, s.generatedAt);
   } else if (view === "month") {
@@ -1066,7 +1139,7 @@ function build(input, view) {
     const d = {
       title: "今日屏幕使用", generatedAt: s.generatedAt, totalSeconds: s.totalSeconds, switches: s.switches,
       longestSessionSeconds: s.longestSessionSeconds, categories: s.categories, apps: s.apps,
-      timeline: s.timeline, current: s.current,
+      timeline: s.timeline, timelineTruncated: s.timelineTruncated, timelineTotal: s.timelineTotal, current: s.current,
       yToDate: s.yesterdayToDateSeconds, hasYesterday: s.yesterdaySeconds > 0 || s.yesterdayToDateSeconds > 0,
       prevText: s.yesterdaySeconds > 0 ? fmtShort(s.yesterdaySeconds) : "",
     };
