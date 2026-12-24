@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -149,6 +150,8 @@ internal sealed class DayOut
     public List<CatOut> categories { get; set; } = new();
     public List<AppOut> apps { get; set; } = new();
     public List<SegOut> timeline { get; set; } = new();
+    public bool timelineTruncated { get; set; }
+    public int timelineTotal { get; set; }
     public List<PairOut> pairs { get; set; } = new();
     public List<TransitionOut> transitions { get; set; } = new();
 }
@@ -189,11 +192,13 @@ internal sealed class CurrentOut
     public string name { get; set; } = "";
     public string category { get; set; } = "";
     public long seconds { get; set; }
+    public long since { get; set; }
 }
 
 internal sealed class Snapshot
 {
     public int version { get; set; } = 2;
+    public string collectorVersion { get; set; } = "";
     public string day { get; set; } = "";
     public long generatedAt { get; set; }
     public bool active { get; set; }
@@ -213,6 +218,8 @@ internal sealed class Snapshot
     public List<CatOut> categories { get; set; } = new();
     public List<AppOut> apps { get; set; } = new();
     public List<SegOut> timeline { get; set; } = new();
+    public bool timelineTruncated { get; set; }
+    public int timelineTotal { get; set; }
     public List<PairOut> pairs { get; set; } = new();
     public List<TransitionOut> transitions { get; set; } = new();
     public List<UnknownOut> unknown { get; set; } = new();
@@ -223,9 +230,15 @@ internal sealed class Snapshot
 
 internal static class Program
 {
+    private const string CollectorVersion = "1.1.0";
     private const string MutexName = "Local\\DaozaiScreenTimeCollector";
+    private const int MaxHistoryDays = 90;
     private const int MaxSegmentsPerDay = 2000;
     private const int ExportMaxSegments = 480;
+    // 宿主对 loopback 来源的读取上限是 128 KiB；这里留出余量，按实际 UTF-8 字节裁剪时间线。
+    private const int MaxSnapshotBytes = 120 * 1024;
+    private const int HttpMaxHeaderBytes = 8192;
+    private const int HttpMaxBodyBytes = 8192;
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -243,6 +256,11 @@ internal static class Program
     private static string dataDir;
     private static string historyPath;
     private static string logPath;
+    private static string accessTokenPath;
+    private static string urlsPath;
+    private static string accessToken = "";
+    private static string csrfToken = "";
+    private static int listenPort = 18765;
 
     private static Store store = new();
     private static Dictionary<string, RuleEntry> rules = new(StringComparer.OrdinalIgnoreCase);
@@ -251,13 +269,15 @@ internal static class Program
     private static string curId;
     private static AppData curApp;
     private static long curSessionSeconds;
+    private static long curSessionStartUnixMs;
     private static bool userActive;
     private static Segment curSeg;
-    private static int curSegDayStamp;
+    private static string curDayKey = "";
+    private static string curSegDayKey = "";
     private static readonly Queue<long> switchTimes = new();
 
-    private static readonly object SnapshotLock = new();
-    private static readonly object RulesLock = new();
+    // 采集线程、HTTP 快照、归类写入和历史落盘共用同一把状态锁。
+    private static readonly object StateLock = new();
 
     private static int Main(string[] args)
     {
@@ -267,9 +287,12 @@ internal static class Program
         {
             if (args[i] == "--port" && i + 1 < args.Length) int.TryParse(args[i + 1], out port);
             if (args[i] == "--idle" && i + 1 < args.Length) int.TryParse(args[i + 1], out idleLimit);
+            if (args[i] == "--version") { Console.WriteLine(CollectorVersion); return 0; }
+            if (args[i] == "--self-test") return RunSelfTest();
         }
         if (port < 1 || port > 65535) port = 18765;
         if (idleLimit < 30 || idleLimit > 3600) idleLimit = 180;
+        listenPort = port;
 
         using var mutex = new Mutex(true, MutexName, out bool created);
         if (!created) return 0;
@@ -278,13 +301,20 @@ internal static class Program
         Directory.CreateDirectory(dataDir);
         historyPath = Path.Combine(dataDir, "history.json");
         logPath = Path.Combine(dataDir, "collector.log");
+        accessTokenPath = Path.Combine(dataDir, "access-token.txt");
+        urlsPath = Path.Combine(dataDir, "授权地址.txt");
         TrimLog();
 
         try
         {
-            LoadRules();
-            LoadHistory();
-            Log($"start port={port} idleLimit={idleLimit}s");
+            EnsureAccessTokens();
+            lock (StateLock)
+            {
+                LoadRules();
+                LoadHistory();
+                WriteAccessUrls();
+            }
+            Log($"start version={CollectorVersion} port={port} idleLimit={idleLimit}s");
             var cts = new CancellationTokenSource();
             _ = Task.Run(() => ServeHttp(port, cts.Token));
             TrackLoop(idleLimit, cts.Token);
@@ -295,6 +325,38 @@ internal static class Program
             return 1;
         }
         return 0;
+    }
+
+    // ---------------- 访问令牌与授权地址 ----------------
+
+    private static void EnsureAccessTokens()
+    {
+        string token = null;
+        try
+        {
+            if (File.Exists(accessTokenPath))
+                token = File.ReadAllText(accessTokenPath).Trim();
+        }
+        catch { }
+        if (token == null || !System.Text.RegularExpressions.Regex.IsMatch(token, "^[0-9a-f]{32}$"))
+        {
+            var bytes = RandomNumberGenerator.GetBytes(16);
+            token = Convert.ToHexString(bytes).ToLowerInvariant();
+            File.WriteAllText(accessTokenPath, token, new UTF8Encoding(false));
+        }
+        accessToken = token;
+        csrfToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+    }
+
+    private static void WriteAccessUrls()
+    {
+        var baseUrl = "http://127.0.0.1:" + listenPort + "/t/" + accessToken;
+        var text = "数据源授权地址（复制到岛仔插件「授权数据源」）:\r\n" +
+                   baseUrl + "/today\r\n\r\n" +
+                   "应用归类页地址（填到插件设置「归类页地址」，也可在浏览器打开）:\r\n" +
+                   baseUrl + "/rules\r\n";
+        try { File.WriteAllText(urlsPath, text, new UTF8Encoding(false)); }
+        catch (Exception ex) { Log("write urls " + ex.Message); }
     }
 
     // ---------------- 规则 ----------------
@@ -412,20 +474,28 @@ internal static class Program
                 store = new Store();
             }
         }
-        if (store.days.Count > 90)
-        {
-            foreach (var key in store.days.Keys.OrderBy(k => k).Take(store.days.Count - 90).ToList())
-                store.days.Remove(key);
-        }
+        PruneHistoryLocked(DateTime.Now.Date);
+    }
+
+    // 只保留最近 90 个自然日（含当天）。持续运行跨日时也会调用，而不是只在启动加载时裁剪。
+    private static void PruneHistoryLocked(DateTime today)
+    {
+        var cutoff = today.AddDays(-(MaxHistoryDays - 1)).ToString("yyyy-MM-dd");
+        foreach (var key in store.days.Keys.Where(k => string.CompareOrdinal(k, cutoff) < 0).ToList())
+            store.days.Remove(key);
     }
 
     private static void SaveHistory()
     {
         try
         {
-            var tmp = historyPath + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(store, JsonOpts), new UTF8Encoding(false));
-            File.Move(tmp, historyPath, true);
+            lock (StateLock)
+            {
+                var tmp = historyPath + ".tmp";
+                var bytes = JsonSerializer.SerializeToUtf8Bytes(store, JsonOpts);
+                File.WriteAllBytes(tmp, bytes);
+                File.Move(tmp, historyPath, true);
+            }
         }
         catch (Exception ex) { Log("save " + ex.Message); }
     }
@@ -436,6 +506,7 @@ internal static class Program
         {
             d = new DayData { day = day };
             store.days[day] = d;
+            PruneHistoryLocked(DateTime.Now.Date);
         }
         return d;
     }
@@ -463,12 +534,28 @@ internal static class Program
     private static void Tick(int idleLimit)
     {
         var now = DateTime.Now;
-        var day = GetDay(now.ToString("yyyy-MM-dd"));
-
         string proc = GetForegroundProcessName();
         bool idle = IsIdle(idleLimit);
+        lock (StateLock) { ApplySampleLocked(now, proc, idle); }
+    }
+
+    // 采集核心：所有调用方都持有 StateLock。单独抽出来也便于 --self-test 做跨日回归。
+    private static void ApplySampleLocked(DateTime now, string proc, bool idle)
+    {
+        var dayKey = now.ToString("yyyy-MM-dd");
+        bool dayChanged = !string.Equals(curDayKey, dayKey, StringComparison.Ordinal);
+        if (dayChanged)
+        {
+            // 跨日时旧日的片段对象不能继续追加到新日；同一应用的实际会话时长仍保留，
+            // 但统计对象和当前日时间线必须重新归到今天的 DayData。
+            curDayKey = dayKey;
+            curSeg = null;
+            curSegDayKey = "";
+        }
+        var day = GetDay(dayKey);
+
         bool excluded = false;
-        lock (RulesLock) { excluded = proc != null && exclude.Contains(proc); }
+        if (!string.IsNullOrEmpty(proc)) excluded = exclude.Contains(proc);
         if (excluded) proc = null;
 
         if (proc == null || idle)
@@ -479,13 +566,15 @@ internal static class Program
                 curId = null;
                 curApp = null;
                 curSessionSeconds = 0;
+                curSessionStartUnixMs = 0;
                 curSeg = null;
             }
             return;
         }
 
         userActive = true;
-        if (!string.Equals(curId, proc, StringComparison.OrdinalIgnoreCase))
+        bool switched = !string.Equals(curId, proc, StringComparison.OrdinalIgnoreCase);
+        if (switched)
         {
             if (curId != null)
             {
@@ -501,24 +590,21 @@ internal static class Program
                 }
             }
             curId = proc;
-            RuleEntry r = null;
-            lock (RulesLock) { rules.TryGetValue(proc, out r); }
-            if (r == null)
-                r = new RuleEntry { name = proc, category = "other" };
-            if (!day.apps.TryGetValue(proc, out var app))
-            {
-                app = new AppData { name = r.name, category = r.category };
-                day.apps[proc] = app;
-            }
-            else
-            {
-                app.name = r.name;
-                app.category = r.category;
-            }
-            curApp = app;
+            curApp = GetOrCreateAppLocked(day, proc, true);
             curSessionSeconds = 0;
+            curSessionStartUnixMs = new DateTimeOffset(now).ToUnixTimeMilliseconds();
             curSeg = null;
-            app.launches++;
+        }
+        else if (curApp == null || !day.apps.TryGetValue(proc, out var existing) || !ReferenceEquals(existing, curApp))
+        {
+            // 同一应用跨过午夜：为今天创建/取得 AppData；今天的统计从此累加，不再写进昨天。
+            curApp = GetOrCreateAppLocked(day, proc, true);
+            if (curSessionStartUnixMs <= 0)
+                curSessionStartUnixMs = new DateTimeOffset(now).ToUnixTimeMilliseconds() - curSessionSeconds * 1000;
+        }
+        else if (curSessionStartUnixMs <= 0)
+        {
+            curSessionStartUnixMs = new DateTimeOffset(now).ToUnixTimeMilliseconds() - curSessionSeconds * 1000;
         }
 
         curApp.seconds++;
@@ -529,23 +615,37 @@ internal static class Program
         if (string.IsNullOrEmpty(day.first)) day.first = now.ToString("HH:mm");
         day.last = now.ToString("HH:mm");
 
-        // 时间线片段：秒偏移从当天 00:00 起算，相邻同一程序合并
+        // 时间线片段：秒偏移从当天 00:00 起算，相邻同一程序合并；满 2000 段时丢弃最旧片段，保证新记录继续写入。
         int secOfDay = (int)(now - now.Date).TotalSeconds;
-        int stamp = now.DayOfYear;
-        if (curSeg != null && curSegDayStamp == stamp && curSeg.start + curSeg.dur == secOfDay)
+        if (curSeg != null && curSegDayKey == dayKey && curSeg.start + curSeg.dur == secOfDay)
         {
             curSeg.dur++;
         }
-        else if (day.segments.Count < MaxSegmentsPerDay)
+        else
         {
+            while (day.segments.Count >= MaxSegmentsPerDay) day.segments.RemoveAt(0);
             curSeg = new Segment { id = proc, start = secOfDay, dur = 1 };
-            curSegDayStamp = stamp;
+            curSegDayKey = dayKey;
             day.segments.Add(curSeg);
+        }
+    }
+
+    private static AppData GetOrCreateAppLocked(DayData day, string proc, bool countLaunch)
+    {
+        rules.TryGetValue(proc, out var r);
+        if (r == null) r = new RuleEntry { name = proc, category = "other" };
+        if (!day.apps.TryGetValue(proc, out var app))
+        {
+            app = new AppData { name = r.name, category = r.category };
+            day.apps[proc] = app;
         }
         else
         {
-            curSeg = null;
+            app.name = r.name;
+            app.category = r.category;
         }
+        if (countLaunch) app.launches++;
+        return app;
     }
 
     private static void TrimSwitchTimes(long nowSec)
@@ -615,11 +715,12 @@ internal static class Program
             .Take(top).ToList();
     }
 
-    private static List<SegOut> BuildTimeline(DayData d)
+    private static List<SegOut> BuildTimeline(DayData d, int limit)
     {
+        if (limit <= 0) return new List<SegOut>();
         var src = d.segments;
-        int skip = Math.Max(0, src.Count - ExportMaxSegments);
-        var list = new List<SegOut>(Math.Min(src.Count, ExportMaxSegments));
+        int skip = Math.Max(0, src.Count - limit);
+        var list = new List<SegOut>(Math.Min(src.Count, limit));
         for (int i = skip; i < src.Count; i++)
         {
             var s = src[i];
@@ -687,25 +788,27 @@ internal static class Program
     private static List<UnknownOut> BuildUnknown(DayData d, int top)
     {
         var list = new List<UnknownOut>();
-        HashSet<string> known;
-        lock (RulesLock) { known = new HashSet<string>(rules.Keys, StringComparer.OrdinalIgnoreCase); }
+        // 调用方持有 StateLock。
         foreach (var kv in d.apps)
         {
             if (kv.Value.seconds < 30) continue; // 忽略一闪而过的系统小窗，减少噪音
-            if (known.Contains(kv.Key)) continue;
+            if (rules.ContainsKey(kv.Key)) continue;
             list.Add(new UnknownOut { id = kv.Key, name = kv.Value.name, seconds = kv.Value.seconds });
         }
         return list.OrderByDescending(u => u.seconds).Take(top).ToList();
     }
 
-    private static DayOut BuildDayOut(DayData d, bool withHourly, bool withTimeline)
+    private static DayOut BuildDayOut(DayData d, bool withHourly, bool withTimeline, int timelineLimit)
     {
+        var timeline = withTimeline ? BuildTimeline(d, timelineLimit) : new List<SegOut>();
         return new DayOut
         {
             day = d.day, totalSeconds = d.activeSeconds, switches = d.switches,
             longestSessionSeconds = d.longestSessionSeconds, first = d.first, last = d.last,
             categories = BuildCats(d, withHourly), apps = BuildApps(d, 8),
-            timeline = withTimeline ? BuildTimeline(d) : new List<SegOut>(),
+            timeline = timeline,
+            timelineTruncated = withTimeline && d.segments.Count > timeline.Count,
+            timelineTotal = withTimeline ? d.segments.Count : 0,
             pairs = BuildPairs(d, 8),
             transitions = BuildTransitions(d, 8)
         };
@@ -741,20 +844,44 @@ internal static class Program
         return map.Values.OrderByDescending(a => a.seconds).ThenBy(a => a.name).Take(top).ToList();
     }
 
-    private static string BuildSnapshotJson()
+    private static string BuildSnapshotJson() => BuildSnapshotJsonAt(DateTime.Now);
+
+    private static string BuildSnapshotJsonAt(DateTime now)
     {
-        lock (SnapshotLock)
+        lock (StateLock)
         {
-            var now = DateTime.Now;
+            var bytes = BuildSnapshotBytesLocked(now, ExportMaxSegments);
+            if (bytes.Length <= MaxSnapshotBytes) return Encoding.UTF8.GetString(bytes);
+
+            // 时间线按实际 UTF-8 字节预算裁剪：二分找到能放进 120 KiB 的最大保留条数。
+            int lo = 0, hi = ExportMaxSegments;
+            byte[] best = null;
+            while (lo <= hi)
+            {
+                int mid = (lo + hi) / 2;
+                var candidate = BuildSnapshotBytesLocked(now, mid);
+                if (candidate.Length <= MaxSnapshotBytes) { best = candidate; lo = mid + 1; }
+                else hi = mid - 1;
+            }
+            if (best == null) best = BuildSnapshotBytesLocked(now, 0);
+            return Encoding.UTF8.GetString(best);
+        }
+    }
+
+    private static byte[] BuildSnapshotBytesLocked(DateTime now, int timelineLimit)
+    {
+        {
             var todayKey = now.ToString("yyyy-MM-dd");
             var day = GetDay(todayKey);
             var todayDate = now.Date;
+            var todayTimeline = BuildTimeline(day, timelineLimit);
 
             var snap = new Snapshot
             {
                 version = 2,
+                collectorVersion = CollectorVersion,
                 day = todayKey,
-                generatedAt = DateTimeOffset.Now.ToUnixTimeMilliseconds(),
+                generatedAt = new DateTimeOffset(now).ToUnixTimeMilliseconds(),
                 active = userActive,
                 hour = now.Hour,
                 minute = now.Minute,
@@ -765,7 +892,9 @@ internal static class Program
                 longestSessionSeconds = day.longestSessionSeconds,
                 categories = BuildCats(day, true),
                 apps = BuildApps(day, 8),
-                timeline = BuildTimeline(day),
+                timeline = todayTimeline,
+                timelineTruncated = day.segments.Count > todayTimeline.Count,
+                timelineTotal = day.segments.Count,
                 pairs = BuildPairs(day, 8),
                 transitions = BuildTransitions(day, 8),
                 unknown = BuildUnknown(day, 8)
@@ -780,9 +909,13 @@ internal static class Program
 
             if (userActive && curApp != null && curId != null)
             {
+                long since = curSessionStartUnixMs > 0
+                    ? curSessionStartUnixMs
+                    : snap.generatedAt - curSessionSeconds * 1000;
                 snap.current = new CurrentOut
                 {
-                    id = curId, name = curApp.name, category = curApp.category, seconds = curSessionSeconds
+                    id = curId, name = curApp.name, category = curApp.category,
+                    seconds = curSessionSeconds, since = since
                 };
             }
 
@@ -790,7 +923,7 @@ internal static class Program
             var yKey = todayDate.AddDays(-1).ToString("yyyy-MM-dd");
             if (store.days.TryGetValue(yKey, out var yd))
             {
-                snap.yesterday = BuildDayOut(yd, true, true);
+                snap.yesterday = BuildDayOut(yd, true, true, timelineLimit);
                 snap.yesterdaySeconds = yd.activeSeconds;
             }
             else
@@ -879,7 +1012,7 @@ internal static class Program
             monthOut.apps = AggApps(md, 8);
             snap.month = monthOut;
 
-            return JsonSerializer.Serialize(snap, JsonOpts);
+            return JsonSerializer.SerializeToUtf8Bytes(snap, JsonOpts);
         }
     }
 
@@ -917,49 +1050,293 @@ internal static class Program
                 var stream = client.GetStream();
                 stream.ReadTimeout = 2000;
                 stream.WriteTimeout = 2000;
-                var buf = new byte[2048];
-                int n = 0;
-                try { n = stream.Read(buf, 0, buf.Length); } catch { return; }
-                var req = Encoding.ASCII.GetString(buf, 0, n);
-                var firstLine = req.Split('\n')[0].Trim();
-                string path = "/";
-                var parts = firstLine.Split(' ');
-                if (parts.Length >= 2) path = parts[1];
-                var pathOnly = path.Split('?')[0].TrimEnd('/').ToLowerInvariant();
-                if (pathOnly == "") pathOnly = "/today";
-
-                string code = "200 OK";
-                string body;
-                string contentType = "application/json; charset=utf-8";
-                if (pathOnly == "/today" || pathOnly == "/snapshot")
-                    body = BuildSnapshotJson();
-                else if (pathOnly == "/ping")
-                    body = "{\"ok\":true}";
-                else if (pathOnly == "/rules")
+                if (!TryReadHttpRequest(stream, out var method, out var target, out var headers, out var body,
+                        out var errorStatus, out var errorBody))
                 {
-                    body = BuildRulesPage();
-                    contentType = "text/html; charset=utf-8";
+                    WriteResponse(stream, errorStatus, "text/plain; charset=utf-8", errorBody);
+                    return;
                 }
-                else if (pathOnly == "/classify")
-                {
-                    var (html, okc) = HandleClassify(path);
-                    body = html;
-                    contentType = "text/html; charset=utf-8";
-                    if (!okc) code = "400 Bad Request";
-                }
-                else { code = "404 Not Found"; body = "{\"error\":\"not found\"}"; }
+                method = method.ToUpperInvariant();
 
-                var bytes = Encoding.UTF8.GetBytes(body);
-                var head = "HTTP/1.1 " + code + "\r\n" +
-                           "Content-Type: " + contentType + "\r\n" +
-                           "Content-Length: " + bytes.Length + "\r\n" +
-                           "Cache-Control: no-store\r\n" +
-                           "Connection: close\r\n\r\n";
-                var hb = Encoding.ASCII.GetBytes(head);
-                stream.Write(hb, 0, hb.Length);
-                stream.Write(bytes, 0, bytes.Length);
-                stream.Flush();
+                // 1) 只接受预期的回环 Host，阻止 DNS rebinding 和其他 Host 头。
+                if (!IsAllowedHost(headers))
+                {
+                    WriteJsonError(stream, "403 Forbidden", "forbidden_host");
+                    return;
+                }
+                // 2) 本机 HTTP 读取不带 Origin/Referer，兼容宿主授权方式；
+                //    如果请求带有浏览器来源头，只允许来自同源的本机管理页，拒绝跨站网页。
+                if (!IsAllowedBrowserContext(headers, false))
+                {
+                    WriteJsonError(stream, "403 Forbidden", "forbidden_origin");
+                    return;
+                }
+
+                if (!target.StartsWith("/"))
+                {
+                    WriteJsonError(stream, "400 Bad Request", "bad_target");
+                    return;
+                }
+                var pathOnly = target.Split('?')[0];
+                if (pathOnly.Length > 1) pathOnly = pathOnly.TrimEnd('/');
+                if (pathOnly.Length == 0) pathOnly = "/";
+
+                if (pathOnly == "/ping")
+                {
+                    if (method != "GET") { MethodNotAllowed(stream, "GET"); return; }
+                    WriteResponse(stream, "200 OK", "application/json; charset=utf-8", "{\"ok\":true}");
+                    return;
+                }
+                if (pathOnly == "/")
+                {
+                    if (method != "GET") { MethodNotAllowed(stream, "GET"); return; }
+                    WriteResponse(stream, "200 OK", "text/html; charset=utf-8", LandingPage(), HtmlSecurityHeaders);
+                    return;
+                }
+
+                var basePrefix = "/t/" + accessToken;
+                bool hasToken = pathOnly == basePrefix || pathOnly.StartsWith(basePrefix + "/", StringComparison.Ordinal);
+                if (!hasToken)
+                {
+                    if (pathOnly == "/today" || pathOnly == "/snapshot" || pathOnly == "/rules" || pathOnly == "/classify" || pathOnly.StartsWith("/t/"))
+                        WriteJsonError(stream, "401 Unauthorized", "unauthorized");
+                    else
+                        WriteJsonError(stream, "404 Not Found", "not_found");
+                    return;
+                }
+
+                var sub = pathOnly.Length > basePrefix.Length ? pathOnly.Substring(basePrefix.Length) : "/";
+                if (sub.Length > 1) sub = sub.TrimEnd('/');
+                if (sub.Length == 0) sub = "/";
+
+                if (sub == "/today" || sub == "/snapshot")
+                {
+                    if (method != "GET") { MethodNotAllowed(stream, "GET"); return; }
+                    var json = BuildSnapshotJson();
+                    WriteResponse(stream, "200 OK", "application/json; charset=utf-8", json);
+                    return;
+                }
+                if (sub == "/rules")
+                {
+                    if (method != "GET") { MethodNotAllowed(stream, "GET"); return; }
+                    WriteResponse(stream, "200 OK", "text/html; charset=utf-8", BuildRulesPage(), HtmlSecurityHeaders);
+                    return;
+                }
+                if (sub == "/classify")
+                {
+                    if (method != "POST") { MethodNotAllowed(stream, "POST"); return; }
+                    if (!IsAllowedBrowserContext(headers, true))
+                    {
+                        WriteHtmlError(stream, "403 Forbidden", "请求来源校验失败", "归类写入只接受本机归类页发起的同源 POST 请求。", "rules");
+                        return;
+                    }
+                    headers.TryGetValue("content-type", out var ctype);
+                    if (ctype == null || !ctype.TrimStart().StartsWith("application/x-www-form-urlencoded", StringComparison.OrdinalIgnoreCase))
+                    {
+                        WriteHtmlError(stream, "415 Unsupported Media Type", "请求格式不支持", "归类操作需要使用表单 POST。", "rules");
+                        return;
+                    }
+                    var form = ParseForm(body);
+                    form.TryGetValue("csrf", out var csrf);
+                    if (!FixedTimeEquals(csrf ?? "", csrfToken))
+                    {
+                        WriteHtmlError(stream, "403 Forbidden", "请求校验失败", "CSRF 校验未通过，请刷新归类页后重试。", "rules");
+                        return;
+                    }
+                    var (html, ok, code) = HandleClassify(form);
+                    WriteResponse(stream, code, "text/html; charset=utf-8", html, HtmlSecurityHeaders);
+                    return;
+                }
+
+                WriteJsonError(stream, "404 Not Found", "not_found");
             }
+        }
+        catch { }
+    }
+
+    private static readonly string[] HtmlSecurityHeaders =
+    {
+        "X-Frame-Options: DENY",
+        "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"
+    };
+
+    private static bool TryReadHttpRequest(NetworkStream stream, out string method, out string target,
+        out Dictionary<string, string> headers, out string body, out string errorStatus, out string errorBody)
+    {
+        method = target = body = null;
+        headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        errorStatus = "400 Bad Request";
+        errorBody = "bad request";
+        var ms = new MemoryStream();
+        var chunk = new byte[1024];
+        int headerEnd = -1;
+        while (headerEnd < 0)
+        {
+            if (ms.Length >= HttpMaxHeaderBytes)
+            {
+                errorStatus = "431 Request Header Fields Too Large";
+                errorBody = "header too large";
+                return false;
+            }
+            int n;
+            try { n = stream.Read(chunk, 0, Math.Min(chunk.Length, HttpMaxHeaderBytes - (int)ms.Length)); }
+            catch { return false; }
+            if (n <= 0) break;
+            ms.Write(chunk, 0, n);
+            var arr = ms.GetBuffer();
+            int len = (int)ms.Length;
+            for (int i = 0; i + 3 < len; i++)
+            {
+                if (arr[i] == 13 && arr[i + 1] == 10 && arr[i + 2] == 13 && arr[i + 3] == 10)
+                {
+                    headerEnd = i;
+                    break;
+                }
+            }
+        }
+        if (headerEnd < 0) { errorStatus = "400 Bad Request"; errorBody = "incomplete headers"; return false; }
+
+        var headText = Encoding.ASCII.GetString(ms.GetBuffer(), 0, headerEnd);
+        var lines = headText.Split("\r\n", StringSplitOptions.None);
+        var first = lines[0].Split(' ');
+        if (first.Length < 3 || string.IsNullOrWhiteSpace(first[0]) || string.IsNullOrWhiteSpace(first[1]))
+        {
+            errorStatus = "400 Bad Request";
+            errorBody = "bad request line";
+            return false;
+        }
+        method = first[0];
+        target = first[1];
+        for (int i = 1; i < lines.Length; i++)
+        {
+            var line = lines[i];
+            if (line.Length == 0) continue;
+            int c = line.IndexOf(':');
+            if (c <= 0) continue;
+            var key = line.Substring(0, c).Trim().ToLowerInvariant();
+            var val = line.Substring(c + 1).Trim();
+            headers[key] = val;
+        }
+        int contentLength = 0;
+        if (headers.TryGetValue("content-length", out var cl))
+        {
+            if (!int.TryParse(cl, out contentLength) || contentLength < 0)
+            {
+                errorStatus = "400 Bad Request";
+                errorBody = "bad content-length";
+                return false;
+            }
+            if (contentLength > HttpMaxBodyBytes)
+            {
+                errorStatus = "413 Payload Too Large";
+                errorBody = "body too large";
+                return false;
+            }
+        }
+        var bodyBytes = new byte[contentLength];
+        int prefix = Math.Min(contentLength, Math.Max(0, (int)ms.Length - (headerEnd + 4)));
+        if (prefix > 0) Array.Copy(ms.GetBuffer(), headerEnd + 4, bodyBytes, 0, prefix);
+        int have = prefix;
+        while (have < contentLength)
+        {
+            int n;
+            try { n = stream.Read(bodyBytes, have, contentLength - have); }
+            catch { n = 0; }
+            if (n <= 0)
+            {
+                errorStatus = "400 Bad Request";
+                errorBody = "incomplete body";
+                return false;
+            }
+            have += n;
+        }
+        body = Encoding.UTF8.GetString(bodyBytes, 0, have);
+        return true;
+    }
+
+    private static bool IsAllowedHost(Dictionary<string, string> headers)
+    {
+        if (!headers.TryGetValue("host", out var host) || string.IsNullOrWhiteSpace(host)) return false;
+        host = host.Trim();
+        return string.Equals(host, "127.0.0.1:" + listenPort, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(host, "localhost:" + listenPort, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsAllowedOrigin(string origin)
+    {
+        if (string.IsNullOrEmpty(origin)) return false;
+        return string.Equals(origin, "http://127.0.0.1:" + listenPort, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(origin, "http://localhost:" + listenPort, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsAllowedBrowserContext(Dictionary<string, string> headers, bool requireOrigin)
+    {
+        headers.TryGetValue("origin", out var origin);
+        if (requireOrigin && string.IsNullOrEmpty(origin)) return false;
+        if (!string.IsNullOrEmpty(origin) && !IsAllowedOrigin(origin)) return false;
+        headers.TryGetValue("referer", out var referer);
+        if (!string.IsNullOrEmpty(referer))
+        {
+            bool okRef = IsAllowedOrigin("http://127.0.0.1:" + listenPort) && referer.StartsWith("http://127.0.0.1:" + listenPort + "/", StringComparison.OrdinalIgnoreCase)
+                || IsAllowedOrigin("http://localhost:" + listenPort) && referer.StartsWith("http://localhost:" + listenPort + "/", StringComparison.OrdinalIgnoreCase);
+            if (!okRef) return false;
+        }
+        headers.TryGetValue("sec-fetch-site", out var site);
+        if (!string.IsNullOrEmpty(site))
+        {
+            var s = site.Trim().ToLowerInvariant();
+            if (s != "same-origin" && s != "none") return false;
+        }
+        return true;
+    }
+
+    private static bool FixedTimeEquals(string a, string b)
+    {
+        if (a == null || b == null) return false;
+        var ab = Encoding.UTF8.GetBytes(a);
+        var bb = Encoding.UTF8.GetBytes(b);
+        return ab.Length == bb.Length && CryptographicOperations.FixedTimeEquals(ab, bb);
+    }
+
+    private static void MethodNotAllowed(NetworkStream stream, string allow)
+    {
+        WriteResponse(stream, "405 Method Not Allowed", "application/json; charset=utf-8",
+            "{\"error\":\"method_not_allowed\"}", "Allow: " + allow);
+    }
+
+    private static void WriteJsonError(NetworkStream stream, string status, string code)
+    {
+        WriteResponse(stream, status, "application/json; charset=utf-8", "{\"error\":\"" + code + "\"}");
+    }
+
+    private static void WriteHtmlError(NetworkStream stream, string status, string title, string message, string backTo)
+    {
+        var html = PageWrap("岛仔屏幕使用时间 · " + title,
+            "<h1>" + Esc(title) + "</h1><div class=\"card\">" + Esc(message) +
+            "</div><p><a href=\"" + Esc(backTo) + "\">返回</a></p>");
+        WriteResponse(stream, status, "text/html; charset=utf-8", html, HtmlSecurityHeaders);
+    }
+
+    private static void WriteResponse(NetworkStream stream, string status, string contentType, string body, params string[] extraHeaders)
+    {
+        var bytes = Encoding.UTF8.GetBytes(body ?? "");
+        var sb = new StringBuilder();
+        sb.Append("HTTP/1.1 ").Append(status).Append("\r\n");
+        sb.Append("Content-Type: ").Append(contentType).Append("\r\n");
+        sb.Append("Content-Length: ").Append(bytes.Length).Append("\r\n");
+        sb.Append("Cache-Control: no-store\r\n");
+        sb.Append("X-Content-Type-Options: nosniff\r\n");
+        sb.Append("Referrer-Policy: no-referrer\r\n");
+        sb.Append("Connection: close\r\n");
+        if (extraHeaders != null)
+            foreach (var h in extraHeaders) sb.Append(h).Append("\r\n");
+        sb.Append("\r\n");
+        var hb = Encoding.ASCII.GetBytes(sb.ToString());
+        try
+        {
+            stream.Write(hb, 0, hb.Length);
+            stream.Write(bytes, 0, bytes.Length);
+            stream.Flush();
         }
         catch { }
     }
@@ -985,12 +1362,24 @@ internal static class Program
         return h > 0 ? h + " 小时 " + m + " 分" : m + " 分钟";
     }
 
+    private static string LandingPage()
+    {
+        return PageWrap("岛仔屏幕使用时间采集器",
+            "<h1>采集器运行中</h1><p class=\"sub\">为了避免任意网页读取使用历史，数据接口和归类页都需要本机访问令牌。</p>" +
+            "<div class=\"card\">请打开 <b>%LOCALAPPDATA%\\DaozaiScreenTime\\授权地址.txt</b>，或运行采集器目录里的「复制授权地址.cmd」：<br>" +
+            "1. 数据源授权地址 → 填到岛仔插件「授权数据源」<br>" +
+            "2. 应用归类页地址 → 填到插件设置「归类页地址」，也可直接在浏览器打开</div>");
+    }
+
     private static string BuildRulesPage()
     {
         var sb = new StringBuilder();
-        sb.Append("<h1>应用归类</h1><p class=\"sub\">点一下类别即写入 rules.json 并立即生效，不用重启采集器。 · <a href=\"/today\">/today</a></p>");
+        sb.Append("<h1>应用归类</h1><p class=\"sub\">点一下类别即写入 rules.json 并立即生效，不用重启采集器。归类页带有本机访问令牌，请勿把地址发给他人。</p>");
         List<UnknownOut> unknown;
-        try { unknown = BuildUnknown(GetDay(DateTime.Now.ToString("yyyy-MM-dd")), 30); }
+        try
+        {
+            lock (StateLock) { unknown = BuildUnknown(GetDay(DateTime.Now.ToString("yyyy-MM-dd")), 30); }
+        }
         catch { unknown = new List<UnknownOut>(); }
         if (unknown.Count == 0)
         {
@@ -1001,7 +1390,8 @@ internal static class Program
             string[] cats = { "work", "code", "comm", "browser", "fun", "tool", "other" };
             foreach (var u in unknown)
             {
-                sb.Append("<div class=\"card\"><form action=\"/classify\" method=\"get\">");
+                sb.Append("<div class=\"card\"><form action=\"classify\" method=\"post\">");
+                sb.Append("<input type=\"hidden\" name=\"csrf\" value=\"" + Esc(csrfToken) + "\">");
                 sb.Append("<input type=\"hidden\" name=\"id\" value=\"" + Esc(u.id) + "\">");
                 sb.Append("<input type=\"text\" name=\"name\" value=\"" + Esc(u.name) + "\" maxlength=\"40\" title=\"显示名称，可改成中文\">");
                 sb.Append("<span class=\"dim\">" + Esc(u.id) + " · 今天 " + FormatSec(u.seconds) + "</span>");
@@ -1010,6 +1400,7 @@ internal static class Program
                 sb.Append("</form></div>");
             }
         }
+        sb.Append("<p class=\"dim\"><a href=\"today\">查看今日数据</a></p>");
         return PageWrap("岛仔屏幕使用时间 · 应用归类", sb.ToString());
     }
 
@@ -1025,12 +1416,11 @@ internal static class Program
         });
     }
 
-    private static Dictionary<string, string> ParseQuery(string path)
+    private static Dictionary<string, string> ParseForm(string body)
     {
         var res = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        int q = path.IndexOf('?');
-        if (q < 0) return res;
-        foreach (var seg in path.Substring(q + 1).Split('&'))
+        if (string.IsNullOrEmpty(body)) return res;
+        foreach (var seg in body.Split('&'))
         {
             int e = seg.IndexOf('=');
             if (e <= 0) continue;
@@ -1041,9 +1431,8 @@ internal static class Program
         return res;
     }
 
-    private static (string html, bool ok) HandleClassify(string fullPath)
+    private static (string html, bool ok, string code) HandleClassify(Dictionary<string, string> q)
     {
-        var q = ParseQuery(fullPath);
         q.TryGetValue("id", out var rawId);
         q.TryGetValue("cat", out var cat);
         q.TryGetValue("name", out var rawName);
@@ -1053,11 +1442,12 @@ internal static class Program
         if (name.Length == 0) name = id;
         if (name.Length > 40) name = name.Substring(0, 40);
         if (id.Length == 0 || id.Length > 200 || id.Contains('|') || !CategoryLabels.ContainsKey(cat))
-            return (PageWrap("归类失败", "<h1>归类失败</h1><div class=\"card\">参数不完整或类别无效。<a href=\"/rules\">返回</a></div>"), false);
+            return (PageWrap("归类失败", "<h1>归类失败</h1><div class=\"card\">参数不完整或类别无效。<a href=\"rules\">返回</a></div>"), false, "400 Bad Request");
 
         var entry = new RuleEntry { name = name, category = cat };
         string err = null;
-        lock (RulesLock)
+        string todayKey = DateTime.Now.ToString("yyyy-MM-dd");
+        lock (StateLock)
         {
             var cfg = ReadRulesFile() ?? new RulesFile();
             cfg.rules[id] = entry;
@@ -1070,31 +1460,134 @@ internal static class Program
                 rules[id] = entry;
             }
             catch (Exception ex) { err = ex.Message; }
+
+            if (err == null)
+            {
+                // 立即刷新今天已记录的数据与当前应用（与采集线程、快照读取保持同一把锁）
+                if (store.days.TryGetValue(todayKey, out var td))
+                {
+                    foreach (var kv in td.apps)
+                        if (string.Equals(kv.Key, id, StringComparison.OrdinalIgnoreCase)) { kv.Value.name = entry.name; kv.Value.category = entry.category; }
+                }
+                if (curApp != null && string.Equals(curId, id, StringComparison.OrdinalIgnoreCase))
+                {
+                    curApp.name = entry.name;
+                    curApp.category = entry.category;
+                }
+            }
         }
         if (err != null)
-            return (PageWrap("保存失败", "<h1>保存失败</h1><div class=\"card\">" + Esc(err) + "</div><p><a href=\"/rules\">返回</a></p>"), false);
-
-        // 立即刷新今天已记录的数据与当前应用
-        try
-        {
-            var todayKey = DateTime.Now.ToString("yyyy-MM-dd");
-            if (store.days.TryGetValue(todayKey, out var td))
-            {
-                foreach (var kv in td.apps)
-                    if (string.Equals(kv.Key, id, StringComparison.OrdinalIgnoreCase)) { kv.Value.name = entry.name; kv.Value.category = entry.category; }
-            }
-            if (curApp != null && string.Equals(curId, id, StringComparison.OrdinalIgnoreCase))
-            {
-                curApp.name = entry.name;
-                curApp.category = entry.category;
-            }
-        }
-        catch { }
+            return (PageWrap("保存失败", "<h1>保存失败</h1><div class=\"card\">" + Esc(err) + "</div><p><a href=\"rules\">返回</a></p>"), false, "500 Internal Server Error");
 
         string html = PageWrap("归类成功", "<h1>已归类：<span class=\"ok\">" + Esc(name) + " → " + Esc(CatLabel(cat)) + "</span></h1>" +
             "<p class=\"sub\">已写入 rules.json，采集器立即按新类别统计；今天已累计的时长也已同步到「" + Esc(CatLabel(cat)) + "」。</p>" +
-            "<p><a href=\"/rules\">继续归类其它应用</a> · <a href=\"/today\">查看 /today</a></p>");
-        return (html, true);
+            "<p><a href=\"rules\">继续归类其它应用</a> · <a href=\"today\">查看今日数据</a></p>");
+        return (html, true, "200 OK");
+    }
+
+    // ---------------- 自测（--self-test） ----------------
+
+    private static void ResetTestState()
+    {
+        store = new Store();
+        rules = new Dictionary<string, RuleEntry>(StringComparer.OrdinalIgnoreCase);
+        exclude = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        curId = null;
+        curApp = null;
+        curSessionSeconds = 0;
+        curSessionStartUnixMs = 0;
+        userActive = false;
+        curSeg = null;
+        curDayKey = "";
+        curSegDayKey = "";
+        switchTimes.Clear();
+    }
+
+    private static void AssertTest(bool cond, string name)
+    {
+        if (!cond) throw new Exception("assert failed: " + name);
+    }
+
+    private static int RunSelfTest()
+    {
+        try
+        {
+            // 1) 23:59:59 -> 00:00:00 同一应用不切换：两天统计各自准确，连续会话时长不丢
+            ResetTestState();
+            rules["Code"] = new RuleEntry { name = "VS Code", category = "code" };
+            var t1 = new DateTime(2026, 12, 23, 23, 59, 59);
+            var t2 = new DateTime(2026, 12, 24, 0, 0, 0);
+            ApplySampleLocked(t1, "Code", false);
+            ApplySampleLocked(t2, "Code", false);
+            var d1 = store.days["2026-12-23"];
+            var d2 = store.days["2026-12-24"];
+            AssertTest(d1.activeSeconds == 1 && d2.activeSeconds == 1, "midnight totals");
+            AssertTest(d1.apps["Code"].seconds == 1 && d2.apps["Code"].seconds == 1, "midnight app seconds");
+            AssertTest(d2.apps["Code"].hourly[0] == 1, "midnight hourly");
+            AssertTest(d1.segments.Count == 1 && d2.segments.Count == 1 && d2.segments[0].start == 0, "midnight segment");
+            AssertTest(!ReferenceEquals(curApp, d1.apps["Code"]) && ReferenceEquals(curApp, d2.apps["Code"]), "midnight current app");
+            AssertTest(curSessionSeconds == 2, "midnight session continues");
+
+            // 2) 90 天保留在持续运行中生效
+            ResetTestState();
+            var baseDate = new DateTime(2026, 12, 24);
+            for (int i = 0; i < 100; i++)
+            {
+                var key = baseDate.AddDays(-i).ToString("yyyy-MM-dd");
+                store.days[key] = new DayData { day = key };
+            }
+            PruneHistoryLocked(baseDate);
+            AssertTest(store.days.Count == MaxHistoryDays, "prune count");
+            AssertTest(store.days.ContainsKey(baseDate.AddDays(-(MaxHistoryDays - 1)).ToString("yyyy-MM-dd")), "prune keeps 90th");
+            AssertTest(!store.days.ContainsKey(baseDate.AddDays(-MaxHistoryDays).ToString("yyyy-MM-dd")), "prune drops 91st");
+
+            // 3) 时间线达到 2000 段后保留最近记录
+            ResetTestState();
+            rules["A"] = new RuleEntry { name = "A", category = "work" };
+            rules["B"] = new RuleEntry { name = "B", category = "fun" };
+            var dayStart = new DateTime(2026, 12, 24, 0, 0, 0);
+            for (int i = 0; i < 2005; i++)
+                ApplySampleLocked(dayStart.AddSeconds(i), i % 2 == 0 ? "A" : "B", false);
+            var capped = store.days["2026-12-24"];
+            AssertTest(capped.segments.Count == MaxSegmentsPerDay, "timeline capped");
+            AssertTest(capped.segments[0].start == 5, "timeline drops oldest");
+            AssertTest(capped.segments[^1].start == 2004 && capped.segments[^1].id == "A", "timeline keeps latest");
+
+            // 4) 两天各 480 个长中文名片段：按实际 UTF-8 字节裁剪到 120 KiB 内并标记截断
+            ResetTestState();
+            var longName = new string('测', 40);
+            rules["TestApp"] = new RuleEntry { name = longName, category = "work" };
+            var snapNow = new DateTime(2026, 12, 24, 23, 0, 0);
+            foreach (var key in new[] { "2026-12-23", "2026-12-24" })
+            {
+                var dd = new DayData { day = key, activeSeconds = 86400 };
+                dd.apps["TestApp"] = new AppData { name = longName, category = "work", seconds = 86400, launches = 1 };
+                for (int i = 0; i < 480; i++)
+                    dd.segments.Add(new Segment { id = "TestApp", start = i * 180, dur = 180 });
+                store.days[key] = dd;
+            }
+            var snapJson = BuildSnapshotJsonAt(snapNow);
+            var snapBytes = Encoding.UTF8.GetByteCount(snapJson);
+            AssertTest(snapBytes <= MaxSnapshotBytes, "snapshot bytes <= 120KiB: " + snapBytes);
+            using (var doc = JsonDocument.Parse(snapJson))
+            {
+                var root = doc.RootElement;
+                AssertTest(root.GetProperty("timelineTruncated").GetBoolean(), "today timeline truncated flag");
+                AssertTest(root.GetProperty("timeline").GetArrayLength() > 0, "today timeline remains");
+                var y = root.GetProperty("yesterday");
+                AssertTest(y.GetProperty("timelineTruncated").GetBoolean(), "yesterday timeline truncated flag");
+                AssertTest(y.GetProperty("timeline").GetArrayLength() > 0, "yesterday timeline remains");
+                AssertTest(y.GetProperty("timelineTotal").GetInt32() == 480, "yesterday timeline total");
+            }
+
+            Console.WriteLine("self-test passed: midnight, prune, timeline-cap, snapshot-size");
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine("self-test failed: " + ex.Message);
+            return 1;
+        }
     }
 
     // ---------------- 日志 ----------------
