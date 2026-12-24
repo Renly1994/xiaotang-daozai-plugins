@@ -1,7 +1,7 @@
 {
   "id": "daozai.wireless-receivers",
   "api_version": 2,
-  "version": "1.5.29",
+  "version": "1.5.30",
   "receivers": [
     {
       "vid": "1956",
@@ -1658,6 +1658,16 @@
       "vid": "3554",
       "pid": "FB56",
       "name": "VGN 蜻蜓 F2 大师+ 2.4G 鼠标接收器"
+    },
+    {
+      "vid": "36B0",
+      "pid": "3071",
+      "name": "WOBKEY Rainy75 V2 2.4G 键盘接收器"
+    },
+    {
+      "vid": "391D",
+      "pid": "1A1A",
+      "name": "VGN 蜻蜓3 大师版GT 2.4G 鼠标接收器"
     }
   ]
 }
