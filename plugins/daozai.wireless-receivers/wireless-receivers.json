@@ -1,7 +1,7 @@
 {
   "id": "daozai.wireless-receivers",
   "api_version": 2,
-  "version": "1.5.30",
+  "version": "1.5.31",
   "receivers": [
     {
       "vid": "1956",
@@ -1668,6 +1668,11 @@
       "vid": "391D",
       "pid": "1A1A",
       "name": "VGN 蜻蜓3 大师版GT 2.4G 鼠标接收器"
+    },
+    {
+      "vid": "3654",
+      "pid": "5055",
+      "name": "3654:5055 2.4G 耳机接收器（烛龙 ZG4 等）"
     }
   ]
 }
