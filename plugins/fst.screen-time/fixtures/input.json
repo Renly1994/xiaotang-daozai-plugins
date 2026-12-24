@@ -1,0 +1,10 @@
+{
+  "sources": {
+    "default": {
+      "status": "ready",
+      "text": "{\"version\":1,\"day\":\"2026-12-23\",\"generatedAt\":1798010400000,\"active\":true,\"totalSeconds\":23520,\"switches\":87,\"first\":\"09:12\",\"last\":\"15:20\",\"yesterdaySeconds\":26280,\"weekAvgSeconds\":21600,\"daysTracked\":5,\"current\":{\"id\":\"Code\",\"name\":\"VS Code\",\"category\":\"code\",\"seconds\":125},\"categories\":[{\"id\":\"work\",\"label\":\"工作\",\"seconds\":9000,\"hourly\":[0,0,0,0,0,0,0,0,0,1200,900,1500,600,300,0,0,0,0,0,0,0,0,0,0]},{\"id\":\"code\",\"label\":\"开发\",\"seconds\":5400,\"hourly\":[0,0,0,0,0,0,0,0,0,300,600,900,1200,900,300,0,0,0,0,0,0,0,0,0]},{\"id\":\"comm\",\"label\":\"沟通\",\"seconds\":2100,\"hourly\":[0,0,0,0,0,0,0,0,0,100,200,300,400,300,100,0,0,0,0,0,0,0,0,0]},{\"id\":\"browser\",\"label\":\"浏览\",\"seconds\":4020,\"hourly\":[0,0,0,0,0,0,0,0,0,200,300,500,700,600,400,200,0,0,0,0,0,0,0,0]},{\"id\":\"fun\",\"label\":\"娱乐\",\"seconds\":3000,\"hourly\":[0,0,0,0,0,0,0,0,0,0,0,300,600,300,0,0,0,0,0,0,0,0,0,0]}],\"apps\":[{\"id\":\"JianyingPro\",\"name\":\"剪映专业版\",\"category\":\"work\",\"seconds\":9000,\"launches\":4},{\"id\":\"Code\",\"name\":\"VS Code\",\"category\":\"code\",\"seconds\":5400,\"launches\":6},{\"id\":\"chrome\",\"name\":\"Chrome\",\"category\":\"browser\",\"seconds\":4020,\"launches\":12},{\"id\":\"cloudmusic\",\"name\":\"网易云音乐\",\"category\":\"fun\",\"seconds\":3000,\"launches\":2},{\"id\":\"Weixin\",\"name\":\"微信\",\"category\":\"comm\",\"seconds\":2100,\"launches\":18}]}"
+    }
+  },
+  "now": 1798010490000,
+  "settings": { "goal_hours": "8", "break_minutes": "60" }
+}
