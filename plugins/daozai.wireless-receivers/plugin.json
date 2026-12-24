@@ -2,13 +2,15 @@
   "id": "daozai.wireless-receivers",
   "name": "无线设备兼容包",
   "author": "岛仔",
-  "version": "1.5.21",
+  "version": "1.5.31",
   "api": 1,
   "runtime": "assets",
   "entry": "wireless-receivers.json",
   "cover": "cover.png",
   "owner": "wireless",
-  "capabilities": ["wireless.receivers"],
+  "capabilities": [
+    "wireless.receivers"
+  ],
   "dataVersion": 1,
   "permissions": {},
   "settings": []
