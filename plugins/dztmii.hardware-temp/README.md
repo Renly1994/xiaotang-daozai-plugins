@@ -22,10 +22,10 @@
 
 #### 1. 一键准备（管理员 PowerShell 中运行）
 
-**安全部署位置**：桥接程序部署在管理员保护目录 `%ProgramData%\HardwareTempBridge`（即 `C:\ProgramData\HardwareTempBridge`），**不放在桌面等普通用户可写目录**，避免低权限进程替换 EXE/DLL 后被管理员权限加载导致提权风险。脚本用全新的 DACL 覆盖该目录：关闭继承、移除原有全部授权（不残留任何其他显式写入权限），只保留 Administrators / SYSTEM 完全控制与普通 Users 只读执行，属主设为 Administrators，并在写入前与部署后分别校验。
+**安全部署位置**：桥接程序部署在管理员保护目录 `%ProgramData%\HardwareTempBridge`（即 `C:\ProgramData\HardwareTempBridge`），**不放在桌面等普通用户可写目录**，避免低权限进程替换 EXE/DLL 后被管理员权限加载导致提权风险。脚本会先用全新 DACL 锁定该目录本身：关闭继承、移除原有全部授权（不残留任何其他显式写入权限），只保留 Administrators / SYSTEM 完全控制与普通 Users 只读执行，属主设为 Administrators，并对每个写入的托管文件与子目录逐个复核 ACL。
 
 1. 把下方第 4 节「C# 源码」整段保存为文件 `TempBridge.cs`（保存到当前用户桌面，例如 `%USERPROFILE%\Desktop\TempBridge.cs`）。
-2. **右键开始菜单选择「终端(管理员)」或「Windows PowerShell(管理员)」**，运行下面这段脚本（纯 ASCII 文本，无 BOM 依赖，在 Windows PowerShell 5.1 与 PowerShell 7 中行为一致）。脚本按顺序执行：检查管理员身份 → 检查部署目录及其上级路径和目录内已有文件是否存在重解析点（符号链接 / 联接点）→ 创建或复用目录并用全新 DACL 锁定、校验 → 清空复用目录中的旧文件（含旧 EXE / DLL）→ 在受保护目录中下载官方 LibreHardwareMonitor v0.9.6、复制 `TempBridge.cs` 并用 Windows 自带 .NET 编译器编译 → 对目录及其中每个文件逐个重置并复核 ACL。**任何一步校验不通过都会立即停止，不会启动桥接。**
+2. **右键开始菜单选择「终端(管理员)」或「Windows PowerShell(管理员)」**，运行下面这段脚本（纯 ASCII 文本，无 BOM 依赖，在 Windows PowerShell 5.1 与 PowerShell 7 中行为一致）。脚本按顺序执行：检查管理员身份 → 检查部署目录及其上级路径是否存在重解析点（符号链接 / 联接点）、桌面是否存在 `TempBridge.cs` → 在 `%ProgramData%` 下新建**独立且 ACL 锁定的暂存目录**，在其中下载官方 LibreHardwareMonitor v0.9.6、复制源码并编译 `TempBridge.exe`，并对暂存目录内全部文件与子目录逐个重置并复核 ACL → 全部通过后，先检查部署目录内待替换的托管目标（含子项）无重解析点，再锁定部署目录 DACL，**只替换本插件托管的文件（LibreHardwareMonitor 包内文件与 `TempBridge.exe` / `TempBridge.cs`），不清空目录、不删除或改动目录中的无关文件** → 最后自动清理暂存目录。**如果缺少源码、下载失败、编译失败或 ACL 校验不通过，脚本会在触碰原有安装前停止并清理暂存目录，原安装完整保留，且全程不会启动桥接。**
 
 ```powershell
 $ErrorActionPreference = 'Stop'
@@ -120,85 +120,139 @@ function Set-LockedAcl {
     Set-Acl -LiteralPath $Path -AclObject $acl
 }
 
-# 1) Reparse point check: the deploy dir and every existing ancestor must not be a symlink / junction
-$probe = $dir
-while ($probe) {
-    if (Test-Path -LiteralPath $probe) {
-        $attr = [System.IO.File]::GetAttributes($probe)
-        if (($attr -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
-            throw "Path $probe is a reparse point (symlink / junction); refusing to deploy so the target cannot be redirected. Nothing was written. Remove it and retry."
+# Walk a path and every existing ancestor; throw on any reparse point (symlink / junction).
+function Assert-NoReparseChain([string]$Path) {
+    $probe = $Path
+    while ($probe) {
+        if (Test-Path -LiteralPath $probe) {
+            $attr = [System.IO.File]::GetAttributes($probe)
+            if (($attr -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                throw "Path $probe is a reparse point (symlink / junction); refusing to replace or write there. Nothing was changed by this run. Remove it and retry."
+            }
+        }
+        $parent = Split-Path -Parent $probe
+        if (-not $parent -or $parent -eq $probe) { break }
+        $probe = $parent
+    }
+}
+
+# Check an item and all its descendants for reparse points (before replacing managed items).
+function Assert-NoReparseTree([string]$Root) {
+    if (-not (Test-Path -LiteralPath $Root)) { return }
+    $items = @((Get-Item -LiteralPath $Root -Force)) + @(Get-ChildItem -LiteralPath $Root -Recurse -Force -ErrorAction Stop)
+    foreach ($it in $items) {
+        if (($it.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Reparse point found at $($it.FullName); refusing to touch it. Existing installation was left unchanged."
         }
     }
-    $parent = Split-Path -Parent $probe
-    if (-not $parent -or $parent -eq $probe) { break }
-    $probe = $parent
 }
 
-# 2) Create the directory, or reuse an existing one (its ACL is reset and old contents wiped below)
+# 1) Pre-flight checks on the destination path and input source BEFORE touching any existing file
+Assert-NoReparseChain $dir
 if (Test-Path -LiteralPath $dir) {
-    if (-not (Test-Path -LiteralPath $dir -PathType Container)) { throw "$dir exists but is not a directory; stopping." }
-} else {
-    [void][System.IO.Directory]::CreateDirectory($dir)
+    if (-not (Test-Path -LiteralPath $dir -PathType Container)) { throw "$dir exists but is not a directory; stopping without changing anything." }
 }
-
-# 3) BEFORE writing any file: reset the directory DACL (drops all old explicit grants, disables inheritance)
-#    and verify the final ACL; stop immediately if it is not exactly what we want.
-Set-LockedAcl -Path $dir -IsDir
-if (-not (Test-SafeAcl -Path $dir -IsDir)) {
-    throw "Final ACL of $dir is not 'Administrators/SYSTEM writable, Users read+execute only'. Deployment stopped, nothing was written, do not run the bridge. Inspect with: icacls `"$dir`""
-}
-
-# 4) Reused directory: wipe all old contents (old EXE / DLL / subdirectories); stop on any reparse point
-foreach ($item in @(Get-ChildItem -LiteralPath $dir -Force)) {
-    if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
-        throw "Reparse point found: $($item.FullName). Deployment stopped, do not run the bridge."
-    }
-    Remove-Item -LiteralPath $item.FullName -Recurse -Force
-}
-
-# 5) Inside the protected directory: download official LibreHardwareMonitor v0.9.6, copy TempBridge.cs, compile
 $srcCs = Join-Path ([Environment]::GetFolderPath('Desktop')) 'TempBridge.cs'
 if (-not (Test-Path -LiteralPath $srcCs -PathType Leaf)) {
-    throw "TempBridge.cs not found on the current user's Desktop ($srcCs). Save the C# source from section 4 as Desktop\TempBridge.cs and rerun."
+    throw "TempBridge.cs not found on the current user's Desktop ($srcCs). Save the C# source from README section 4 as Desktop\TempBridge.cs and rerun. Existing installation (if any) was left completely unchanged."
 }
-$zip = Join-Path $dir 'lhm.zip'
-Invoke-WebRequest -Uri "https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases/download/v0.9.6/LibreHardwareMonitor.zip" -OutFile $zip
-Expand-Archive -Path $zip -DestinationPath $dir -Force
-Remove-Item -LiteralPath $zip -Force
-Copy-Item -LiteralPath $srcCs -Destination (Join-Path $dir 'TempBridge.cs') -Force
 
-$csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+# 2) Build in a brand new, ACL-protected, independent staging directory on the same volume.
+#    No existing file in $dir is deleted or overwritten until staging is fully verified.
+$stageDir = Join-Path $env:ProgramData ('HardwareTempBridge.stage.' + [Guid]::NewGuid().ToString('N'))
+[void][System.IO.Directory]::CreateDirectory($stageDir)
+Set-LockedAcl -Path $stageDir -IsDir
+if (-not (Test-SafeAcl -Path $stageDir -IsDir)) {
+    throw "Final ACL of $stageDir is not 'Administrators/SYSTEM writable, Users read+execute only' for staging directory. Stopped before touching the existing installation."
+}
+
+$replacedFileCount = 0
+try {
+    $zip = Join-Path $stageDir 'lhm.zip'
+    Invoke-WebRequest -Uri "https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases/download/v0.9.6/LibreHardwareMonitor.zip" -OutFile $zip -ErrorAction Stop
+    if (-not (Test-Path -LiteralPath $zip -PathType Leaf) -or (Get-Item -LiteralPath $zip).Length -eq 0) {
+        throw "Download of LibreHardwareMonitor.zip did not produce a non-empty file. Existing installation was left completely unchanged."
+    }
+    Expand-Archive -Path $zip -DestinationPath $stageDir -Force -ErrorAction Stop
+    Remove-Item -LiteralPath $zip -Force
+    if (-not (Test-Path -LiteralPath (Join-Path $stageDir 'LibreHardwareMonitorLib.dll') -PathType Leaf)) {
+        throw "LibreHardwareMonitorLib.dll is missing after extracting the archive. Existing installation was left completely unchanged."
+    }
+
+    $stageCs = Join-Path $stageDir 'TempBridge.cs'
+    Copy-Item -LiteralPath $srcCs -Destination $stageCs -Force
+    $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+    $stageExe = Join-Path $stageDir 'TempBridge.exe'
+    & $csc /nologo /target:winexe "/out:$stageExe" "/r:$stageDir\LibreHardwareMonitorLib.dll" "$stageCs"
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $stageExe -PathType Leaf)) {
+        throw "Compilation failed in staging directory. Existing installation was left completely unchanged."
+    }
+
+    # Verify ACL of every staged file and subdirectory BEFORE touching the live install
+    Set-LockedAcl -Path $stageDir -IsDir
+    $stagedAll = @(Get-ChildItem -LiteralPath $stageDir -Recurse -Force)
+    foreach ($it in $stagedAll) {
+        if (($it.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Reparse point appeared in staging at $($it.FullName). Stopped without changing the existing installation."
+        }
+        Set-LockedAcl -Path $it.FullName -IsDir:$it.PSIsContainer
+        if (-not (Test-SafeAcl -Path $it.FullName -IsDir:$it.PSIsContainer)) {
+            throw "Final ACL of $($it.FullName) in staging is not 'Administrators/SYSTEM writable, Users read+execute only'. Stopped without changing the existing installation."
+        }
+    }
+
+    # 3) Final pre-replacement safety checks on destination (still before any replacement)
+    Assert-NoReparseChain $dir
+    foreach ($top in @(Get-ChildItem -LiteralPath $stageDir -Force)) {
+        $destTop = Join-Path $dir $top.Name
+        if (Test-Path -LiteralPath $destTop) {
+            Assert-NoReparseTree $destTop
+            $destIsDir = Test-Path -LiteralPath $destTop -PathType Container
+            if ($destIsDir -ne $top.PSIsContainer) {
+                throw "Existing item $destTop has an unexpected type (expected container=$($top.PSIsContainer)). Refusing to replace; existing installation was left unchanged."
+            }
+        }
+    }
+
+    # 4) Apply: lock the install directory DACL (never wipe its contents), then copy ONLY managed files
+    #    (everything present in verified staging = LHM package files + TempBridge.exe + TempBridge.cs).
+    #    Unrelated files placed in $dir by the user are never deleted or modified.
+    if (-not (Test-Path -LiteralPath $dir)) { [void][System.IO.Directory]::CreateDirectory($dir) }
+    Set-LockedAcl -Path $dir -IsDir
+    if (-not (Test-SafeAcl -Path $dir -IsDir)) {
+        throw "Final ACL of $dir is not 'Administrators/SYSTEM writable, Users read+execute only'. Deployment stopped."
+    }
+
+    $stagedDirs = @($stagedAll | Where-Object { $_.PSIsContainer } | Sort-Object { $_.FullName.Length })
+    foreach ($d in $stagedDirs) {
+        $rel = $d.FullName.Substring($stageDir.Length + 1)
+        $destD = Join-Path $dir $rel
+        if (-not (Test-Path -LiteralPath $destD)) { [void][System.IO.Directory]::CreateDirectory($destD) }
+        Set-LockedAcl -Path $destD -IsDir
+        if (-not (Test-SafeAcl -Path $destD -IsDir)) {
+            throw "Final ACL of $destD is not 'Administrators/SYSTEM writable, Users read+execute only'."
+        }
+    }
+
+    $stagedFiles = @($stagedAll | Where-Object { -not $_.PSIsContainer })
+    foreach ($f in $stagedFiles) {
+        $rel = $f.FullName.Substring($stageDir.Length + 1)
+        $destF = Join-Path $dir $rel
+        [System.IO.File]::Copy($f.FullName, $destF, $true)
+        Set-LockedAcl -Path $destF -IsDir:$false
+        if (-not (Test-SafeAcl -Path $destF -IsDir:$false)) {
+            throw "Final ACL of $destF is not 'Administrators/SYSTEM writable, Users read+execute only'. Do not run the bridge."
+        }
+        $replacedFileCount++
+    }
+} finally {
+    if (Test-Path -LiteralPath $stageDir) {
+        Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 $exePath = Join-Path $dir 'TempBridge.exe'
-& $csc /nologo /target:winexe "/out:$exePath" "/r:$dir\LibreHardwareMonitorLib.dll" "$dir\TempBridge.cs"
-if ($LASTEXITCODE -ne 0) {
-    Remove-Item -LiteralPath $exePath -Force -ErrorAction SilentlyContinue
-    throw "Compilation failed; removed any TempBridge.exe. Make sure .NET Framework 4.x is available and rerun."
-}
-
-# 6) Post-deploy recheck: reset and verify the ACL of the directory and EVERY child (new TempBridge.exe,
-#    all extracted DLLs, subdirectories), rejecting any reparse point.
-$all = @(Get-ChildItem -LiteralPath $dir -Recurse -Force)
-$bad = New-Object System.Collections.ArrayList
-if (-not (Test-SafeAcl -Path $dir -IsDir)) { [void]$bad.Add($dir) }
-foreach ($item in $all) {
-    if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
-        [void]$bad.Add($item.FullName + " (reparse point)")
-        continue
-    }
-    try {
-        Set-LockedAcl -Path $item.FullName -IsDir:$item.PSIsContainer
-    } catch {
-        [void]$bad.Add($item.FullName + " (" + $_.Exception.Message + ")")
-        continue
-    }
-    if (-not (Test-SafeAcl -Path $item.FullName -IsDir:$item.PSIsContainer)) { [void]$bad.Add($item.FullName) }
-}
-if ($bad.Count -gt 0) {
-    Remove-Item -LiteralPath $exePath -Force -ErrorAction SilentlyContinue
-    throw ("ACL verification failed for these objects; removed TempBridge.exe and stopped. Do not run the bridge: " + ($bad -join '; '))
-}
-
-Write-Host "Bridge deployed to the protected directory and passed the ACL check: $exePath" -ForegroundColor Green
+Write-Host "Bridge updated in $dir ($replacedFileCount managed files installed/verified; unrelated files in the folder were preserved)." -ForegroundColor Green
 Write-Host "Next: start TempBridge.exe from an elevated PowerShell as described in README (Start / stop manually)." -ForegroundColor Green
 ```
 
@@ -231,7 +285,7 @@ Test-Path -LiteralPath (Join-Path $p 'TempBridge.exe')
   Stop-Process -Name TempBridge -Force -ErrorAction SilentlyContinue
   ```
   停止后岛仔插件会自动进入「温度探针未连接」离线状态；重新启动桥接并授权后，收到新鲜样本即自动恢复，无需重启岛仔。
-- **更新方式**：后续更新桥接代码时，在管理员 PowerShell 中先停止旧桥接进程，再重新执行第 1 节脚本（脚本会重新用全新 DACL 覆盖目录、清空旧文件、重新下载编译并逐个复核 ACL）；请勿在普通权限下修改 `$dir` 中的 EXE、DLL 或脚本（ACL 已阻止普通用户写入）。
+- **更新方式**：后续更新桥接代码时，在管理员 PowerShell 中先停止旧桥接进程，再重新执行第 1 节脚本（脚本会先在受保护暂存目录重新下载编译并逐个复核 ACL，全部成功后才仅替换托管文件；缺少源码、下载或编译失败时原安装保持不变）；请勿在普通权限下修改 `$dir` 中的 EXE、DLL 或脚本（ACL 已阻止普通用户写入）。
 
 #### 3. 桥接接口安全限制说明
 
