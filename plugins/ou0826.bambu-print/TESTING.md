@@ -46,6 +46,7 @@ Get-ChildItem .\fixtures\*.json | ForEach-Object {
 | `notice-fail` | 上次 `running`，这次 `FAILED`（2 项 HMS） | 出现 `notice`：`打印失败` · `…，告警 2 项，请在打印机上查看` |
 | `notice-repeat` | 上次已是 `succeeded`，这次还是 `FINISH` | **无** `notice`（不重复打扰） |
 | `notice-old-record` | 1.0.2 的 storage（没有 `state`）+ `FINISH` | **无** `notice`（升级后首次不误报） |
+| `notice-regressed` | 12:00:00 已存 `RUNNING new.3mf`；12:00:05 桥回放 `age=10` 的 `FINISH old.3mf`（观测到 11:59:55，比 `last.at` 早 5 秒） | **无** `notice`；`last.at` 与 `state=running` 不变；显示 `监控没有新数据`，历史为最新读数 |
 
 画布检查：覆盖机型映射——
 
@@ -64,6 +65,7 @@ Get-ChildItem .\fixtures\*.json | ForEach-Object {
 
 提醒（`notice`，需岛仔 v0.6.75+ 的 `notice` 能力；0.6.80 上验证）：只在「`running`/`paused` → `succeeded`/`error`」
 的跃迁发一条，`id` 为 `finish-<observed>` / `fail-<observed>`；终态持续刷新不再发；旧记录没有 `state` 时首帧不误报。
+观测时间（`now - age`）比 `storage.last.at` 更旧的快照会被直接拒绝：不做跃迁、不发提醒、不覆盖 latest（见 `notice-regressed`）。
 0.6.80 的 `--plugin-test` 下输出会带 `"openPage": true`（宿主声明支持时）。
 
 三种离线都核对过「当前区无旧值 + 历史区两行」：`progress_pct` 与 `metrics` 为空，

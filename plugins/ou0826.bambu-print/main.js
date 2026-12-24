@@ -252,6 +252,15 @@ function refresh(input) {
     var jobIsCurrent = state !== 'idle' && state !== 'offline' && state !== 'succeeded';
     var observed = nowSec() - (age == null ? 0 : Math.round(age));
 
+    // 5b) 状态桥重连后可能回放一份较旧、但 age 仍 ≤ 20 的快照。
+    // 比已有最新记录更旧的快照不参与刷新：不做状态跃迁（不会把旧任务报成刚完成），
+    // 也不覆盖 storage.last（at / state 不被倒退）。显示上按“没有新数据”处理，历史区给最新读数。
+    if (last && typeof last.at === 'number' && observed < last.at) {
+        return noLive('offline', '监控没有新数据',
+            '收到的是较早的快照（比最新记录早 ' + Math.round(last.at - observed) + ' 秒），已保留最新读数。',
+            last, last.model || model);
+    }
+
     // 两列读数：层数 / 喷嘴 / 热床；暂停时补一条静态剩余时间（运行时的剩余交给宿主倒计时）
     var metrics = [];
     if (layer != null && totalLayer != null) {
