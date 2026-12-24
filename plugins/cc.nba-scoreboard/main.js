@@ -1,11 +1,11 @@
 /*
  * NBA 比分牌 · 岛仔 SDK v1
  *
- * 数据来自 ESPN 公开比分接口。脚本只消费宿主提供的只读 sources.board，
+ * 数据来自用户自行填写并授权的 HTTPS 比分数据源（network.userUrl）。
+ * 脚本只消费宿主传入的只读 input.source，不内置任何第三方端点或域名，
  * 不自行联网；所有时间按 input.tz 的本地偏移展示。
  */
 
-var SCOREBOARD_URL = "https://www.espn.com/nba/scoreboard";
 var LIVE_COLOR = "#FF5B4D";
 var MAX_CACHE_MS = 24 * 60 * 60 * 1000;
 var WIDTH = 387;
@@ -192,8 +192,8 @@ function scoreText(value) {
 
 function safeLink(value) {
     var href = String(value || "");
-    if (/^https:\/\/www\.espn\.com(?:\/|$)/.test(href)) return href;
-    return SCOREBOARD_URL;
+    if (/^https:\/\//.test(href)) return href;
+    return "";
 }
 
 function canonicalAbbr(raw) {
@@ -535,18 +535,19 @@ function parseScoreboard(payload, now, offsetMinutes) {
                 else homeWinner = true;
             }
         }
-        var link = SCOREBOARD_URL;
+        var link = "";
         var links = Array.isArray(rawEvent.links) ? rawEvent.links : [];
         for (j = 0; j < links.length; j += 1) {
             var candidate = links[j];
             if (!candidate) continue;
             var rel = Array.isArray(candidate.rel) ? candidate.rel.join(" ") : String(candidate.rel || "");
             var href = safeLink(candidate.href);
+            if (!href) continue;
             if (rel.indexOf("summary") >= 0) {
                 link = href;
                 break;
             }
-            if (link === SCOREBOARD_URL && rel.indexOf("gamecast") >= 0) link = href;
+            if (!link && rel.indexOf("gamecast") >= 0) link = href;
         }
         var venue = cleanLine(competition.venue && (competition.venue.fullName || competition.venue.name) || "", 36);
         events.push({
@@ -774,11 +775,10 @@ function buttonNodes(nodes, label, rect, hit, hint, selected, id, fill) {
 
 function headerNodes(title, subtitle) {
     var nodes = [
-        textNode(title, 12, 25, 22, "$text", { weight: 800, max_width: 246 }),
+        textNode(title, 12, 25, 22, "$text", { weight: 800, max_width: 300 }),
         textNode(subtitle, 12, 45, 11, "$muted", { weight: 500, max_width: 362 }),
         { line: [10, 53, 377, 53], stroke: "$track", width: 1 }
     ];
-    buttonNodes(nodes, "ESPN", [265, 6, 52, 28], { open: SCOREBOARD_URL }, "打开 ESPN 比分页");
     buttonNodes(nodes, "刷新", [324, 6, 53, 28], { action: "refresh" }, "立即刷新比分");
     return nodes;
 }
@@ -1017,7 +1017,7 @@ function footerNodes(nodes, baseline, context) {
         ? "缓存于 " + shortDateTime(context.savedAt, context.offset)
         : "更新 " + shortDateTime(context.now, context.offset);
     nodes.push(textNode(leftText, 12, baseline, 10, "$muted", { weight: 500, max_width: 175 }));
-    nodes.push(textNode("数据来源 ESPN", 375, baseline, 10, "$muted", {
+    nodes.push(textNode("用户授权数据源", 375, baseline, 10, "$muted", {
         align: "right", weight: 500, max_width: 145
     }));
 }
@@ -1772,13 +1772,13 @@ function sourceStateResult(base, storage, summary, title, instructions, pinnedTe
 }
 
 function unconfiguredResult(base, storage) {
-    return sourceStateResult(base, storage, "等待授权 ESPN 比分数据源", "连接 ESPN 比分数据源",
-        ["前往 设置 → 插件 → 已安装", "找到 NBA 比分牌并授权 ESPN 数据源"], "NBA 待授权");
+    return sourceStateResult(base, storage, "等待填写并授权 HTTPS 比分数据源", "连接 NBA 比分数据源",
+        ["前往 设置 → 插件 → 已安装 → NBA 比分牌", "填写你有权使用的 HTTPS 比分 JSON 地址并授权"], "NBA 待配置");
 }
 
 function offlineResult(base, storage) {
     return sourceStateResult(base, storage, "比分数据源暂不可用", "未能获取 NBA 比分",
-        ["请检查网络和 ESPN 数据源授权", "稍后自动重试，也可以点击「刷新」"], "NBA 数据离线");
+        ["请检查网络和已授权的数据源地址", "稍后自动重试，也可以点击「刷新」"], "NBA 数据离线");
 }
 
 function fallbackResult(input) {
@@ -1862,7 +1862,7 @@ function compute(input) {
         detailTab: storage.detailTab || "trend"
     };
     var sources = input && input.sources ? input.sources : {};
-    var source = sources && sources.board ? sources.board : null;
+    var source = (input && input.source) || (sources && (sources.default || sources.board)) || null;
     var sourceStatus = source && typeof source.status === "string" ? source.status : "offline";
 
     if (sourceStatus === "unconfigured") {

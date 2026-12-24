@@ -1,6 +1,6 @@
 # NBA 比分牌
 
-为 [岛仔插件集市](https://github.com/Renly1994/xiaotang-daozai-plugins) 软件写的 NBA 每日赛程与比分插件。只在岛仔宿主内运行，通过宿主授权的只读数据源获取 ESPN 公开比分接口，不自行发起网络请求。
+为 [岛仔插件集市](https://github.com/Renly1994/xiaotang-daozai-plugins) 开发的 NBA 每日赛程与比分插件。不在插件内写死任何第三方比分接口或打包受版权保护的球队队徽，仅在岛仔宿主内通过 `network.userUrl` 消费用户自行填写并授权的 HTTPS 只读 JSON 数据源。
 
 ![NBA 比分牌封面](cover.png)
 
@@ -71,13 +71,13 @@ cc.nba-scoreboard/
 2. 在「已安装」底部打开「开发者工具」，点击「安装本地插件…」。
 3. 选择本目录中的 `plugin.json`；如果拿到的是 ZIP，请先完整解压，再选择解压后的 `plugin.json`。
 4. 回到「已安装」，打开 **NBA 比分牌** 的开关。
-5. 在插件下方授权数据源 **ESPN NBA 比分**（清单声明的 HTTPS 来源），否则页面会显示“等待授权 ESPN 比分数据源”。
+5. 在插件详情的「授权数据源」中填写你有权使用并符合其服务条款的单个 **HTTPS 比分 JSON 地址**（`network.userUrl`，兼容含 `events[]` / `competitions[]` / `competitors[]` / `status.type` 的 scoreboard JSON 结构），并授予 `source.read: "https"` 权限。
 6. 把「设置 → 页面管理 → 状态详情」设为开启，即可在岛仔状态详情页看到画布；收起时可在岛上常驻位看到比分条。
 
-授权范围仅包括：
+权限范围：
 
-- `site.web.api.espn.com`：读取 NBA 每日比分 JSON；
-- `www.espn.com`：仅用于页头「ESPN」按钮由宿主在浏览器打开 NBA 比分页；比赛卡片点击已改为岛仔内展示。
+- 仅声明 `permissions: { "source.read": "https" }` 与 `network: { "userUrl": true, "minRefreshSeconds": 60 }`；
+- 插件不内置任何第三方域名、接口地址或外链按钮，完全由用户自行配置并授权。
 
 ### 选择主队（自动模式优先）
 

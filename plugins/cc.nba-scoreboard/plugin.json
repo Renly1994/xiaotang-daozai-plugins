@@ -23,16 +23,7 @@
     "source.read": "https"
   },
   "network": {
-    "hosts": [
-      "site.web.api.espn.com",
-      "www.espn.com"
-    ],
-    "sources": [
-      {
-        "key": "board",
-        "url": "https://site.web.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?region=cn&lang=zh"
-      }
-    ],
+    "userUrl": true,
     "minRefreshSeconds": 60
   },
   "settings": [
