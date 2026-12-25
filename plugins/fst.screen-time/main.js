@@ -552,6 +552,7 @@ function parseSnap(src, nowMs) {
     snap: {
       version: version,
       day: raw.day,
+      rulesUrl: validRulesUrl(raw.rulesUrl) ? raw.rulesUrl.trim() : "",
       hour: Number.isFinite(raw.hour) ? raw.hour : 0,
       minute: Number.isFinite(raw.minute) ? raw.minute : 0,
       yesterdayToDateSeconds: Number.isFinite(raw.yesterdayToDateSeconds) ? raw.yesterdayToDateSeconds : 0,
@@ -1059,7 +1060,7 @@ function buildSwitchesView(s, settings, input) {
   if (hasUnk) {
     const names = s.unknown.slice(0, 2).map((u) => u.name).join("、");
     nodes.push({ text: "未归类 " + s.unknown.length + " 个 · " + truncate(names, 16), x: 24, y: ub, size: 10, fill: "$muted", max_width: 238 });
-    nodes.push({ rect: [270, ub - 14, 93, 20], r: 10, fill: "#5B9DFF26", hit: { copy: classifyUrl(settings) }, hover: { lift: 1, opacity: 1, hint: "点击复制归类网址" } });
+    nodes.push({ rect: [270, ub - 14, 93, 20], r: 10, fill: "#5B9DFF26", hit: { copy: classifyUrl(settings, s) }, hover: { lift: 1, opacity: 1, hint: "点击复制归类网址" } });
     nodes.push({ text: "复制归类网址", x: 316.5, y: ub, size: 9.5, fill: ACCENT, weight: 650, align: "center" });
   }
 
@@ -1231,13 +1232,23 @@ function normalizeView(v) {
   return VIEW_IDS.indexOf(v) >= 0 ? v : "today";
 }
 
-// 归类页地址：默认按默认端口；若采集器使用了自定义端口或带访问令牌的路径，可在设置里填实际地址。
-function classifyUrl(settings) {
-  const def = "http://127.0.0.1:18765/rules";
+// 归类页地址：
+// 1. 用户在设置中显式填写的自定义回环地址优先；
+// 2. 未填写、或仍是旧版默认的无令牌地址时，使用采集器快照附带的本机授权归类地址（采集器 1.1.2+）；
+// 3. 旧采集器没有该字段时回退到旧默认地址。
+const LEGACY_CLASSIFY_URL = "http://127.0.0.1:18765/rules";
+
+function validRulesUrl(raw) {
+  return typeof raw === "string" && /^http:\/\/(127\.0\.0\.1|localhost)(:\d{1,5})?\/[A-Za-z0-9_\-./?=&%]*$/.test(raw.trim());
+}
+
+function classifyUrl(settings, snap) {
   const raw = settings && typeof settings.classify_url === "string" ? settings.classify_url.trim() : "";
-  if (!raw) return def;
-  if (!/^http:\/\/(127\.0\.0\.1|localhost)(:\d{1,5})?\/[A-Za-z0-9_\-./?=&%]*$/.test(raw)) return def;
-  return raw;
+  if (raw && raw !== LEGACY_CLASSIFY_URL && validRulesUrl(raw)) return raw;
+  const fromSnap = snap && typeof snap.rulesUrl === "string" ? snap.rulesUrl.trim() : "";
+  if (validRulesUrl(fromSnap)) return fromSnap;
+  if (raw && validRulesUrl(raw)) return raw;
+  return LEGACY_CLASSIFY_URL;
 }
 
 function build(input, view) {
