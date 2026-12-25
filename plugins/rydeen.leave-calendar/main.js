@@ -1191,9 +1191,13 @@ function buildMainCanvas(storage, settings, calCtx, todayIso, nowMs, justLocked,
     });
     nodes.push(kubaiIconNode("chevronLeft", 6.5, 7.5, 15, "$text", 2.2));
 
+    const pageTag = "m" + viewYear + pad2(viewMonth) + "s" + (storage.scrollSeq || 0) + "-";
+
     nodes.push({
+        id: "nav-" + pageTag,
         text: viewYear + " · " + pad2(viewMonth),
-        at: [72, 20.5], size: 15.5, weight: 800, align: "center", fill: "$text"
+        at: [72, 20.5], size: 15.5, weight: 800, align: "center", fill: "$text",
+        animate: { ms: 180, ease: "linear" }
     });
 
     nodes.push({
@@ -1538,7 +1542,7 @@ function buildMainCanvas(storage, settings, calCtx, todayIso, nowMs, justLocked,
         }
 
         const bgNode = {
-            id: "bg-c" + comp[0].r + "-" + comp[0].c0,
+            id: pageTag + "bg-c" + comp[0].r + "-" + comp[0].c0,
             path: pathStr,
             fill: hl ? accent.solid : accent.soft,
             animate: { ms: 240, ease: "spring" }
@@ -1562,7 +1566,7 @@ function buildMainCanvas(storage, settings, calCtx, todayIso, nowMs, justLocked,
                 const lw = round1(lx1 - lx0);
                 const halfW = round1(lw / 2);
                 pillNodes.push({
-                    id: "lp-r" + r + "-" + lIdx,
+                    id: pageTag + "lp-r" + r + "-" + lIdx,
                     path: g3Path(lx0, round1(cyTop + pillPadY), lw, pillH, pillRad, pillRad),
                     fill: COLOR_LEAVE_BG,
                     animate: { ms: 260, ease: "spring" }
@@ -1586,7 +1590,7 @@ function buildMainCanvas(storage, settings, calCtx, todayIso, nowMs, justLocked,
             const lx0 = round1(cStart * cellW + 4.5);
             const lx1 = round1((cEnd + 1) * cellW - 4.5);
             pillNodes.push({
-                id: "lp-r" + r + "-" + lIdx,
+                id: pageTag + "lp-r" + r + "-" + lIdx,
                 path: g3Path(lx0, round1(cyTop + pillPadY), round1(lx1 - lx0), pillH, pillRad, pillRad),
                 fill: COLOR_LEAVE_BG,
                 animate: { ms: 260, ease: "spring" }
@@ -1611,7 +1615,7 @@ function buildMainCanvas(storage, settings, calCtx, todayIso, nowMs, justLocked,
         // Layer 4C: 休息日加班攒休 — 用柔和 G3 色块区分（不用虚线框！）+ 极简 +1 标记
         if (item.isOvertime) {
             overtimeNodes.push({
-                id: "ot-" + item.iso,
+                id: pageTag + "ot-" + item.iso,
                 path: g3Path(round1(c * cellW + 4), round1(cyTop + restPadY), round1(cellW - 8), round1(cellH - restPadY * 2), 11, 11),
                 fill: COLOR_OT_BLOCK,
                 animate: { ms: 220, ease: "spring" }
@@ -1648,7 +1652,7 @@ function buildMainCanvas(storage, settings, calCtx, todayIso, nowMs, justLocked,
         }
 
         const dtNode = {
-            id: "dt-" + item.iso,
+            id: pageTag + "dt-" + item.iso,
             text: String(item.day),
             at: [cx, textY],
             size: numSize,
@@ -2056,27 +2060,34 @@ function buildMainCanvas(storage, settings, calCtx, todayIso, nowMs, justLocked,
             id: "cal-scroll-" + viewYear + "-" + pad2(viewMonth) + "-" + (storage.scrollSeq || 0),
             clip: [0, gridY, 387, 200],
             scroll: { axis: "y", content: totalScrollContent },
+            animate: { ms: 200, ease: "linear" },
             group: [
-                { id: "layer-bg", group: bgNodes },
-                { id: "layer-pill", group: pillNodes },
-                { id: "layer-ot", group: overtimeNodes },
-                { id: "layer-text", group: textNodes },
-                { id: "layer-hit", group: hitNodes }
+                { id: pageTag + "layer-bg", group: bgNodes },
+                { id: pageTag + "layer-pill", group: pillNodes },
+                { id: pageTag + "layer-ot", group: overtimeNodes },
+                { id: pageTag + "layer-text", group: textNodes },
+                { id: pageTag + "layer-hit", group: hitNodes }
             ]
         });
     } else {
         // 横滑模式分层顺序：
         // 1. 底层 s_<iso> 拖拽笔刷槽（平时与非抬起槽均被 $bg 遮罩层完全隐藏；仅被按住拖拽的笔刷由宿主提至最顶层）
-        // 2. 实体 $bg 遮罩层 + 静止的假期色块/请假胶囊/日期数字/悬停动效层
+        // 2. 实体 $bg 遮罩层 + 整页统一淡入淡出的月历容器（翻月时整页平滑淡出/淡入，绝不出现零散日期位移乱飞）
         for (let i = 0; i < hitNodes.length; i++) {
             nodes.push(hitNodes[i]);
         }
         nodes.push({ id: "layer-mask", rect: [0, gridY, 387, 200], fill: "$bg" });
-        nodes.push({ id: "layer-bg", group: bgNodes });
-        nodes.push({ id: "layer-pill", group: pillNodes });
-        nodes.push({ id: "layer-ot", group: overtimeNodes });
-        nodes.push({ id: "layer-text", group: textNodes });
-        nodes.push({ id: "layer-hover", group: hoverOverlayNodes });
+        nodes.push({
+            id: "cal-page-" + pageTag,
+            animate: { ms: 200, ease: "linear" },
+            group: [
+                { id: pageTag + "layer-bg", group: bgNodes },
+                { id: pageTag + "layer-pill", group: pillNodes },
+                { id: pageTag + "layer-ot", group: overtimeNodes },
+                { id: pageTag + "layer-text", group: textNodes },
+                { id: pageTag + "layer-hover", group: hoverOverlayNodes }
+            ]
+        });
     }
 
     // ------------------------------------------------------------------------
