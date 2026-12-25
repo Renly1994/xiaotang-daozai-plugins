@@ -1,7 +1,7 @@
 {
   "id": "daozai.wireless-receivers",
   "api_version": 2,
-  "version": "1.5.32",
+  "version": "1.5.33",
   "receivers": [
     {
       "vid": "1956",
@@ -1683,6 +1683,11 @@
       "vid": "372E",
       "pid": "106C",
       "name": "BY Tech 8K 2.4G 键盘接收器（狼蛛 HERO68 Air 等）"
+    },
+    {
+      "vid": "3554",
+      "pid": "F564",
+      "name": "黑爵 AJAZZ 2.4G 鼠标接收器"
     }
   ]
 }
