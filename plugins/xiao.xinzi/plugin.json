@@ -3,7 +3,7 @@
   "name": "实时薪水",
   "titleAccent": "薪水",
   "author": "zyd",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",
@@ -70,6 +70,12 @@
       "label": "每周上班天数",
       "type": "weekdays",
       "default": "1,2,3,4,5"
+    },
+    {
+      "key": "show_amount",
+      "label": "显示金额",
+      "type": "switch",
+      "default": "false"
     }
   ],
   "statusLayout": {

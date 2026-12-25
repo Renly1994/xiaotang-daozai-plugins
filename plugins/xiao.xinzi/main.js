@@ -138,7 +138,7 @@ function buildCanvas(v) {
     nodes.push({ text: "今日已赚", at: [22, 36], size: 12, weight: 600, fill: "#9ED0B8" });
     nodes.push({
         id: "payAmount",
-        text: "¥{pay}",
+        text: v.showAmount ? "¥{pay}" : "¥ ••••",
         at: [20, 86],
         size: 38,
         weight: 800,
@@ -150,7 +150,7 @@ function buildCanvas(v) {
     // 每秒入账
     nodes.push({ rect: [22, 116, 146, 28], r: 14, fill: "#FFFFFF14" });
     nodes.push({
-        text: "每秒 ¥" + v.rateText,
+        text: v.showAmount ? "每秒 ¥" + v.rateText : "金额已隐藏",
         at: [95, 134],
         size: 12,
         weight: 600,
@@ -178,6 +178,7 @@ function refresh(input) {
 
     var salary = Number(settings.salary);
     if (!isFinite(salary) || salary < 0) return errorResult("实时薪水", "月薪填写不正确，请填一个不小于 0 的数字");
+    var showAmount = settings.show_amount === "true" || settings.show_amount === true;
 
     var start = parseTime(settings.start);
     var end = parseTime(settings.end);
@@ -249,14 +250,21 @@ function refresh(input) {
     } else if (seconds < endAt) mode = "working";
     else mode = "after";
 
-    // 计数器分段：上午从 0 计到午休开始；午休期间挂下午段（开始前保持上午总额，到点自动续算）；下午从上午总额续算到下班
+    // 计数器分段：只给正在计薪的时段实时速率；上班前、午休、下班后和休息日都输出固定金额（per_second: 0）。
+    // 常驻计数器不会在 start_at 之前停住，直接给未来的 start_at 会被反向计算，所以固定金额必须真的静止。
     var counter;
     if (!workday) {
-        counter = { start_value: 0, per_second: 0, start_at: startAt, until: endAt };
-    } else if (mode === "before" || (mode === "working" && seconds < morningUntil)) {
+        counter = { start_value: 0, per_second: 0, start_at: midnight, until: midnight + DAY };
+    } else if (mode === "before") {
+        counter = { start_value: 0, per_second: 0, start_at: midnight, until: startAt };
+    } else if (mode === "lunch") {
+        counter = { start_value: morningTotal, per_second: 0, start_at: morningUntil, until: afternoonStart };
+    } else if (mode === "after") {
+        counter = { start_value: daily, per_second: 0, start_at: endAt, until: midnight + DAY };
+    } else if (seconds < morningUntil) {
         counter = { start_value: 0, per_second: rate, start_at: startAt, until: morningUntil };
     } else {
-        // lunch / 下午 working / after 都用下午段
+        // 下午 working：从上午总额续算到下班
         counter = { start_value: morningTotal, per_second: rate, start_at: afternoonStart, until: endAt };
     }
 
@@ -279,7 +287,7 @@ function refresh(input) {
     } else if (mode === "after") {
         stateName = "succeeded";
         stateLabel = "已下班";
-        summary = "今日入账 ¥" + money2(daily);
+        summary = showAmount ? "今日入账 ¥" + money2(daily) : "今日已下班，金额已隐藏";
     } else {
         stateName = "idle";
         stateLabel = "今天休息";
@@ -287,7 +295,7 @@ function refresh(input) {
     }
 
     var rateText = rate.toFixed(4);
-    var canvas = buildCanvas({ rateText: rateText });
+    var canvas = buildCanvas({ rateText: rateText, showAmount: showAmount });
 
     var payCounter = {
         start_value: counter.start_value,
@@ -296,7 +304,7 @@ function refresh(input) {
         until: counter.until,
         decimals: 2
     };
-    canvas.binds = { pay: { counter: payCounter } };
+    if (showAmount) canvas.binds = { pay: { counter: payCounter } };
 
     var pinnedCounter = {
         start_value: counter.start_value,
@@ -304,7 +312,8 @@ function refresh(input) {
         start_at: counter.start_at,
         until: counter.until,
         decimals: 2,
-        prefix: "¥"
+        prefix: "¥",
+        sensitive: !showAmount
     };
 
     // 下一个需要重新计算的状态边界
@@ -328,7 +337,8 @@ function refresh(input) {
         pinned: {
             text: workday ? "今日已赚" : "今日休息",
             value: { counter: pinnedCounter },
-            icon: "coin"
+            icon: "coin",
+            sensitive: !showAmount
         },
         next_refresh_at: nextRefreshAt
     };
