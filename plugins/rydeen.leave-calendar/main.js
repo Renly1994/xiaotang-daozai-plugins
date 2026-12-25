@@ -839,6 +839,7 @@ function normalizeStorage(rawStorage, settings, todayIso) {
     st.confettiSeq = Number.isInteger(st.confettiSeq) && st.confettiSeq >= 0 ? st.confettiSeq : 0;
     st.scrollSeq = Number.isInteger(st.scrollSeq) && st.scrollSeq >= 0 ? st.scrollSeq : 0;
     st.pageSeq = Number.isInteger(st.pageSeq) && st.pageSeq >= 0 ? st.pageSeq : 0;
+    st.pageDir = st.pageDir === "d" ? "d" : "u";
     if (typeof st.pinToday !== "boolean") {
         st.pinToday = !Number.isInteger(rawStorage && rawStorage.viewYear);
     }
@@ -2064,7 +2065,7 @@ function buildMainCanvas(storage, settings, calCtx, todayIso, nowMs, justLocked,
     const monthWatermark = {
         translate: [193.5, round1(gridY + 100)],
         scale: 1.45,
-        opacity: 0.065,
+        opacity: 0.13,
         group: [
             {
                 text: pad2(viewMonth),
@@ -2077,11 +2078,20 @@ function buildMainCanvas(storage, settings, calCtx, todayIso, nowMs, justLocked,
         ]
     };
 
-    // 预埋下一页隐藏锚点（y=+28, opacity=0）：点击翻月推进 pageSeq 后，新整页与宿主前帧锚点匹配，
-    // 自动触发整页弹簧整体上移（+28px → 0）+ 淡入，旧整页统一淡出，零日期乱飞！
-    const nextStageAnchor = {
-        id: "cal-pg-" + (pageSeq + 1),
+    // 预埋下一页双向隐藏锚点：
+    // - 往后翻（u）：从 y=+28 整体弹簧上移至 0
+    // - 往回翻（d）：从 y=-28 整体弹簧下移至 0
+    const curPageId = "cal-pg-" + (storage.pageDir === "d" ? "d" : "u") + "-" + pageSeq;
+    const nextUpAnchor = {
+        id: "cal-pg-u-" + (pageSeq + 1),
         translate: [0, 28],
+        opacity: 0,
+        animate: { ms: 260, ease: "spring" },
+        group: [{ rect: [0, gridY, 1, 1], fill: "#00000000" }]
+    };
+    const nextDownAnchor = {
+        id: "cal-pg-d-" + (pageSeq + 1),
+        translate: [0, -28],
         opacity: 0,
         animate: { ms: 260, ease: "spring" },
         group: [{ rect: [0, gridY, 1, 1], fill: "#00000000" }]
@@ -2094,7 +2104,7 @@ function buildMainCanvas(storage, settings, calCtx, todayIso, nowMs, justLocked,
             clip: [0, gridY, 387, 200],
             group: [
                 {
-                    id: "cal-pg-" + pageSeq,
+                    id: curPageId,
                     translate: [0, 0],
                     animate: { ms: 260, ease: "spring" },
                     group: [
@@ -2113,13 +2123,14 @@ function buildMainCanvas(storage, settings, calCtx, todayIso, nowMs, justLocked,
                         }
                     ]
                 },
-                nextStageAnchor
+                nextUpAnchor,
+                nextDownAnchor
             ]
         });
     } else {
         // 横滑模式分层顺序：
         // 1. 底层 s_<iso> 拖拽笔刷槽（平时与非抬起槽均被 $bg 遮罩层完全隐藏；仅被按住拖拽的笔刷由宿主提至最顶层）
-        // 2. 实体 $bg 遮罩层 + 裁切舞台（内含背景月份大数字 + 整页弹簧整体上移翻页）
+        // 2. 实体 $bg 遮罩层 + 裁切舞台（内含背景月份大数字 + 双向整页弹簧翻页）
         for (let i = 0; i < hitNodes.length; i++) {
             nodes.push(hitNodes[i]);
         }
@@ -2129,7 +2140,7 @@ function buildMainCanvas(storage, settings, calCtx, todayIso, nowMs, justLocked,
             clip: [0, gridY, 387, 200],
             group: [
                 {
-                    id: "cal-pg-" + pageSeq,
+                    id: curPageId,
                     translate: [0, 0],
                     animate: { ms: 260, ease: "spring" },
                     group: [
@@ -2141,7 +2152,8 @@ function buildMainCanvas(storage, settings, calCtx, todayIso, nowMs, justLocked,
                         { id: pageTag + "layer-hover", group: hoverOverlayNodes }
                     ]
                 },
-                nextStageAnchor
+                nextUpAnchor,
+                nextDownAnchor
             ]
         });
     }
@@ -2497,15 +2509,20 @@ function action(input) {
     if (actId === "prev_month") {
         if (st.viewMonth === 1) { st.viewYear--; st.viewMonth = 12; } else st.viewMonth--;
         st.pinToday = false;
+        st.pageDir = "d";
         st.pageSeq = (st.pageSeq || 0) + 1;
     } else if (actId === "next_month") {
         if (st.viewMonth === 12) { st.viewYear++; st.viewMonth = 1; } else st.viewMonth++;
         st.pinToday = false;
+        st.pageDir = "u";
         st.pageSeq = (st.pageSeq || 0) + 1;
     } else if (actId === "jump_today") {
+        const prevYm = st.viewYear * 12 + st.viewMonth;
         const p = parseISO(todayIso);
         if (p) { st.viewYear = p.y; st.viewMonth = p.m; }
+        const nextYm = st.viewYear * 12 + st.viewMonth;
         st.pinToday = true;
+        st.pageDir = nextYm <= prevYm ? "d" : "u";
         st.scrollSeq = (st.scrollSeq || 0) + 1;
         st.pageSeq = (st.pageSeq || 0) + 1;
     } else if (actId === "toggle_scroll") {
@@ -2520,9 +2537,11 @@ function action(input) {
         const y = parseInt(parts[0], 10);
         const m = parseInt(parts[1], 10);
         if (y >= 2000 && y <= 2100 && m >= 1 && m <= 12) {
+            const prevYm = st.viewYear * 12 + st.viewMonth;
             st.viewYear = y;
             st.viewMonth = m;
             st.pinToday = false;
+            st.pageDir = (y * 12 + m) < prevYm ? "d" : "u";
             st.pageSeq = (st.pageSeq || 0) + 1;
         }
     } else if (actId === "comp_dec") {
