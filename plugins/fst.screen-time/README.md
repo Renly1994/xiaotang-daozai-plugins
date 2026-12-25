@@ -5,7 +5,7 @@
 在状态页查看电脑各应用的使用时长和时间线。像苹果「屏幕使用时间」一样，统计今天每个前台程序用了多久，用彩色时间带还原一天，并给出摸鱼提醒、碎片化指数、应用切换关系和本周 / 本月报表。
 
 - 顶部五个标签：今日 / 昨日 / 本周 / 本月 / 切换，点击切换并记住上次选择。
-- 今日 / 昨日：大号总时长 + 每日目标圆环 + 「比昨天同刻多 / 少」；时间线色带鼠标滑过显示「应用名 · 时段」；24 小时按类别堆叠柱；碎片化指数胶囊；应用排行 2×2（带应用图标，未收录的应用显示类别色首字块）。时间线超过快照预算时会明确显示「近期 N / 共 M 段」。
+- 今日 / 昨日：大号总时长 + 每日目标圆环 + 「比昨天同刻约多 / 少」；时间线色带鼠标滑过显示「应用名 · 时段」；24 小时按类别堆叠柱；碎片化指数胶囊；应用排行 2×2（带应用图标，未收录的应用显示类别色首字块）。时间线超过快照预算时会明确显示「近期 N / 共 M 段」。
 - 本周 / 本月：总时长、日均、日均 / 目标圆环；每日柱状图（目标虚线、超标变红、较上周同期 / 活跃天数胶囊）；类别构成 Top4。
 - 切换：今日切换次数、平均每段停留、碎片化指数；最常来回切换 A⇄B、最常单向跳转 A→B；未归类应用可一键复制归类网址（读取插件设置中的「应用归类页地址」，默认只接受本机回环地址），在浏览器里点一下类别即可修正。
 - 提醒（需在岛仔「设置 → 消息提醒 → 显示通知正文」打开后才能看到正文）：
@@ -16,11 +16,11 @@
 
 ## 启用
 
-本插件不直接采样系统进程，数据来自配套的本机采集器 **DaozaiScreenTime v1.1.0**（源码、标签与发布包见独立仓库：<https://github.com/fanshuteng01-max/DaozaiScreenTime-collector>；本插件目录 `fixtures/collector/` 同步保留同一份 v1.1.0 源码镜像，方便评审直接编译）。
+本插件不直接采样系统进程，数据来自配套的本机采集器 **DaozaiScreenTime v1.1.1**（源码、标签与发布包见独立仓库：<https://github.com/fanshuteng01-max/DaozaiScreenTime-collector>；本插件目录 `fixtures/collector/` 同步保留同一份 v1.1.1 源码镜像，方便评审直接编译）。
 
 **配置步骤**
 
-1. 启动采集器（二选一）：普通用户从上面的仓库 `v1.1.0` Release 下载 `DaozaiScreenTime-v1.1.0.zip`（框架依赖版，需要本机有 .NET 11 运行时），解压后双击 `启动采集器.cmd`；或安装 .NET 11 SDK 后在采集器目录（或本插件目录 `fixtures/collector/`）双击 `build.cmd` 编译，再双击 `启动采集器.cmd`。
+1. 启动采集器（二选一）：普通用户从上面的仓库 `v1.1.1` Release 下载 `DaozaiScreenTime-v1.1.1.zip`（框架依赖版，需要本机有 .NET 11 运行时），解压后双击 `启动采集器.cmd`；或安装 .NET 11 SDK 后在采集器目录（或本插件目录 `fixtures/collector/`）双击 `build.cmd` 编译，再双击 `启动采集器.cmd`。
 2. 浏览器打开 `http://127.0.0.1:18765/ping`，看到 `{"ok":true}` 即采集器正常；双击 `停止采集器.cmd` 可关闭。想开机自动运行：`Win + R` 输入 `shell:startup`，把 `启动采集器.cmd` 的快捷方式放进打开的「启动」文件夹（不需要管理员权限）。
 3. 读取授权地址：采集器启动后会在 `%LOCALAPPDATA%\DaozaiScreenTime\授权地址.txt` 生成两组带访问令牌的地址；也可以双击采集器目录里的 `复制授权地址.cmd` 把内容复制到剪贴板。文件内容示例：
    - 数据源授权地址：`http://127.0.0.1:18765/t/<32位访问令牌>/today`
@@ -48,12 +48,12 @@
 
 ## 来源与范围
 
-- **数据来源**：本机采集器 `DaozaiScreenTime v1.1.0`（C#，.NET 11，Windows）。每 1 秒读取一次前台窗口进程名，聚合当天各应用时长、连续使用段、24 小时分布、应用切换关系，历史保留最近 90 个自然日（持续运行期间也会按日裁剪，`%LOCALAPPDATA%\DaozaiScreenTime\history.json`）。它只在本机 `127.0.0.1` 提供 HTTP 服务，不联网、不上传。
-- **授权的地址与读取内容**：`GET http://127.0.0.1:<端口>/t/<访问令牌>/today`，返回按实际 UTF-8 字节数限制在 120 KiB 以内的 JSON 快照（版本 2，实际约 10–120 KiB；超出时按时间线从最近记录起裁剪并写入 `timelineTruncated` / `timelineTotal`）。插件读取字段：`version`、`collectorVersion`、`day`、`generatedAt`、`minute`、`active`、`totalSeconds`、`switches`、`longestSessionSeconds`、`yesterdaySeconds`、`yesterdayToDateSeconds`、`current{id,name,category,seconds,since}`、`categories[{id,label,seconds,hourly[24]}]`、`apps[{id,name,category,seconds}]`、`timeline[{id,name,category,start,dur}]`、`timelineTruncated`、`timelineTotal`、`pairs`、`transitions`、`unknown`、`yesterday`、`week`、`month`。没有其他网络访问；权限仅 `source.read: loopback`。
-- **快照校验**：`generatedAt` 必须存在且为有效时间戳；超过 3 分钟视为「快照已过期」，超前 5 分钟以上或字段缺失 / 空对象 `{}` 视为「数据无效」，日期不是本地今天视为「等待今日数据」；有效性不靠客户端补当前时间伪造。兼容旧版 v1 快照的必要字段，但同样要求日期与新鲜度。
+- **数据来源**：本机采集器 `DaozaiScreenTime v1.1.1`（C#，.NET 11，Windows）。每 1 秒读取一次前台窗口进程名，聚合当天各应用时长、当日最长连续使用段、24 小时分布、应用切换关系，历史保留最近 90 个自然日（持续运行期间也会按日裁剪，`%LOCALAPPDATA%\DaozaiScreenTime\history.json`）。它只在本机 `127.0.0.1` 提供 HTTP 服务，不联网、不上传。
+- **授权的地址与读取内容**：`GET http://127.0.0.1:<端口>/t/<访问令牌>/today`，返回按实际 UTF-8 字节数限制在 120 KiB 以内的 JSON 快照（版本 2，实际约 10–120 KiB；超出时按时间线从最近记录起裁剪并写入 `timelineTruncated` / `timelineTotal`）。插件读取字段：`version`、`collectorVersion`、`day`、`generatedAt`、`minute`、`active`、`totalSeconds`、`switches`、`longestSessionSeconds`（当天最长，不含昨天）、`yesterdaySeconds`、`yesterdayToDateSeconds`（按小时分布估算，界面以“约”标示）、`current{id,name,category,seconds,since}`（`seconds` 保留跨日连续会话，用于休息 / 摸鱼提醒）、`categories[{id,label,seconds,hourly[24]}]`、`apps[{id,name,category,seconds}]`、`timeline[{id,name,category,start,dur}]`、`timelineTruncated`、`timelineTotal`、`pairs`、`transitions`、`unknown`、`yesterday`、`week`、`month`。没有其他网络访问；权限仅 `source.read: loopback`。
+- **快照校验**：`generatedAt` 必须存在且为有效时间戳；超过 3 分钟视为「快照已过期」，超前 5 分钟以上或字段缺失 / 空对象 `{}` 视为「数据无效」，日期不是本地今天视为「等待今日数据」；有效性不靠客户端补当前时间伪造。v2 必须带齐 `active`、`totalSeconds`、`switches`、`longestSessionSeconds`、`categories`、`apps`、`timeline`（含 `timelineTruncated` / `timelineTotal`）、`pairs`、`transitions`、`unknown`、`yesterday`、`week`、`month` 等完整字段，并校验分类合计等于当日总时长、应用与时间线累计不超过总时长、昨日汇总与周 / 月日累计一致、`active` 与 `current` 一致等基本关系；完整真实零日（全部为 0 且字段完整）正常显示 0 分钟，截断但不完整、数值自相矛盾或虚构 `current` 的快照一律判为「数据无效」，不显示旧值也不触发提醒。旧版 v1 快照保留必要字段兼容，但同样要求日期与新鲜度。
 - **采集器安全边界**：`/ping` 和 `/` 页面公开且不含私有数据（`/` 只提示去哪里读取授权地址）；`/today`、`/snapshot`（仅 GET）和 `/rules`（仅 GET）必须使用带 32 位访问令牌的 `/t/<令牌>/...` 路径；`/classify` 仅接受 POST，必须携带 `/rules` 页面下发的隐藏 CSRF 令牌，并校验同源 `Origin` / `Referer` / `Sec-Fetch-Site`；校验 `Host` 只能是 `127.0.0.1:<端口>` 或 `localhost:<端口>`；错误方法返回 405，错误 Host / 跨站来源返回 403，未授权返回 401；HTML 响应带 `X-Frame-Options: DENY`、CSP、`nosniff`、`no-referrer` 头。访问令牌持久化保存在 `%LOCALAPPDATA%\DaozaiScreenTime\access-token.txt`，不会写进日志。
-- **采集器源码、安装与配置**：独立开源仓库 <https://github.com/fanshuteng01-max/DaozaiScreenTime-collector>（`src/Program.cs`、`src/DaozaiScreenTime.csproj`、`build.cmd`、`启动采集器.cmd`、`停止采集器.cmd`、`复制授权地址.cmd` 以及完整说明）；本插件目录 `fixtures/collector/` 同步保留同一份 v1.1.0 源码镜像，不随插件 ZIP 分发。快速运行：装了 .NET 11 SDK 时双击 `fixtures/collector/build.cmd` 编译，再双击 `启动采集器.cmd`（无窗口、单实例）；`GET http://127.0.0.1:18765/ping` 返回 `{"ok":true}` 即正常；`停止采集器.cmd` 关闭。可选参数 `--port <端口>`（默认 18765，改端口后请重新读取 `授权地址.txt` 并同步插件授权地址与归类页地址）、`--idle <秒>`（空闲判定，默认 180，范围 30–3600）；`--version` 输出版本号，`--self-test` 可运行跨日 / 90 天裁剪 / 时间线封顶 / 快照字节上限自测。
-- **统计一致性**：采集线程、HTTP 快照、归类写入和落盘共用同一把状态锁；午夜切到新的一天时，同一应用会重新绑定到新日期的计数对象，总时长 / 应用 / 分类 / 小时分布一致；连续使用提醒保留实际会话时长（`current.since` 记录会话起点）；单日时间线内存最多保留最近 2000 段，超出时丢弃最旧记录而不是停止记录。
-- **兼容范围**：岛仔 v0.6.70+（Windows）；本地用 v0.6.66 执行全部 17 组 `--plugin-test` 通过，插件清单与能力沿用此前在 v0.6.79 实测通过的配置。`refreshSeconds` 为 5 秒，仅用于刷新本机回环数据。
+- **采集器源码、安装与配置**：独立开源仓库 <https://github.com/fanshuteng01-max/DaozaiScreenTime-collector>（`src/Program.cs`、`src/DaozaiScreenTime.csproj`、`build.cmd`、`启动采集器.cmd`、`停止采集器.cmd`、`复制授权地址.cmd` 以及完整说明）；本插件目录 `fixtures/collector/` 同步保留同一份 v1.1.1 源码镜像，不随插件 ZIP 分发。快速运行：装了 .NET 11 SDK 时双击 `fixtures/collector/build.cmd` 编译，再双击 `启动采集器.cmd`（无窗口、单实例）；`GET http://127.0.0.1:18765/ping` 返回 `{"ok":true}` 即正常；`停止采集器.cmd` 关闭。可选参数 `--port <端口>`（默认 18765，改端口后请重新读取 `授权地址.txt` 并同步插件授权地址与归类页地址）、`--idle <秒>`（空闲判定，默认 180，范围 30–3600）；`--version` 输出版本号，`--self-test` 可运行跨日 / 当日最长 / 90 天裁剪 / 时间线封顶 / 快照字节上限自测。
+- **统计一致性**：采集线程、HTTP 快照、归类写入和落盘共用同一把状态锁；午夜切到新的一天时，同一应用会重新绑定到新日期的计数对象，总时长 / 应用 / 分类 / 小时分布一致；`longestSessionSeconds` 按当天独立计算（昨天连续 3600 秒、今天 1 秒时今天最长只记 1 秒），连续使用提醒仍保留实际跨日会话时长（`current.seconds` / `current.since`）；单日时间线内存最多保留最近 2000 段，超出时丢弃最旧记录而不是停止记录。
+- **兼容范围**：岛仔 v0.6.70+（Windows）；本地用 v0.6.66 执行全部 22 组 `--plugin-test` 通过，插件清单与能力沿用此前在 v0.6.79 实测通过的配置。`refreshSeconds` 为 5 秒，仅用于刷新本机回环数据。
 - **已知边界**：1 秒采样粒度，时长有 ±1 秒误差；休眠、锁屏、空闲期间不计；同一浏览器多窗口合并为一个应用；导出时间线默认最近 480 段，为满足 120 KiB UTF-8 预算可能进一步减少并标记截断（界面显示最近段数与总段数）；周期 / 月报从首次运行采集器当天起累积；部分 UWP 应用挂在 `ApplicationFrameHost` 下，可在 `rules.json` 中补充或忽略。
 - **许可**：代码与应用图标（`icons/*.svg`，自绘矢量图）均为原创，MIT 许可，见 `LICENSE`。封面为本插件画布示意图，原创可分发。

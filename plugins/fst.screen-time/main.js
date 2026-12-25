@@ -351,6 +351,141 @@ function normDaysList(arr) {
   return out;
 }
 
+function isObj(v) {
+  return !!v && typeof v === "object" && !Array.isArray(v);
+}
+
+function isNonNegNum(v) {
+  return typeof v === "number" && Number.isFinite(v) && v >= 0;
+}
+
+function isNonNegInt(v) {
+  return isNonNegNum(v) && Math.floor(v) === v;
+}
+
+function isDayKey(v) {
+  return typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
+}
+
+function checkCatsArray(arr) {
+  if (!Array.isArray(arr)) return null;
+  let sum = 0;
+  for (const c of arr) {
+    if (!isObj(c) || typeof c.id !== "string" || !isNonNegNum(c.seconds)) return null;
+    sum += c.seconds;
+  }
+  return sum;
+}
+
+function checkAppsArray(arr) {
+  if (!Array.isArray(arr)) return null;
+  let sum = 0;
+  for (const a of arr) {
+    if (!isObj(a) || typeof a.name !== "string" || !a.name || !isNonNegNum(a.seconds)) return null;
+    sum += a.seconds;
+  }
+  return sum;
+}
+
+function checkTimelineArray(arr) {
+  if (!Array.isArray(arr)) return null;
+  let sum = 0;
+  for (const s of arr) {
+    if (!isObj(s) || typeof s.name !== "string" || !s.name) return null;
+    if (typeof s.start !== "number" || typeof s.dur !== "number") return null;
+    if (!Number.isFinite(s.start) || !Number.isFinite(s.dur) || s.start < 0 || s.start >= 86400) return null;
+    if (s.dur <= 0 || s.start + s.dur > 86400) return null;
+    sum += s.dur;
+  }
+  return sum;
+}
+
+function validDayBlock(d, withTimelineMeta) {
+  if (!isObj(d) || !isDayKey(d.day)) return false;
+  if (!isNonNegNum(d.totalSeconds) || !isNonNegNum(d.switches) || !isNonNegNum(d.longestSessionSeconds)) return false;
+  if (typeof d.first !== "string" || typeof d.last !== "string") return false;
+  const catSum = checkCatsArray(d.categories);
+  const appSum = checkAppsArray(d.apps);
+  const tlSum = checkTimelineArray(d.timeline);
+  if (catSum === null || appSum === null || tlSum === null) return false;
+  // 真实采集器里分类合计等于当日总时长，应用/时间线是累计时长的子集；不完整或自相矛盾的数据不能当真实零值。
+  if (Math.abs(catSum - d.totalSeconds) > 1) return false;
+  if (appSum > d.totalSeconds + 1 || tlSum > d.totalSeconds + 1) return false;
+  if (d.totalSeconds > 0 && d.apps.length === 0) return false;
+  if (withTimelineMeta) {
+    if (typeof d.timelineTruncated !== "boolean" || !isNonNegInt(d.timelineTotal)) return false;
+    if (d.timelineTruncated ? d.timelineTotal <= d.timeline.length : d.timelineTotal !== d.timeline.length) return false;
+  } else if (d.timelineTruncated !== undefined || d.timelineTotal !== undefined) {
+    if (typeof d.timelineTruncated !== "boolean" || !isNonNegInt(d.timelineTotal)) return false;
+    if (d.timelineTruncated ? d.timelineTotal <= d.timeline.length : d.timelineTotal !== d.timeline.length) return false;
+  }
+  return true;
+}
+
+function validWeekBlock(w) {
+  if (!isObj(w) || !isDayKey(w.monday)) return false;
+  for (const k of ["totalSeconds", "avgSeconds", "prevTotalSeconds", "prevToDateSeconds"]) {
+    if (!isNonNegNum(w[k])) return false;
+  }
+  if (!Array.isArray(w.days) || w.days.length !== 7) return false;
+  let daySum = 0;
+  for (const d of w.days) {
+    if (!isObj(d) || !isDayKey(d.day) || typeof d.label !== "string" || !isNonNegNum(d.seconds)) return false;
+    daySum += d.seconds;
+  }
+  const catSum = checkCatsArray(w.categories);
+  const appSum = checkAppsArray(w.apps);
+  if (catSum === null || appSum === null) return false;
+  if (Math.abs(daySum - w.totalSeconds) > 1 || Math.abs(catSum - w.totalSeconds) > 1) return false;
+  if (appSum > w.totalSeconds + 1) return false;
+  return true;
+}
+
+function validMonthBlock(m) {
+  if (!isObj(m) || typeof m.month !== "string" || !/^\d{4}-\d{2}$/.test(m.month)) return false;
+  if (!isNonNegNum(m.totalSeconds) || !isNonNegNum(m.avgSeconds) || !isNonNegInt(m.activeDays)) return false;
+  if (!Array.isArray(m.days) || m.days.length === 0) return false;
+  let daySum = 0;
+  for (const d of m.days) {
+    if (!isObj(d) || !isDayKey(d.day) || typeof d.label !== "string" || !isNonNegNum(d.seconds)) return false;
+    daySum += d.seconds;
+  }
+  const catSum = checkCatsArray(m.categories);
+  const appSum = checkAppsArray(m.apps);
+  if (catSum === null || appSum === null) return false;
+  if (Math.abs(daySum - m.totalSeconds) > 1 || Math.abs(catSum - m.totalSeconds) > 1) return false;
+  if (appSum > m.totalSeconds + 1) return false;
+  return true;
+}
+
+// v2 是当前采集器的完整快照协议：必须带齐核心字段并通过基本一致性校验，避免缺字段、截断或虚构 current 被当作真实数据。
+function validateV2(raw) {
+  if (typeof raw.active !== "boolean") return false;
+  for (const k of ["totalSeconds", "switches", "longestSessionSeconds", "yesterdaySeconds", "yesterdayToDateSeconds"]) {
+    if (!isNonNegNum(raw[k])) return false;
+  }
+  for (const k of ["categories", "apps", "timeline", "pairs", "transitions", "unknown"]) {
+    if (!Array.isArray(raw[k])) return false;
+  }
+  if (typeof raw.timelineTruncated !== "boolean" || !isNonNegInt(raw.timelineTotal)) return false;
+  if (!validDayBlock(raw, true)) return false;
+  if (!validDayBlock(raw.yesterday, false)) return false;
+  if (Math.abs(raw.yesterdaySeconds - raw.yesterday.totalSeconds) > 1) return false;
+  if (raw.yesterdayToDateSeconds > raw.yesterdaySeconds + 1) return false;
+  if (!validWeekBlock(raw.week) || !validMonthBlock(raw.month)) return false;
+
+  if (raw.active) {
+    const c = raw.current;
+    if (!isObj(c)) return false;
+    if (typeof c.id !== "string" || !c.id || typeof c.name !== "string" || !c.name || typeof c.category !== "string") return false;
+    if (!isNonNegNum(c.seconds) || c.seconds < 1 || !Number.isFinite(c.since) || c.since <= 0) return false;
+    if (raw.totalSeconds <= 0) return false;
+  } else if (raw.current !== undefined && raw.current !== null) {
+    return false;
+  }
+  return true;
+}
+
 // 解析并校验采集器快照（兼容 version 1 / 2）。
 // 返回值区分：合法快照（含合法空日）、无效数据、过期/时间异常数据；不再用 Date.now() 伪造 generatedAt。
 function parseSnap(src, nowMs) {
@@ -359,16 +494,20 @@ function parseSnap(src, nowMs) {
   else if (typeof src.text === "string" && src.text.length > 0) {
     try { raw = JSON.parse(src.text); } catch (e) { return { ok: false, reason: "invalid" }; }
   }
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, reason: "invalid" };
+  if (!isObj(raw)) return { ok: false, reason: "invalid" };
 
   const version = Number(raw.version);
   if (version !== 1 && version !== 2) return { ok: false, reason: "invalid" };
-  if (typeof raw.day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(raw.day)) return { ok: false, reason: "invalid" };
+  if (!isDayKey(raw.day)) return { ok: false, reason: "invalid" };
   if (!Number.isFinite(raw.generatedAt) || raw.generatedAt <= 0) return { ok: false, reason: "invalid" };
-  if (!Array.isArray(raw.categories) && !Array.isArray(raw.apps) && !Number.isFinite(raw.totalSeconds)) {
-    return { ok: false, reason: "invalid" };
+  if (version === 2) {
+    if (!validateV2(raw)) return { ok: false, reason: "invalid" };
+  } else {
+    if (!Array.isArray(raw.categories) && !Array.isArray(raw.apps) && !Number.isFinite(raw.totalSeconds)) {
+      return { ok: false, reason: "invalid" };
+    }
+    if (Number.isFinite(raw.totalSeconds) && raw.totalSeconds < 0) return { ok: false, reason: "invalid" };
   }
-  if (Number.isFinite(raw.totalSeconds) && raw.totalSeconds < 0) return { ok: false, reason: "invalid" };
 
   const now = Number.isFinite(nowMs) && nowMs > 0 ? nowMs : Date.now();
   const age = now - raw.generatedAt;
@@ -587,9 +726,9 @@ function buildDayView(view, d, settings, input) {
   if (isToday) {
     if (d.hasYesterday) {
       const diff = d.totalSeconds - d.yToDate;
-      if (diff > 30) subLeft = { dot: "#EF9A4F", color: "#EF9A4F", text: "比昨天同刻多 " + (diff >= 60 ? fmtLong(diff) : fmtShort(diff)) };
-      else if (diff < -30) subLeft = { dot: "#2FBF8F", color: "#2FBF8F", text: "比昨天同刻少 " + (-diff >= 60 ? fmtLong(-diff) : fmtShort(-diff)) };
-      else subLeft = { dot: ACCENT, color: "$muted", text: "与昨天同刻持平" };
+      if (diff > 30) subLeft = { dot: "#EF9A4F", color: "#EF9A4F", text: "比昨天同刻约多 " + (diff >= 60 ? fmtLong(diff) : fmtShort(diff)) };
+      else if (diff < -30) subLeft = { dot: "#2FBF8F", color: "#2FBF8F", text: "比昨天同刻约少 " + (-diff >= 60 ? fmtLong(-diff) : fmtShort(-diff)) };
+      else subLeft = { dot: ACCENT, color: "$muted", text: "与昨天同刻约持平" };
     } else {
       subLeft = { dot: "$muted", color: "$muted", text: "首日记录 · 暂无同刻对比" };
     }

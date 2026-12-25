@@ -1,8 +1,8 @@
-# 校验与试装步骤（屏幕使用时间 1.4.2）
+# 校验与试装步骤（屏幕使用时间 1.4.3）
 
 ## 1. 本地校验（模拟数据，不需要采集器）
 
-在仓库根目录或插件目录运行，`fixtures/` 下是 17 组模拟输入：今日 / 昨日 / 本周 / 本月 / 摸鱼提醒 / 碎片化提醒 / 切换页 / 含未归类应用 / 旧版 v1 快照 / 旧版 v1 断点快照，以及新增的空对象无效数据 / 缺 `generatedAt` / 过期快照 / 非今日快照 / 时间线截断（今日、昨日）/ 自定义归类页地址。
+在仓库根目录或插件目录运行，`fixtures/` 下是 22 组模拟输入：今日 / 昨日 / 本周 / 本月 / 摸鱼提醒 / 碎片化提醒 / 切换页 / 含未归类应用 / 旧版 v1 快照 / 旧版 v1 断点快照，空对象无效数据 / 缺 `generatedAt` / 过期快照 / 非今日快照 / 时间线截断（今日、昨日）/ 自定义归类页地址，以及本轮新增的 v2 缺总时长与分类 / v2 总时长与分类矛盾 / 完整真实零日 / 零日附虚构娱乐应用 current / 跨午夜今日最长 1 秒。
 
 ```powershell
 $island = 'D:/你的目录/daozai.exe'
@@ -12,7 +12,7 @@ Get-ChildItem ./plugins/fst.screen-time/fixtures -Filter *.json | ForEach-Object
 }
 ```
 
-期望：17 次全部返回码 `0`（本地实测 17/17）。不带 `--input` 时同样返回 `0`（未授权状态返回等待画布）。
+期望：22 次全部返回码 `0`（本地实测 22/22）。不带 `--input` 时同样返回 `0`（未授权状态返回等待画布）。
 
 关键断言（本地实测结果）：
 
@@ -25,18 +25,23 @@ Get-ChildItem ./plugins/fst.screen-time/fixtures -Filter *.json | ForEach-Object
 | `input-truncated.json` | 时间线「近期 40/2000 段」 | 正常 |
 | `input-truncated-yesterday.json` | 「近期 40 / 共 2000 段」 | 正常 |
 | `input-custom-classify.json` | 复制归类网址 = 设置的地址 | 正常 |
+| `input-invalid-v2-missing-total.json`（缺总时长与分类） | 数据无效 | 无 |
+| `input-invalid-v2-inconsistent-total.json`（分类合计≠总时长） | 数据无效 | 无 |
+| `input-invalid-v2-fake-current.json`（零日附带虚构娱乐应用 1 小时） | 数据无效 | 无 |
+| `input-v2-zero-day.json`（完整真实零日） | 今日屏幕使用 0 分钟 | 无 |
+| `input-v2-midnight-longest.json` | 今日屏幕使用 1 秒，最长 1秒 | 无 |
 
-## 2. 启动本机采集器（v1.1.0）
+## 2. 启动本机采集器（v1.1.1）
 
-需要 Windows 与 .NET 11 SDK（或从 <https://github.com/fanshuteng01-max/DaozaiScreenTime-collector> Releases 下载 `DaozaiScreenTime-v1.1.0.zip`）。本目录 `fixtures/collector/` 是同一份 v1.1.0 源码镜像：
+需要 Windows 与 .NET 11 SDK（或从 <https://github.com/fanshuteng01-max/DaozaiScreenTime-collector> Releases 下载 `DaozaiScreenTime-v1.1.1.zip`）。本目录 `fixtures/collector/` 是同一份 v1.1.1 源码镜像：
 
 ```powershell
 cd ./plugins/fst.screen-time/fixtures/collector
 .\build.cmd          # 或 dotnet build -c Release 后把 4 个运行时文件复制到 collector-dist\
 .\启动采集器.cmd
 # 版本与自测
-.\collector-dist\DaozaiScreenTime.exe --version     # 1.1.0
-.\collector-dist\DaozaiScreenTime.exe --self-test   # self-test passed: midnight, prune, timeline-cap, snapshot-size
+.\collector-dist\DaozaiScreenTime.exe --version     # 1.1.1
+.\collector-dist\DaozaiScreenTime.exe --self-test   # self-test passed: midnight, daily-longest, prune, timeline-cap, snapshot-size
 # 健康检查：应返回 {"ok":true}
 Invoke-WebRequest http://127.0.0.1:18765/ping -UseBasicParsing
 # 无令牌访问私有快照应返回 401
@@ -65,16 +70,16 @@ Get-Content "$env:LOCALAPPDATA\DaozaiScreenTime\授权地址.txt" -Encoding UTF8
   - 撤销数据源授权 → 画布显示「等待采集器」；
   - 运行 `停止采集器.cmd` 后再刷新 → 同样显示等待文案；
   - 重新 `启动采集器.cmd` → 下一次刷新（5 秒内）恢复读数；
-  - 数据源返回 `{}`、缺 `generatedAt` 或非 JSON → 显示「数据无效」/ 等待文案，不崩溃、不触发提醒；
+  - 数据源返回 `{}`、缺 `generatedAt`、v2 缺总时长 / 分类、分类合计与总时长矛盾、零日却带 `active/current` 或非 JSON → 显示「数据无效」/ 等待文案，不崩溃、不触发提醒；完整真实零日正常显示「0 分钟」；
   - 手动停止采集器超过 3 分钟后刷新 → 显示「快照已过期」，不展示旧数据也不触发提醒；
-  - 跨过午夜（或把系统时间调到次日）→ 同一应用计数切到新的一天；采集器 `--self-test` 已包含 23:59:59→00:00:00 同一应用未切换回归；
+  - 跨过午夜（或把系统时间调到次日）→ 同一应用计数切到新的一天，今日最长只算当天；采集器 `--self-test` 已包含 23:59:59→00:00:00 以及昨日 3600 秒→今日 1 秒的最长会话回归；
   - 持续运行超过 90 天 / 时间线超过 2000 段 / 两天各 480 段 40 字应用名 → `--self-test` 已覆盖裁剪、保留最近记录与 120 KiB 字节预算。
 - 常驻：插件设置页打开「在岛上常驻显示」，收起岛仔后可见「屏幕 6h32m ● 当前应用」等胶囊，并随视图切换。
 
 ## 5. 打包
 
 ```powershell
-& $island --plugin-pack $manifest ./fst.screen-time-1.4.2.zip
+& $island --plugin-pack $manifest ./fst.screen-time-1.4.3.zip
 ```
 
 包内应包含 `plugin.json`、`main.js`、`cover.png` 与 `icons/` 下 26 个 SVG（合计不到 10 KiB）。
