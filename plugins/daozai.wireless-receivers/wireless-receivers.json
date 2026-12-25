@@ -1,7 +1,7 @@
 {
   "id": "daozai.wireless-receivers",
   "api_version": 2,
-  "version": "1.5.27",
+  "version": "1.5.33",
   "receivers": [
     {
       "vid": "1956",
@@ -1638,6 +1638,56 @@
       "vid": "3554",
       "pid": "FC03",
       "name": "CX 2.4G 键鼠共用接收器"
+    },
+    {
+      "vid": "258A",
+      "pid": "0138",
+      "name": "SINO WEALTH 2.4G 鼠标接收器"
+    },
+    {
+      "vid": "1915",
+      "pid": "232A",
+      "name": "RAWM 仁魔 2.4G 鼠标接收器"
+    },
+    {
+      "vid": "36F9",
+      "pid": "C001",
+      "name": "西伯利亚 XIBERIA 2.4G 耳机接收器"
+    },
+    {
+      "vid": "3554",
+      "pid": "FB56",
+      "name": "VGN 蜻蜓 F2 大师+ 2.4G 鼠标接收器"
+    },
+    {
+      "vid": "36B0",
+      "pid": "3071",
+      "name": "WOBKEY Rainy75 V2 2.4G 键盘接收器"
+    },
+    {
+      "vid": "391D",
+      "pid": "1A1A",
+      "name": "VGN 蜻蜓3 大师版GT 2.4G 鼠标接收器"
+    },
+    {
+      "vid": "3654",
+      "pid": "5055",
+      "name": "3654:5055 2.4G 耳机接收器（烛龙 ZG4 等）"
+    },
+    {
+      "vid": "38B1",
+      "pid": "3419",
+      "name": "iKF V11 Pro+ / V11 Pro 2.0 2.4G 耳机接收器"
+    },
+    {
+      "vid": "372E",
+      "pid": "106C",
+      "name": "BY Tech 8K 2.4G 键盘接收器（狼蛛 HERO68 Air 等）"
+    },
+    {
+      "vid": "3554",
+      "pid": "F564",
+      "name": "黑爵 AJAZZ 2.4G 鼠标接收器"
     }
   ]
 }
