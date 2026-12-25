@@ -1,7 +1,7 @@
 {
   "id": "daozai.wireless-receivers",
   "api_version": 2,
-  "version": "1.5.30",
+  "version": "1.5.34",
   "receivers": [
     {
       "vid": "1956",
@@ -1668,6 +1668,31 @@
       "vid": "391D",
       "pid": "1A1A",
       "name": "VGN 蜻蜓3 大师版GT 2.4G 鼠标接收器"
+    },
+    {
+      "vid": "3654",
+      "pid": "5055",
+      "name": "3654:5055 2.4G 耳机接收器（烛龙 ZG4 等）"
+    },
+    {
+      "vid": "38B1",
+      "pid": "3419",
+      "name": "iKF V11 Pro+ / V11 Pro 2.0 2.4G 耳机接收器"
+    },
+    {
+      "vid": "372E",
+      "pid": "106C",
+      "name": "BY Tech 8K 2.4G 键盘接收器（狼蛛 HERO68 Air 等）"
+    },
+    {
+      "vid": "3554",
+      "pid": "F564",
+      "name": "黑爵 AJAZZ 2.4G 鼠标接收器"
+    },
+    {
+      "vid": "046D",
+      "pid": "0A87",
+      "name": "Logitech G933s / G935 2.4G 耳机接收器"
     }
   ]
 }
