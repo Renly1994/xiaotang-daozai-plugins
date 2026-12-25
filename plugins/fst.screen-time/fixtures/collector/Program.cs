@@ -199,6 +199,7 @@ internal sealed class Snapshot
 {
     public int version { get; set; } = 2;
     public string collectorVersion { get; set; } = "";
+    public string rulesUrl { get; set; }
     public string day { get; set; } = "";
     public long generatedAt { get; set; }
     public bool active { get; set; }
@@ -230,7 +231,7 @@ internal sealed class Snapshot
 
 internal static class Program
 {
-    private const string CollectorVersion = "1.1.1";
+    private const string CollectorVersion = "1.1.2";
     private const string MutexName = "Local\\DaozaiScreenTimeCollector";
     private const int MaxHistoryDays = 90;
     private const int MaxSegmentsPerDay = 2000;
@@ -886,6 +887,7 @@ internal static class Program
             {
                 version = 2,
                 collectorVersion = CollectorVersion,
+                rulesUrl = string.IsNullOrEmpty(accessToken) ? null : "http://127.0.0.1:" + listenPort + "/t/" + accessToken + "/rules",
                 day = todayKey,
                 generatedAt = new DateTimeOffset(now).ToUnixTimeMilliseconds(),
                 active = userActive,
