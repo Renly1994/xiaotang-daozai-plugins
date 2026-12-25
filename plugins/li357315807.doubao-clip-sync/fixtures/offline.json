@@ -1,0 +1,13 @@
+{
+  "settings": {
+    "show_devices": "true",
+    "show_recent": "true",
+    "notice_on_receive": "false"
+  },
+  "storage": null,
+  "sources": {
+    "default": {
+      "status": "unconfigured"
+    }
+  }
+}

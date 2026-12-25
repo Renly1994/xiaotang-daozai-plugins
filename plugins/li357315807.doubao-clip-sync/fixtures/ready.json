@@ -1,0 +1,18 @@
+{
+  "settings": {
+    "show_devices": "true",
+    "show_recent": "true",
+    "notice_on_receive": "true"
+  },
+  "storage": {
+    "activeTab": "devices",
+    "lastNoticeReady": true,
+    "lastNoticeId": "boot-1"
+  },
+  "sources": {
+    "default": {
+      "status": "ready",
+      "text": "{\"ok\":true,\"version\":\"1.0.3\",\"level\":\"running\",\"label\":\"已连接 · 同步中\",\"alert\":null,\"logged_in\":true,\"local_sync\":true,\"device_sync_state\":1,\"login_in_progress\":false,\"device_name\":\"我的电脑\",\"browser_found\":true,\"stats\":{\"sent_today\":6,\"recv_today\":4},\"devices\":[{\"id\":\"153984736270351639\",\"name\":\"我的电脑\",\"current\":true,\"sync_enabled\":1,\"support_copy\":true},{\"id\":\"3102149159945225\",\"name\":\"Xiaomi 15\",\"current\":false,\"sync_enabled\":1,\"support_copy\":true}],\"recent\":[{\"time\":\"00:49:21\",\"label\":\"00:49:21 ↓字 · 手机发来的剪贴板\",\"detail\":\"Xiaomi 15\"},{\"time\":\"00:40:50\",\"label\":\"00:40:50 ↑图 · 图片 559×450\",\"detail\":\"weixin\"}],\"last_recv\":{\"id\":\"boot-2\",\"seq\":2,\"time\":\"00:49:21\",\"kind\":\"text\",\"preview\":\"手机发来的剪贴板\",\"source\":\"Xiaomi 15\"}}"
+    }
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "settings": {
+    "show_devices": "true",
+    "show_recent": "true",
+    "notice_on_receive": "false"
+  },
+  "storage": null,
+  "sources": {
+    "default": {
+      "status": "ready",
+      "text": "{\"ok\":true,\"version\":\"1.0.3\",\"level\":\"idle\",\"label\":\"未登录豆包账号\",\"alert\":\"未登录\",\"logged_in\":false,\"local_sync\":true,\"device_sync_state\":0,\"login_in_progress\":false,\"device_name\":\"我的电脑\",\"browser_found\":true,\"stats\":{\"sent_today\":0,\"recv_today\":0},\"devices\":[],\"recent\":[],\"last_recv\":null}"
+    }
+  }
+}

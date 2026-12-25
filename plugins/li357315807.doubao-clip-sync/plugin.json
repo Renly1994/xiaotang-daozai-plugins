@@ -1,0 +1,83 @@
+{
+  "id": "li357315807.doubao-clip-sync",
+  "name": "豆包剪切板同步",
+  "titleAccent": "同步",
+  "author": "li357315807",
+  "version": "1.0.0",
+  "api": 1,
+  "runtime": "js",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "status",
+  "capabilities": [
+    "status.page",
+    "status.canvas",
+    "settings",
+    "timer",
+    "storage",
+    "action",
+    "notice"
+  ],
+  "navigationIcon": {
+    "path": "M5 7H19V13H5Z M8 3L5 6L8 9 M19 17L22 14L19 11 M16 13V17H5",
+    "background": "#3B7CFF"
+  },
+  "refreshSeconds": 5,
+  "loopbackDefaultUrl": "http://127.0.0.1:18732/status",
+  "permissions": {
+    "source.read": "loopback",
+    "source.write": "loopback"
+  },
+  "writeSources": [
+    {
+      "key": "act",
+      "path": "/action"
+    }
+  ],
+  "dataVersion": 1,
+  "settings": [
+    {
+      "key": "show_devices",
+      "label": "显示已关联设备列表",
+      "type": "switch",
+      "default": "true"
+    },
+    {
+      "key": "show_recent",
+      "label": "显示最近收发记录",
+      "type": "switch",
+      "default": "true"
+    },
+    {
+      "key": "notice_on_receive",
+      "label": "收到远端剪贴板时提醒（改完点右下角「保存设置」）",
+      "type": "switch",
+      "default": "false"
+    }
+  ],
+  "statusLayout": {
+    "components": [
+      {
+        "type": "canvas"
+      }
+    ],
+    "canvasFields": [
+      {
+        "key": "send_text",
+        "rect": [
+          0,
+          126,
+          285,
+          32
+        ],
+        "placeholder": "输入文字后按回车发送…",
+        "action": "send_manual"
+      }
+    ],
+    "style": {
+      "accent": "#3B7CFF",
+      "density": "compact",
+      "surface": "plain"
+    }
+  }
+}
