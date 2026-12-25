@@ -1,7 +1,7 @@
 {
   "id": "daozai.wireless-receivers",
   "api_version": 2,
-  "version": "1.5.33",
+  "version": "1.5.34",
   "receivers": [
     {
       "vid": "1956",
@@ -1688,6 +1688,11 @@
       "vid": "3554",
       "pid": "F564",
       "name": "黑爵 AJAZZ 2.4G 鼠标接收器"
+    },
+    {
+      "vid": "046D",
+      "pid": "0A87",
+      "name": "Logitech G933s / G935 2.4G 耳机接收器"
     }
   ]
 }
