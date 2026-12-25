@@ -1,0 +1,94 @@
+{
+  "id": "xiao.xinzi",
+  "name": "实时薪水",
+  "titleAccent": "薪水",
+  "author": "zyd",
+  "version": "1.2.0",
+  "api": 1,
+  "runtime": "js",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "status",
+  "capabilities": [
+    "status.page",
+    "status.canvas",
+    "settings",
+    "timer",
+    "island.pinned"
+  ],
+  "refreshSeconds": 60,
+  "dataVersion": 1,
+  "permissions": {},
+  "navigationIcon": {
+    "path": "M7 5L12 11L17 5 M12 11V19 M8 12H16 M8 16H16",
+    "background": "#B45309"
+  },
+  "settings": [
+    {
+      "key": "salary",
+      "label": "月薪",
+      "type": "number",
+      "min": 0,
+      "max": 10000000,
+      "step": 100,
+      "default": "10000",
+      "unit": "元",
+      "precision": 2
+    },
+    {
+      "key": "start",
+      "label": "上班时间",
+      "type": "time",
+      "default": "09:00"
+    },
+    {
+      "key": "end",
+      "label": "下班时间",
+      "type": "time",
+      "default": "18:00"
+    },
+    {
+      "key": "lunch_enabled",
+      "label": "启用午休",
+      "type": "switch",
+      "default": "true"
+    },
+    {
+      "key": "lunch_start",
+      "label": "午休开始",
+      "type": "time",
+      "default": "12:00"
+    },
+    {
+      "key": "lunch_end",
+      "label": "午休结束",
+      "type": "time",
+      "default": "13:00"
+    },
+    {
+      "key": "days",
+      "label": "每周上班天数",
+      "type": "weekdays",
+      "default": "1,2,3,4,5"
+    },
+    {
+      "key": "show_amount",
+      "label": "显示金额",
+      "type": "switch",
+      "default": "false"
+    }
+  ],
+  "statusLayout": {
+    "components": [
+      { "type": "canvas" },
+      { "type": "state" },
+      { "type": "summary" }
+    ],
+    "style": {
+      "accent": "#F59E0B",
+      "density": "comfortable",
+      "surface": "card",
+      "emphasis": "strong"
+    }
+  }
+}
