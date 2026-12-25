@@ -230,7 +230,7 @@ internal sealed class Snapshot
 
 internal static class Program
 {
-    private const string CollectorVersion = "1.1.0";
+    private const string CollectorVersion = "1.1.1";
     private const string MutexName = "Local\\DaozaiScreenTimeCollector";
     private const int MaxHistoryDays = 90;
     private const int MaxSegmentsPerDay = 2000;
@@ -269,6 +269,7 @@ internal static class Program
     private static string curId;
     private static AppData curApp;
     private static long curSessionSeconds;
+    private static long curDaySessionSeconds;
     private static long curSessionStartUnixMs;
     private static bool userActive;
     private static Segment curSeg;
@@ -551,6 +552,8 @@ internal static class Program
             curDayKey = dayKey;
             curSeg = null;
             curSegDayKey = "";
+            // 连续会话跨日保留给休息提醒；当天的“最长连续”必须从当天 00:00 重新起算。
+            curDaySessionSeconds = 0;
         }
         var day = GetDay(dayKey);
 
@@ -566,6 +569,7 @@ internal static class Program
                 curId = null;
                 curApp = null;
                 curSessionSeconds = 0;
+                curDaySessionSeconds = 0;
                 curSessionStartUnixMs = 0;
                 curSeg = null;
             }
@@ -592,6 +596,7 @@ internal static class Program
             curId = proc;
             curApp = GetOrCreateAppLocked(day, proc, true);
             curSessionSeconds = 0;
+            curDaySessionSeconds = 0;
             curSessionStartUnixMs = new DateTimeOffset(now).ToUnixTimeMilliseconds();
             curSeg = null;
         }
@@ -610,8 +615,9 @@ internal static class Program
         curApp.seconds++;
         curApp.hourly[now.Hour]++;
         curSessionSeconds++;
+        curDaySessionSeconds++;
         day.activeSeconds++;
-        if (curSessionSeconds > day.longestSessionSeconds) day.longestSessionSeconds = curSessionSeconds;
+        if (curDaySessionSeconds > day.longestSessionSeconds) day.longestSessionSeconds = curDaySessionSeconds;
         if (string.IsNullOrEmpty(day.first)) day.first = now.ToString("HH:mm");
         day.last = now.ToString("HH:mm");
 
@@ -1495,6 +1501,7 @@ internal static class Program
         curId = null;
         curApp = null;
         curSessionSeconds = 0;
+        curDaySessionSeconds = 0;
         curSessionStartUnixMs = 0;
         userActive = false;
         curSeg = null;
@@ -1526,7 +1533,21 @@ internal static class Program
             AssertTest(d2.apps["Code"].hourly[0] == 1, "midnight hourly");
             AssertTest(d1.segments.Count == 1 && d2.segments.Count == 1 && d2.segments[0].start == 0, "midnight segment");
             AssertTest(!ReferenceEquals(curApp, d1.apps["Code"]) && ReferenceEquals(curApp, d2.apps["Code"]), "midnight current app");
-            AssertTest(curSessionSeconds == 2, "midnight session continues");
+            AssertTest(d1.longestSessionSeconds == 1 && d2.longestSessionSeconds == 1, "midnight daily longest");
+            AssertTest(curSessionSeconds == 2 && curDaySessionSeconds == 1, "midnight session continues");
+
+            // 1b) 昨天连续 3600 秒、跨午夜今天 1 秒：今日最长必须为 1 秒，连续会话仍为 3601 秒
+            ResetTestState();
+            rules["Code"] = new RuleEntry { name = "VS Code", category = "code" };
+            var s1 = new DateTime(2026, 12, 23, 23, 0, 0);
+            for (int i = 0; i < 3600; i++)
+                ApplySampleLocked(s1.AddSeconds(i), "Code", false);
+            ApplySampleLocked(new DateTime(2026, 12, 24, 0, 0, 0), "Code", false);
+            var l1 = store.days["2026-12-23"];
+            var l2 = store.days["2026-12-24"];
+            AssertTest(l1.activeSeconds == 3600 && l1.longestSessionSeconds == 3600, "midnight long yesterday total/longest");
+            AssertTest(l2.activeSeconds == 1 && l2.longestSessionSeconds == 1, "midnight long today total/longest");
+            AssertTest(curSessionSeconds == 3601 && curDaySessionSeconds == 1, "midnight long continuous vs day session");
 
             // 2) 90 天保留在持续运行中生效
             ResetTestState();
@@ -1580,7 +1601,7 @@ internal static class Program
                 AssertTest(y.GetProperty("timelineTotal").GetInt32() == 480, "yesterday timeline total");
             }
 
-            Console.WriteLine("self-test passed: midnight, prune, timeline-cap, snapshot-size");
+            Console.WriteLine("self-test passed: midnight, daily-longest, prune, timeline-cap, snapshot-size");
             return 0;
         }
         catch (Exception ex)
