@@ -1,7 +1,7 @@
 {
   "id": "daozai.wireless-receivers",
   "api_version": 2,
-  "version": "1.5.34",
+  "version": "1.5.35",
   "receivers": [
     {
       "vid": "1956",
@@ -1693,6 +1693,11 @@
       "vid": "046D",
       "pid": "0A87",
       "name": "Logitech G933s / G935 2.4G 耳机接收器"
+    },
+    {
+      "vid": "3554",
+      "pid": "FB50",
+      "name": "VGN 蜻蜓 F1 SE 2.4G 鼠标接收器"
     }
   ]
 }
