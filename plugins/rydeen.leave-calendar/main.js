@@ -838,6 +838,7 @@ function normalizeStorage(rawStorage, settings, todayIso) {
         ? Object.assign({}, st.remindedKeys) : {};
     st.confettiSeq = Number.isInteger(st.confettiSeq) && st.confettiSeq >= 0 ? st.confettiSeq : 0;
     st.scrollSeq = Number.isInteger(st.scrollSeq) && st.scrollSeq >= 0 ? st.scrollSeq : 0;
+    st.pageSeq = Number.isInteger(st.pageSeq) && st.pageSeq >= 0 ? st.pageSeq : 0;
     if (typeof st.pinToday !== "boolean") {
         st.pinToday = !Number.isInteger(rawStorage && rawStorage.viewYear);
     }
@@ -1191,7 +1192,8 @@ function buildMainCanvas(storage, settings, calCtx, todayIso, nowMs, justLocked,
     });
     nodes.push(kubaiIconNode("chevronLeft", 6.5, 7.5, 15, "$text", 2.2));
 
-    const pageTag = "m" + viewYear + pad2(viewMonth) + "s" + (storage.scrollSeq || 0) + "-";
+    const pageSeq = storage.pageSeq || 0;
+    const pageTag = "m" + viewYear + pad2(viewMonth) + "p" + pageSeq + "-";
 
     nodes.push({
         id: "nav-" + pageTag,
@@ -1919,6 +1921,7 @@ function buildMainCanvas(storage, settings, calCtx, todayIso, nowMs, justLocked,
         }
     }
 
+    let totalScrollRows = rows;
     if (scrollCalendar) {
         // 向下延伸渲染后续 4 个完整月（总计约 23~24 周，近半年连续上下滚轮自由浏览！）
         // 每月仅占 1 个点击区域（总 hits <= 11 + 49 + 4 = 64 严守宿主上限），点击即切换至该月排假
@@ -2054,38 +2057,91 @@ function buildMainCanvas(storage, settings, calCtx, todayIso, nowMs, justLocked,
                 hover: { fill: "#80808014", hint: em.y + " · " + pad2(em.m) }
             });
         }
+        totalScrollRows = totalRows;
+    }
 
-        const totalScrollContent = round1(totalRows * cellH + 8);
+    // 背景超大低透明度粗体月份水印（居中于日历区，换月辨识度拉满且不干扰前景数字）
+    const monthWatermark = {
+        translate: [193.5, round1(gridY + 100)],
+        scale: 1.45,
+        opacity: 0.065,
+        group: [
+            {
+                text: pad2(viewMonth),
+                at: [0, 34],
+                size: 96,
+                weight: 800,
+                align: "center",
+                fill: "$text"
+            }
+        ]
+    };
+
+    // 预埋下一页隐藏锚点（y=+28, opacity=0）：点击翻月推进 pageSeq 后，新整页与宿主前帧锚点匹配，
+    // 自动触发整页弹簧整体上移（+28px → 0）+ 淡入，旧整页统一淡出，零日期乱飞！
+    const nextStageAnchor = {
+        id: "cal-pg-" + (pageSeq + 1),
+        translate: [0, 28],
+        opacity: 0,
+        animate: { ms: 260, ease: "spring" },
+        group: [{ rect: [0, gridY, 1, 1], fill: "#00000000" }]
+    };
+
+    if (scrollCalendar) {
+        const totalScrollContent = round1(totalScrollRows * cellH + 8);
         nodes.push({
-            id: "cal-scroll-" + viewYear + "-" + pad2(viewMonth) + "-" + (storage.scrollSeq || 0),
+            id: "cal-stage",
             clip: [0, gridY, 387, 200],
-            scroll: { axis: "y", content: totalScrollContent },
-            animate: { ms: 200, ease: "linear" },
             group: [
-                { id: pageTag + "layer-bg", group: bgNodes },
-                { id: pageTag + "layer-pill", group: pillNodes },
-                { id: pageTag + "layer-ot", group: overtimeNodes },
-                { id: pageTag + "layer-text", group: textNodes },
-                { id: pageTag + "layer-hit", group: hitNodes }
+                {
+                    id: "cal-pg-" + pageSeq,
+                    translate: [0, 0],
+                    animate: { ms: 260, ease: "spring" },
+                    group: [
+                        monthWatermark,
+                        {
+                            id: "cal-scroll-" + viewYear + "-" + pad2(viewMonth) + "-" + (storage.scrollSeq || 0),
+                            clip: [0, gridY, 387, 200],
+                            scroll: { axis: "y", content: totalScrollContent },
+                            group: [
+                                { id: pageTag + "layer-bg", group: bgNodes },
+                                { id: pageTag + "layer-pill", group: pillNodes },
+                                { id: pageTag + "layer-ot", group: overtimeNodes },
+                                { id: pageTag + "layer-text", group: textNodes },
+                                { id: pageTag + "layer-hit", group: hitNodes }
+                            ]
+                        }
+                    ]
+                },
+                nextStageAnchor
             ]
         });
     } else {
         // 横滑模式分层顺序：
         // 1. 底层 s_<iso> 拖拽笔刷槽（平时与非抬起槽均被 $bg 遮罩层完全隐藏；仅被按住拖拽的笔刷由宿主提至最顶层）
-        // 2. 实体 $bg 遮罩层 + 整页统一淡入淡出的月历容器（翻月时整页平滑淡出/淡入，绝不出现零散日期位移乱飞）
+        // 2. 实体 $bg 遮罩层 + 裁切舞台（内含背景月份大数字 + 整页弹簧整体上移翻页）
         for (let i = 0; i < hitNodes.length; i++) {
             nodes.push(hitNodes[i]);
         }
         nodes.push({ id: "layer-mask", rect: [0, gridY, 387, 200], fill: "$bg" });
         nodes.push({
-            id: "cal-page-" + pageTag,
-            animate: { ms: 200, ease: "linear" },
+            id: "cal-stage",
+            clip: [0, gridY, 387, 200],
             group: [
-                { id: pageTag + "layer-bg", group: bgNodes },
-                { id: pageTag + "layer-pill", group: pillNodes },
-                { id: pageTag + "layer-ot", group: overtimeNodes },
-                { id: pageTag + "layer-text", group: textNodes },
-                { id: pageTag + "layer-hover", group: hoverOverlayNodes }
+                {
+                    id: "cal-pg-" + pageSeq,
+                    translate: [0, 0],
+                    animate: { ms: 260, ease: "spring" },
+                    group: [
+                        monthWatermark,
+                        { id: pageTag + "layer-bg", group: bgNodes },
+                        { id: pageTag + "layer-pill", group: pillNodes },
+                        { id: pageTag + "layer-ot", group: overtimeNodes },
+                        { id: pageTag + "layer-text", group: textNodes },
+                        { id: pageTag + "layer-hover", group: hoverOverlayNodes }
+                    ]
+                },
+                nextStageAnchor
             ]
         });
     }
@@ -2441,14 +2497,17 @@ function action(input) {
     if (actId === "prev_month") {
         if (st.viewMonth === 1) { st.viewYear--; st.viewMonth = 12; } else st.viewMonth--;
         st.pinToday = false;
+        st.pageSeq = (st.pageSeq || 0) + 1;
     } else if (actId === "next_month") {
         if (st.viewMonth === 12) { st.viewYear++; st.viewMonth = 1; } else st.viewMonth++;
         st.pinToday = false;
+        st.pageSeq = (st.pageSeq || 0) + 1;
     } else if (actId === "jump_today") {
         const p = parseISO(todayIso);
         if (p) { st.viewYear = p.y; st.viewMonth = p.m; }
         st.pinToday = true;
         st.scrollSeq = (st.scrollSeq || 0) + 1;
+        st.pageSeq = (st.pageSeq || 0) + 1;
     } else if (actId === "toggle_scroll") {
         st.scrollOverride = !scrollCalendar;
         st.scrollSeq = (st.scrollSeq || 0) + 1;
@@ -2464,6 +2523,7 @@ function action(input) {
             st.viewYear = y;
             st.viewMonth = m;
             st.pinToday = false;
+            st.pageSeq = (st.pageSeq || 0) + 1;
         }
     } else if (actId === "comp_dec") {
         const res = popLatestCompOne(st.compBatches);
