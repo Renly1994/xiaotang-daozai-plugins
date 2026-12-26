@@ -1,0 +1,17 @@
+{
+  "id": "home.back",
+  "name": "HOME",
+  "author": "悲伤古董店",
+  "version": "1.0.0",
+  "api": 1,
+  "runtime": "assets",
+  "entry": "shortcuts.json",
+  "cover": "cover.png",
+  "owner": "pages",
+  "capabilities": [
+    "navigation.shortcuts"
+  ],
+  "dataVersion": 1,
+  "permissions": {},
+  "settings": []
+}
