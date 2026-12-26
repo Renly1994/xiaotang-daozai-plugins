@@ -1,0 +1,17 @@
+{
+  "id": "lucas.muse-pet",
+  "name": "Muse 耳机小团子",
+  "author": "Lucas",
+  "version": "1.0.0",
+  "api": 1,
+  "runtime": "assets",
+  "entry": "body.json",
+  "cover": "cover.png",
+  "owner": "appearance",
+  "capabilities": [
+    "appearance.pet-body"
+  ],
+  "dataVersion": 1,
+  "permissions": {},
+  "settings": []
+}
