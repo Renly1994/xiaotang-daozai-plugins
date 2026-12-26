@@ -125,38 +125,69 @@ function detailTemperature(current, target) {
 function drawDetails(printer, now, offset) {
     var binds = {};
     var mismatch = modelMismatch(printer);
+    var slots = Array.isArray(printer.slots) ? printer.slots.filter(function (slot) {
+        return slot && typeof slot.label === "string" && /^\d+[A-D]$/.test(slot.label);
+    }) : [];
+    var selected = slots.find(function (slot) { return slot.selected; });
+    var box = (selected || slots[0])?.label.slice(0, -1);
+    var visibleSlots = slots.filter(function (slot) { return slot.label.slice(0, -1) === box; }).slice(0, 4);
+    var hasCfs = visibleSlots.length > 0;
+    var warning = mismatch ? "機型不符 · 回報 " + mismatch : "";
+    if (printer.error) warning += (warning ? " · " : "") + "錯誤碼 " + printer.error;
+    var footerY = hasCfs ? 315 : 246;
+    var height = footerY + 15 + (warning ? 18 : 0);
     var color = stateColors[printer.state] || "#B6D0DD";
     var layer = printer.layer > 0
         ? printer.layer + (printer.layers > 0 ? " / " + printer.layers : "") : "—";
     var status = printer.label + (printer.percent == null ? "" : " · " + printer.percent + "%");
+    var remaining = countdownText(printer, binds, "remaining");
+    var progress = Math.max(0, Math.min(100, printer.percent));
     var metrics = [
         ["噴嘴 · 目前 / 目標", detailTemperature(printer.nozzle, printer.nozzleTarget)],
         ["熱床 · 目前 / 目標", detailTemperature(printer.bed, printer.bedTarget)],
-        ["列印層數", layer], ["預估剩餘", countdownText(printer, binds, "remaining")],
-        ["已列印", duration(printer.elapsed)], ["區網 IP", printer.ip || "—"]
+        ["列印層數", layer], ["已列印", duration(printer.elapsed)]
     ];
     var nodes = [
         ...refreshButton(),
         { rect: [22, 4, 94, 25], r: 6, fill: "#22404A", hit: { action: "back" }, hover: { fill: "#315761" } },
         { ...textNode("‹  機器列表", 69, 20, 11, "#D7EFF2", 600), align: "center" },
-        { rect: [22, 37, 343, 256 + (mismatch ? 18 : 0) + (printer.error ? 18 : 0)], r: 9, fill: "#162731", stroke: "#355462" },
-        textNode(shorten(printer.name, 23), 36, 60, 18, "#F2F9FC", 700),
-        textNode(status, 36, 83, 12, color, 600),
-        { rect: [36, 104, 315, 1], fill: "#355462" },
-        textNode("列印檔案", 36, 118, 10, "#B6D0DD"),
-        textNode(shorten(printer.file, 43) || "—", 36, 135, 12, "#F2F9FC"),
-        { rect: [36, 150, 315, 1], fill: "#355462" }
+        { rect: [22, 37, 343, height - 42], r: 9, fill: "#162731", stroke: "#355462" },
+        textNode(shorten(printer.name, 19), 36, 58, 18, "#F2F9FC", 700),
+        textNode(status, 36, 82, 12, color, 600),
+        textNode("預估剩餘", 222, 59, 10, "#B6D0DD"),
+        textNode(remaining, 222, 81, 15, "#F2F9FC", 700),
+        textNode("列印檔案", 36, 121, 10, "#B6D0DD"),
+        textNode(shorten(printer.file, 43) || "—", 36, 138, 12, "#F2F9FC"),
+        { rect: [36, 153, 315, 1], fill: "#355462" }
     ];
+    nodes.push({ rect: [36, 100, 315, printer.percent == null ? 1 : 4], r: 2, fill: "#355462" });
+    if (progress > 0) nodes.push({ rect: [36, 100, 315 * progress / 100, 4], r: 2, fill: color });
     metrics.forEach(function (metric, i) {
         var x = i % 2 ? 197 : 36;
-        var y = 165 + Math.floor(i / 2) * 33;
+        var y = 170 + Math.floor(i / 2) * 33;
         nodes.push(textNode(metric[0], x, y, 10, "#B6D0DD"));
         nodes.push(textNode(metric[1], x, y + 15, 12, "#F2F9FC", 600));
     });
-    nodes.push(textNode(readingTime(printer, now, offset), 36, 277, 11, "#B6D0DD"));
-    if (mismatch) nodes.push(textNode("機型不符 · 印表機回報 " + mismatch, 36, 295, 11, "#FFD084"));
-    if (printer.error) nodes.push(textNode("印表機錯誤碼 " + printer.error, 36, mismatch ? 313 : 295, 11, "#FFACAD"));
-    return { height: 298 + (mismatch ? 18 : 0) + (printer.error ? 18 : 0), nodes: nodes, binds: binds };
+    if (hasCfs) {
+        var cfsStale = printer.cfsSeenAt ? now / 1000 - printer.cfsSeenAt > 30 : printer.state === "offline";
+        var note = cfsStale ? " · 最後讀數" : selected ? " · 選用 " + selected.label : "";
+        nodes.push({ rect: [36, 231, 315, 1], fill: "#355462" });
+        nodes.push(textNode("CFS 耗材" + note, 36, 246, 11, "#D7EFF2", 600));
+        visibleSlots.forEach(function (slot, i) {
+            var x = 36 + i * 79;
+            var active = slot.selected && !cfsStale;
+            nodes.push({ rect: [x, 259, 74, 37], r: 6, fill: active ? "#21484A" : "#1B333D", stroke: active ? "#62E9CD" : "#355462" });
+            nodes.push({ circle: [x + 13, 277, 5], fill: typeof slot.color === "string" && /^#[0-9a-f]{6}$/i.test(slot.color)
+                ? slot.color : "#71818D", stroke: "#D7EFF2" });
+            nodes.push(textNode(slot.label, x + 24, 271, 10, active ? "#62E9CD" : "#D7EFF2", 700));
+            nodes.push(textNode(shorten(slot.material || "—", 7), x + 24, 285, 10, "#F2F9FC", 600));
+        });
+    }
+    nodes.push({ rect: [36, footerY - 11, 315, 1], fill: "#355462" });
+    nodes.push(textNode(readingTime(printer, now, offset), 36, footerY, 10, "#B6D0DD"));
+    nodes.push({ ...textNode(printer.ip ? "IP " + printer.ip : "IP —", 351, footerY, 10, "#B6D0DD"), align: "right" });
+    if (warning) nodes.push(textNode(shorten(warning, 48), 36, footerY + 18, 11, printer.error ? "#FFACAD" : "#FFD084"));
+    return { height: height, nodes: nodes, binds: binds };
 }
 
 function message(state, label, detail) {

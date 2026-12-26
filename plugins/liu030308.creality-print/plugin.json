@@ -3,7 +3,7 @@
   "name": "創想三維列印進度",
   "author": "liu030308",
   "titleAccent": "列印進度",
-  "version": "0.4.9",
+  "version": "0.4.12",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",
@@ -24,6 +24,12 @@
     "source.read": "loopback"
   },
   "settings": [
+    {
+      "key": "source_address_hint",
+      "label": "授權地址（複製到「授權數據源」；修改此欄不會改變授權）",
+      "type": "text",
+      "default": "http://127.0.0.1:39779/status"
+    },
     {
       "key": "printers",
       "label": "新增機器",
