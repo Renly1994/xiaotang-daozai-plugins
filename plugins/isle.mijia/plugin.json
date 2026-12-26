@@ -1,0 +1,137 @@
+{
+  "id": "isle.mijia",
+  "name": "米家",
+  "author": "Isle",
+  "version": "1.4.2",
+  "api": 1,
+  "runtime": "js",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "status",
+  "dataVersion": 1,
+  "capabilities": [
+    "status.page",
+    "status.canvas",
+    "island.pinned",
+    "action",
+    "timer",
+    "settings",
+    "storage",
+    "notice"
+  ],
+  "permissions": { "source.read": "loopback", "source.write": "loopback" },
+  "loopbackDefaultUrl": "http://127.0.0.1:39861/status",
+  "loopbackBearer": true,
+  "writeSources": [{ "key": "control", "path": "/control" }],
+  "refreshSeconds": 5,
+  "navigationIcon": {
+    "path": "M3 10L12 3L21 10V19Q21 21 19 21H5Q3 21 3 19Z M8 12V15Q12 19 16 15V12",
+    "background": "#129C80"
+  },
+  "statusLayout": {
+    "components": [{ "type": "canvas" }],
+    "style": { "accent": "#46DDB2", "surface": "plain" },
+    "canvasFields": [{ "key": "query", "rect": [23, 100, 272, 32], "placeholder": "在这里输入", "action": "save" }]
+  },
+  "settings": [
+    { "key": "free_mix", "label": "启用自由搭配", "type": "switch", "default": "true" },
+    {
+      "key": "pin",
+      "label": "关闭自由搭配时显示",
+      "type": "choice",
+      "default": "total",
+      "choices": [
+        { "value": "total", "label": "全屋概况" },
+        { "value": "air", "label": "温度与湿度" },
+        { "value": "power", "label": "功率与用电" },
+        { "value": "device", "label": "指定设备" },
+        { "value": "rotate", "label": "收藏轮播" }
+      ]
+    },
+    { "key": "room", "label": "默认房间名（全部不过滤）", "type": "text", "default": "全部" },
+    { "key": "hide_offline", "label": "隐藏离线设备", "type": "switch", "default": "false" },
+    { "key": "hide_read", "label": "隐藏只读设备", "type": "switch", "default": "false" },
+    {
+      "key": "price",
+      "label": "电价",
+      "type": "number",
+      "min": 0,
+      "max": 30,
+      "step": 0.01,
+      "precision": 2,
+      "default": "0.58",
+      "unit": "元/度"
+    },
+    { "key": "alerts", "label": "设备离线、电量及异常提醒", "type": "switch", "default": "true" },
+    {
+      "key": "battery",
+      "label": "低电量或低滤芯阈值",
+      "type": "number",
+      "min": 0,
+      "max": 50,
+      "step": 1,
+      "default": "15",
+      "unit": "%"
+    },
+    {
+      "key": "watts",
+      "label": "单设备功率上限（0 关闭）",
+      "type": "number",
+      "min": 0,
+      "max": 20000,
+      "step": 1,
+      "default": "0",
+      "unit": "W"
+    },
+    {
+      "key": "hot",
+      "label": "高温提醒（0 关闭）",
+      "type": "number",
+      "min": 0,
+      "max": 65,
+      "step": 1,
+      "default": "0",
+      "unit": "℃"
+    },
+    {
+      "key": "cold",
+      "label": "低温提醒（0 关闭）",
+      "type": "number",
+      "min": -30,
+      "max": 30,
+      "step": 1,
+      "default": "0",
+      "unit": "℃"
+    },
+    {
+      "key": "wet",
+      "label": "高湿提醒（0 关闭）",
+      "type": "number",
+      "min": 0,
+      "max": 100,
+      "step": 1,
+      "default": "0",
+      "unit": "%"
+    },
+    {
+      "key": "dry",
+      "label": "低湿提醒（0 关闭）",
+      "type": "number",
+      "min": 0,
+      "max": 100,
+      "step": 1,
+      "default": "0",
+      "unit": "%"
+    },
+    {
+      "key": "door",
+      "label": "门窗未关时长（0 关闭）",
+      "type": "number",
+      "min": 0,
+      "max": 180,
+      "step": 1,
+      "default": "0",
+      "unit": "分钟"
+    }
+  ]
+}
