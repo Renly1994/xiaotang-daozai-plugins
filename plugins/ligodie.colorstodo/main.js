@@ -38,17 +38,18 @@ function str(value) {
 
 function clean(value, max) {
     var s = str(value).trim();
-    return s.length > max ? s.slice(0, max) : s;
+    // 宿主按 Unicode 字符计数，截断时不能拆开表情的代理对。
+    return s.length > max ? Array.from(s).slice(0, max).join("") : s;
 }
 
 // 按显示宽度截断并补省略号，末尾预留一个全角位；宿主仍会以 max_width 兜底
 function ellipsis(s, maxW, fullW) {
     var out = "", w = 0, cut = false;
-    for (var i = 0; i < s.length; i++) {
-        var cw = s.charCodeAt(i) > 255 ? fullW : fullW * 0.57;
+    for (var ch of s) {
+        var cw = ch.charCodeAt(0) > 255 ? fullW : fullW * 0.57;
         if (w + cw > maxW - fullW) { cut = true; break; }
         w += cw;
-        out += s.charAt(i);
+        out += ch;
     }
     return cut ? out + "…" : out;
 }
@@ -740,6 +741,10 @@ function compute(input) {
                 resetDraft(state);
                 state.limitNotice = "";
                 state.view = "active";
+                if (state.colorFilter && state.colorFilter !== picked.key) {
+                    state.colorFilter = picked.key;
+                    state.page = 0;
+                }
             }
         }
     } else if (id === "cancel-pick") {
@@ -1211,7 +1216,7 @@ function render(result) {
         var rowHeight = 40;
         var viewHeight = 200; // 整 5 行：228 会露出第 6 行上半截并被分页条压住
         var dateRight = 342; // 日期右缘：紧贴「…」按钮左侧
-        var hintCap = Math.floor(HINT_BUDGET / Math.max(1, pageList.length));
+        var hintCap = Math.min(40, Math.floor(HINT_BUDGET / Math.max(1, pageList.length)));
         var rowNodes = [];
         for (var r = 0; r < pageList.length; r++) {
             var item = pageList[r];
@@ -1219,13 +1224,13 @@ function render(result) {
             rowNodes.push({ rect: [4, y + 2, 379, 36], r: 10, fill: "$card", stroke: "$track", width: 1 });
             rowNodes.push({ rect: [4, y + 2, 379, 36], r: 10, fill: colorHex(maps, colors, item.color, r % colors.length) + "E6" });
             rowNodes.push(markNode(item, y, isDoneView));
-            // 名称按可见宽度截断并补省略号；被截时 hover.hint 放全文（计入 2000 字预算）
+            // 宿主对每条提示限 40 字，省略号也占一字。
             var fullName = str(item.name);
             var shownName = ellipsis(fullName, NAME_MAX_W, 14);
             var nameNode = { text: shownName, at: [40, y + 25], size: 14, fill: "#000000", max_width: NAME_MAX_W, lines: 1, weight: 700 };
             if (shownName !== fullName) {
-                var hint = fullName.slice(0, hintCap);
-                nameNode.hover = { hint: hint.length < fullName.length ? hint + "…" : hint };
+                var chars = Array.from(fullName);
+                nameNode.hover = { hint: chars.length > hintCap ? chars.slice(0, hintCap - 1).join("") + "…" : fullName };
             }
             rowNodes.push(nameNode);
             if (item.date) {
