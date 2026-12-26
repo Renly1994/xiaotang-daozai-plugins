@@ -1,7 +1,7 @@
 {
   "id": "daozai.wireless-receivers",
   "api_version": 2,
-  "version": "1.5.35",
+  "version": "1.5.36",
   "receivers": [
     {
       "vid": "1956",
@@ -1552,7 +1552,7 @@
     {
       "vid": "089D",
       "pid": "062F",
-      "name": "狼蛛 SC580 Pro 2.4G 鼠标接收器"
+      "name": "089D:062F 2.4G 鼠标接收器"
     },
     {
       "vid": "1915",
@@ -1698,6 +1698,11 @@
       "vid": "3554",
       "pid": "FB50",
       "name": "VGN 蜻蜓 F1 SE 2.4G 鼠标接收器"
+    },
+    {
+      "vid": "362D",
+      "pid": "D101",
+      "name": "Wireless Link 2.4G 键盘接收器 (362D:D101)"
     }
   ]
 }
