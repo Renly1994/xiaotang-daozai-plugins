@@ -1878,7 +1878,17 @@ function compute(input) {
         }
         if (parsed) {
             if (storage.manualPin && hasIncompleteId(parsed.incompleteIds, storage.manualPin)) {
-                var keepStorage = { cache: storage.cache || null, manualPin: storage.manualPin };
+                // 保留旧缓存内容但标记为离线/不可即时展示，防止随后无 source 的 unpin 回放把旧比分重新标成直播并上岛。
+                var staleCache = null;
+                if (storage.cache) {
+                    staleCache = {
+                        savedAt: storage.cache.savedAt,
+                        day: storage.cache.day || "",
+                        events: storage.cache.events,
+                        offline: true
+                    };
+                }
+                var keepStorage = { cache: staleCache, manualPin: storage.manualPin };
                 if (storage.detailGameId) keepStorage.detailGameId = storage.detailGameId;
                 if (storage.detailTab) keepStorage.detailTab = storage.detailTab;
                 return incompletePinResult(base, keepStorage, parsed.day, Math.floor(now / 1000));
