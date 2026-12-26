@@ -1,0 +1,87 @@
+{
+  "id": "stargug.aihot",
+  "name": "AIHOT 热点",
+  "titleAccent": "热点",
+  "author": "stargug",
+  "version": "1.0.0",
+  "navigationIcon": {
+    "path": "M12 2.5 C15.2 6.8 18.5 9.8 18.5 14.2 C18.5 17.9 15.6 20.8 12 20.8 C8.4 20.8 5.5 17.9 5.5 14.2 C5.5 11.4 7.1 9.2 8.7 7.4 C8.9 9.3 10 10.4 11.2 10.6 C10.4 8.2 10.8 5.2 12 2.5 Z",
+    "background": "#E85D3F"
+  },
+  "api": 1,
+  "runtime": "js",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "status",
+  "capabilities": [
+    "status.page",
+    "status.canvas",
+    "action",
+    "notice",
+    "storage",
+    "island.pinned",
+    "settings",
+    "timer"
+  ],
+  "dataVersion": 1,
+  "permissions": {
+    "source.read": "https"
+  },
+  "refreshSeconds": 600,
+  "network": {
+    "hosts": ["aihot.news"],
+    "sources": [
+      { "key": "hot", "url": "https://aihot.news/hot" },
+      { "key": "latest", "url": "https://aihot.news/?channel=firstParty" },
+      { "key": "daily", "url": "https://aihot.news/daily" }
+    ],
+    "minRefreshSeconds": 300
+  },
+  "attribution": {
+    "label": "AIHOT · AI 行业热点",
+    "url": "https://aihot.news"
+  },
+  "settings": [
+    {
+      "key": "default_tab",
+      "label": "默认展示榜单",
+      "type": "choice",
+      "default": "hot",
+      "choices": [
+        { "value": "hot", "label": "热点榜" },
+        { "value": "latest", "label": "一手精选" },
+        { "value": "daily", "label": "AI 日报" }
+      ]
+    },
+    {
+      "key": "notify_major",
+      "label": "重大事件自动提醒",
+      "type": "switch",
+      "default": "true"
+    },
+    {
+      "key": "major_heat",
+      "label": "重大事件热度阈值（越高越安静，默认 110 仅推重磅）",
+      "type": "number",
+      "default": "110",
+      "min": 60,
+      "max": 250,
+      "step": 10,
+      "precision": 0
+    },
+    {
+      "key": "pin_top",
+      "label": "收起时常驻滚动显示头条",
+      "type": "switch",
+      "default": "true"
+    }
+  ],
+  "statusLayout": {
+    "components": [{ "type": "canvas" }],
+    "style": {
+      "accent": "#FF6B4A",
+      "density": "comfortable",
+      "surface": "card"
+    }
+  }
+}
