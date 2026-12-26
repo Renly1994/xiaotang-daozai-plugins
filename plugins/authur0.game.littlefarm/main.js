@@ -23,6 +23,8 @@ function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
 function num(v, d) { v = Number(v); return isFinite(v) ? v : (d || 0); }
 function str(v) { return v == null ? "" : String(v); }
 function short(s, n) { s = str(s); return s.length > n ? s.slice(0, n) : s; }
+/* 把加成百分比格式化为带符号文本：+15% / -10%；0 返回空串（无加成） */
+function pctTag(p) { return p > 0 ? "+" + p + "%" : (p < 0 ? p + "%" : ""); }
 /* 按像素宽度把中文为主的文案折成多行（中文约 1×size，ASCII 约 0.55×size） */
 function wrapText(s, maxW, size) {
   s = str(s);
@@ -101,7 +103,7 @@ function itemName(G, key) {
 
 /* ---------------- 内容表（未注入 data 时的降级镜像） ---------------- */
 var FALLBACK = {
-  meta: { name: "岛上放置：小牧场", content_version: 1, max_plots: 6, max_animals: 6, start_plots: 2, start_animals: 3, start_coins: 120, start_feed: 20, perfect_crystal_chance: 0.5, rush_minutes: 30, bag_start: 30 },
+  meta: { name: "岛上放置：小牧场", content_version: 2, max_plots: 6, max_animals: 6, start_plots: 2, start_animals: 3, start_coins: 120, start_feed: 20, perfect_crystal_chance: 0.5, rush_minutes: 30, bag_start: 30 },
   crops: [
     { id: "luobo", n: "樱桃萝卜", g: "萝", ic: "luobo", c: "#E8705F", m: 8, p: 12, x: 4, l: 1, s: 0, d: 3, r: 0, tip: "长得最快" },
     { id: "xiaomai", n: "金小麦", g: "麦", ic: "xiaomai", c: "#E8B84B", m: 12, p: 18, x: 6, l: 1, s: 0, d: 5, r: 0, tip: "四季可种" },
@@ -144,14 +146,14 @@ var FALLBACK = {
     { id: "v_baker", n: "面包师阿禾", g: "禾", d: "闻到麦香", gift: "coins", amt: 90, lv: 1, w: 24 },
     { id: "v_child", n: "邻家小孩", g: "童", d: "塞来一把饲料", gift: "feed", amt: 18, lv: 2, w: 20 }
   ],
-  titles: ["新来的", "见习农人", "田埂常客", "小有名气", "岛上粮仓", "牧场主", "风物收藏家", "四季之友", "星光农夫", "传奇牧场", "岛的守望者"],
+  titles: ["新来的", "见习农人", "田埂常客", "小有名气", "岛上粮仓", "牧场主", "风物收藏家", "四季之友", "星光农夫", "传奇牧场", "岛的守望者", "风物大家", "四季见证者", "岛上隐士", "星辉领主", "云端农场主", "万物园丁", "世外桃源主", "彩虹归人", "月华之子", "晨曦守望者", "星海农夫", "岛上神话", "传说缔造者", "静谧之王", "万象收藏家", "天命农人", "永恒守望者", "天地主人", "终焉牧歌"],
   order: { count: 3, min_qty: 2, max_qty: 6, min_mult: 1.6, max_mult: 2.5, xp_per: 4, expire_hours: 6, crystal_chance: 0.35, refresh_cost: 2 },
   quality: [
     { id: "perfect", n: "完美", m: 1.00, until: 30, c: "#E9C64A" },
     { id: "fresh", n: "新鲜", m: 0.90, until: 120, c: "#8FCB77" },
     { id: "late", n: "稍放", m: 0.80, until: -1, c: "#A9B4C4" }
   ],
-  level: { base: 60, pow: 1.6, max: 20 },
+  level: { base: 60, pow: 1.6, max: 30 },
   tabs: [
     { id: "farm", n: "牧场", g: "田" }, { id: "seed", n: "播种", g: "种" },
     { id: "shop", n: "工坊", g: "坊" }, { id: "order", n: "订单", g: "单" },
@@ -195,6 +197,22 @@ function configOf(set, st, input, now) {
     growTech: 1 - upLevel(st, "water") * 0.08 - upLevel(st, "clock") * 0.06 - upLevel(st, "green") * 0.10,
     priceTech: 1 + upLevel(st, "lab") * 0.05 + upLevel(st, "fert") * 0.08,
     feedTech: 1 + upLevel(st, "lab") * 0.05,
+    /* 观星台：天气售价加成每级 +6%（叠加在价格上） */
+    obsMul: 1 + upLevel(st, "observatory") * 0.06,
+    /* 许愿喷泉：完美收获掉水晶概率每级 +8%（叠加在基础概率上） */
+    crystalBonus: upLevel(st, "fortune") * 0.08,
+    /* 物流商路：订单槽位每级 +1 */
+    orderCap: G.order.count + upLevel(st, "trade2"),
+    /* 各升级带来的百分比加成（用于界面展示），正值提升、负值减少 */
+    bonus: {
+      grow: -(upLevel(st, "water") * 8 + upLevel(st, "clock") * 6 + upLevel(st, "green") * 10),
+      price: upLevel(st, "lab") * 5 + upLevel(st, "fert") * 8 + upLevel(st, "observatory") * 6,
+      feed: upLevel(st, "lab") * 5,
+      order: upLevel(st, "trade") * 12,
+      weather: upLevel(st, "observatory") * 6,
+      crystal: upLevel(st, "fortune") * 8,
+      slot: upLevel(st, "trade2")
+    },
     bagCap: num(G.meta && G.meta.bag_start, 30) + upLevel(st, "barn") * 10,
     offlineMs: capH * 3600000,
     tz: (input && input.tz && isFinite(input.tz.offset_minutes)) ? input.tz.offset_minutes : 480
@@ -227,7 +245,7 @@ function envOf(st, cfg, input, now) {
     seasonSecLeft: Math.max(0, seasonNextAt * 60000 - now),
     weatherSecLeft: Math.max(0, weatherNextAt * 60000 - now),
     growMul: clamp(cfg.growBase * weather.gm * cfg.growTech, 0.30, 3),
-    priceMul: cfg.priceBase * weather.pm * cfg.priceTech,
+    priceMul: cfg.priceBase * weather.pm * cfg.priceTech * cfg.obsMul,
     inSeason: function (crop) { return crop.s === 0 || crop.s === season.id || cfg.greenhouse; },
     seasonBonus: function (crop) { return (crop.s !== 0 && crop.s === season.id) ? 1.20 : 1; }
   };
@@ -380,6 +398,9 @@ function bagAdd(st, cfg, key, qty, value) {
 function bagQty(st, key) { return st.bag[key] ? st.bag[key].q : 0; }
 function bagCount(st) { var n = 0; for (var k in st.bag) n += st.bag[k].q; return n; }
 function bagValue(st) { var v = 0; for (var k in st.bag) v += st.bag[k].v; return v; }
+function bagSnapshot(st) {
+  return Object.keys(st.bag).sort().map(function (k) { return k + ":" + st.bag[k].q + ":" + st.bag[k].v; }).join("|");
+}
 function bagTake(st, key, qty) {
   var b = st.bag[key];
   if (!b || b.q < qty) return 0;
@@ -413,7 +434,7 @@ function newOrder(st, cfg, now, idx) {
            at: now, expire: now + o.expire_hours * 3600000 };
 }
 function refreshOrders(st, cfg, now) {
-  var want = G.order.count;
+  var want = G.order.count + upLevel(st, "trade2");
   var changed = false;
   for (var i = 0; i < st.orders.length; i++) {
     if (!st.orders[i] || st.orders[i].expire <= now) { st.orders[i] = newOrder(st, cfg, now, i); changed = true; }
@@ -569,7 +590,7 @@ function harvestOne(st, cfg, env, idx, now) {
   if (q.id === "perfect") {
     st.stats.perfect++;
     /* 完美收获：有概率掉少量水晶（额外奖励，不影响正常记录） */
-    var cc = num(G.meta && G.meta.perfect_crystal_chance, 0.5);
+    var cc = num(G.meta && G.meta.perfect_crystal_chance, 0.5) + cfg.crystalBonus;
     if (cc > 0 && (rnd(st) % 100) < Math.round(cc * 100)) {
       crystal = 1;
       st.crystals += crystal; st.stats.crystals += crystal;
@@ -585,6 +606,8 @@ function harvestOne(st, cfg, env, idx, now) {
 function act(st, id, cfg, env, input, now) {
   var set = input.settings || {};
   var m, i, u, lv, cost, def, res;
+  var sale = st.sale;
+  delete st.sale;
 
   /* 切页与翻页 */
   if (id.indexOf("tab_") === 0) {
@@ -693,14 +716,33 @@ function act(st, id, cfg, env, input, now) {
     if (!cnt) return "还没有成熟的作物";
     checkAch(st, cfg, now);
     st.confetti = true;
-    return "一键收获 " + cnt + " 格 · 估值 " + fmt(val) + " 金，去「出售」变现";
+    return "一键收获 " + cnt + " 格 · 估值 " + fmt(val) + " 金，去仓库选择出售";
   }
 
-  /* 出售仓库全部 */
+  /* 旧快捷入口和仓库卡片都只打开库存，单独确认后才出售。 */
   if (id === "sell") {
-    var v = bagValue(st), c2 = bagCount(st);
-    if (c2 <= 0) return "仓库是空的，先去收获或等动物产出";
-    st.bag = {};
+    st.tab = "bag"; st.page = 0;
+    return "选择要出售的品种，留意商队订单需要的存货";
+  }
+  if (id === "sell_cancel") return "已取消出售";
+  if (st.tab === "bag" && (id === "sell_all" || id.indexOf("pick_") === 0)) {
+    var key = id === "sell_all" ? "" : id.slice(5);
+    var qty = key ? bagQty(st, key) : bagCount(st);
+    if (!(qty > 0)) return "暂无可出售的库存";
+    st.sale = { key: key, q: qty, v: key ? st.bag[key].v : bagValue(st), until: now + 30000 };
+    if (!key) st.sale.stock = bagSnapshot(st);
+    return "请确认要出售的物品和金币";
+  }
+  if (id === "sell_confirm" || id === "sell_one") {
+    if (st.tab !== "bag" || !sale || (id === "sell_one" && !sale.key)) return "请重新选择库存";
+    var c2 = sale.key ? bagQty(st, sale.key) : bagCount(st);
+    if (c2 <= 0 || c2 !== sale.q || (sale.key ? st.bag[sale.key].v : bagValue(st)) !== sale.v ||
+        (!sale.key && sale.stock !== bagSnapshot(st))) {
+      return "库存已变化，请重新选择";
+    }
+    if (id === "sell_one") c2 = 1;
+    var v = sale.key ? bagTake(st, sale.key, c2) : sale.v;
+    if (!sale.key) st.bag = {};
     st.coins += v; st.stats.coins += v; st.daily.coins += v;
     gainXp(st, cfg, Math.round(v / 40) * cfg.xpMul, now);
     checkAch(st, cfg, now);
@@ -843,6 +885,10 @@ var ICONS = {
   jinsui:  { p: "M12 2C12 6 11 9 11 13M12 2C12 6 13 9 13 13M7 6C10 7 12 9 13 13M17 6C14 7 12 9 11 13", q: "M12 13V20M12 13L10 19M12 13L14 19" },
   xingguo: { p: "M12 3L14 9L20 10L15 14L17 20L12 16L7 20L9 14L4 10L10 9Z" },
   yuehua:  { p: "M12 4C14 6 16 7 16 10C16 13 13 15 12 18M12 4C10 6 8 7 8 10C8 13 11 15 12 18", q: "M12 18C12 19 11 20 10 20M12 18C12 19 13 20 14 20" },
+  longyan: { p: "M12 4C7 4 5 8 5 12C5 16 8 19 12 19C16 19 19 16 19 12C19 8 17 4 12 4Z", q: "M12 19V21M9 21H15M8 11C9 12 9 13 8 14" },
+  caihong: { p: "M5 6C8 4 11 4 12 6C13 4 16 4 19 6C19 9 17 11 12 12C7 11 5 9 5 6Z", q: "M12 12V20M9 16C10 17 10 18 9 19M15 16C14 17 14 18 15 19" },
+  taiyang: { p: "M12 5C16 5 19 8 19 12C19 16 16 19 12 19C8 19 5 16 5 12C5 8 8 5 12 5Z", q: "M12 2V4M12 20V22M2 12H4M20 12H22M5 5L6 6M18 18L19 19M19 5L18 6M6 18L5 19" },
+  chenxi:  { p: "M12 4C7 4 4 8 4 13C4 17 7 20 12 20C17 20 20 17 20 13C20 8 17 4 12 4Z", q: "M12 4C12 2 13 1 15 1M12 4C11 2 10 1 8 1" },
   /* 动物 */
   ji:      { p: "M12 4C8 4 6 7 6 10C6 12 7 13 8 14C8 16 7 18 5 19L7 21C9 20 10 19 11 19C12 21 14 21 15 19C16 19 17 20 19 21L21 19C19 18 18 16 18 14C19 13 20 12 20 10C20 7 16 4 12 4Z", q: "M10 8C10 9 11 9 11 8M15 8C15 9 16 9 16 8" },
   ya:      { p: "M6 6C9 5 11 6 12 8C13 6 15 5 18 6C19 8 19 10 18 12C18 15 16 17 12 18C8 17 6 15 6 12C5 10 5 8 6 6Z", q: "M12 18V21M10 21H14" },
@@ -852,6 +898,8 @@ var ICONS = {
   feng:    { p: "M12 5C12 8 10 10 8 12M12 5C12 8 14 10 16 12M8 12C8 16 12 19 16 19C18 19 19 18 19 16M16 12C16 16 12 17 9 15", q: "M12 3V5" },
   lu:      { p: "M12 5C9 5 7 8 8 11C9 13 10 14 12 15C14 14 15 13 16 11C17 8 15 5 12 5Z", q: "M12 5L9 3M12 5L15 3M9 3L8 1M15 3L16 1M12 5L12 3M8 11L5 10M16 11L19 10" },
   tuoniao: { p: "M12 6C9 6 7 9 8 12C9 14 10 15 12 16C14 15 15 14 16 12C17 9 15 6 12 6Z", q: "M12 16V20M10 20H14M11 7C10 6 9 6 8 7M13 7C14 6 15 6 16 7" },
+  kylin:   { p: "M12 5C9 5 7 8 8 11C9 13 11 14 12 16C13 14 15 13 16 11C17 8 15 5 12 5Z", q: "M12 5L8 2M12 5L16 2M8 2L6 4M16 2L18 4M12 5L12 2M12 16V20M9 20H15" },
+  fenghuang:{ p: "M12 4C8 4 6 8 6 12C6 16 9 18 12 18C15 18 18 16 18 12C18 8 16 4 12 4Z", q: "M12 18V22M12 22C9 21 8 20 8 18M12 22C15 21 16 20 16 18M9 8C8 7 8 6 9 5M15 8C16 7 16 6 15 5" },
   /* 设施 */
   plots:   { p: "M4 6H20V18H4Z M4 10H20 M4 14H20 M12 10V14" },
   water:   { p: "M5 9C8 6 10 6 12 9C14 6 16 6 19 9", q: "M6 13H18M7 17H17" },
@@ -862,6 +910,8 @@ var ICONS = {
   pen:     { p: "M4 8H20V20H4Z M4 8L12 3L20 8 M8 20V12H16V20" },
   lab:     { p: "M9 3H15V10L19 16C19 18 18 20 16 20H8C6 20 5 18 5 16L9 10Z", q: "M9 13H15" },
   trade:   { p: "M4 7H20L17 11H7Z M4 14H20L17 18H7Z" },
+  crystal: { p: "M12 3L15 8L20 9L16 13L18 18L12 15L6 18L8 13L4 9L9 8Z" },
+  observatory: { p: "M4 16C8 12 16 12 20 16C16 12 8 12 4 16Z M12 12V4 M8 5L12 3L16 5", q: "M12 4C12 6 11 8 9 9M12 4C12 6 13 8 15 9" },
   lens:    { p: "M9 5C13 5 16 8 16 12C16 16 13 19 9 19C5 19 2 16 2 12C2 8 5 5 9 5Z", q: "M15 15L21 21" },
   clock:   { p: "M12 4C16 4 20 8 20 12C20 16 16 20 12 20C8 20 4 16 4 12C4 8 8 4 12 4Z", q: "M12 8V12L15 14" },
   decor:   { p: "M12 4C13 6 15 7 17 7C15 9 14 11 12 12M12 4C11 6 9 7 7 7C9 9 10 11 12 12M12 12V20M8 16H16" },
@@ -1114,7 +1164,10 @@ function drawSeed(st, cfg, env, now) {
   icon(sel.ic || sel.id, 28, 128, 9, sel.c);
   text("当前选中 " + sel.n + " · " + short(sel.tip, 24), 46, 124, 10, P.ink, { weight: 700 });
   var gm = Math.round(sel.m * env.growMul);
-  text("成熟 " + gm + " 分 · 售价 " + sel.p + " · 种子 " + sel.d + " 金 · 经验 " + sel.x +
+  var gt = pctTag(cfg.bonus.grow), pt = pctTag(cfg.bonus.price);
+  text("成熟 " + gm + " 分" + (gt ? "(生长" + gt + ")" : "") +
+       " · 售价 " + sel.p + " 金" + (pt ? "(+" + pt.slice(1) + ")" : "") +
+       " · 种子 " + sel.d + " 金 · 经验 " + sel.x +
        (sel.s ? " · " + (byId(G.seasons, sel.s) || { n: "?" }).n + "季" : " · 四季") +
        (sel.r ? " · 稀有" : ""), 46, 138, 9, P.muted);
   var per = 5, start = st.page * per, list = G.crops.slice(start, start + per);
@@ -1180,7 +1233,8 @@ function drawShop(st, cfg, env, now) {
       rect(12, yy + 5, 18, 18, a.c, { r: 9, opacity: can2 ? 0.35 : 0.12 });
       icon(a.ic || a.id, 21, yy + 14, 8, can2 ? a.c : P.muted);
       text(a.n + (st.dex.a[a.id] ? " · 已收录" : ""), 36, yy + 12, 10, lock2 ? P.muted : P.ink, { weight: 700 });
-      text(a.m + "分产 " + a.y + " 份" + a.pn + " · 饲料 " + a.f + "/次 · 单价 " + a.p,
+      var agt = pctTag(cfg.bonus.grow), aft = pctTag(cfg.bonus.feed);
+      text(a.m + "分产" + (agt ? "(" + agt + ")" : "") + " " + a.y + "份" + a.pn + " · 饲料" + a.f + " · 单价" + a.p + (aft ? "(" + aft + ")" : ""),
            36, yy + 24, 8, P.muted);
       text(full2 ? "棚满" : (lock2 ? "Lv." + a.l : fmt(a.cost) + " 金"), W - 12, yy + 18, 10,
            can2 ? P.gold : P.warn, { align: "right", weight: 700 });
@@ -1193,14 +1247,16 @@ function drawShop(st, cfg, env, now) {
 /* --- 订单页 --- */
 function drawOrders(st, cfg, env, now) {
   var rc = Math.max(1, num(G.order && G.order.refresh_cost, 2));
-  text("商队订单 · 交付比直接出售更划算，每 " + G.order.expire_hours + " 小时换一批", 8, 120, 9, P.muted);
+  var ot = pctTag(cfg.bonus.order), slot = cfg.bonus.slot;
+  text("商队订单 · 交付比直接出售更划算，每 " + G.order.expire_hours + " 小时换一批" + (ot ? "（奖励 " + ot + "）" : "") + (slot ? "（槽位 +" + slot + "）" : ""), 8, 120, 9, P.muted);
   /* 右上角刷新按钮：花水晶换一批全新订单 */
   var canRefresh = st.crystals >= rc;
   rect(W - 52, 112, 44, 20, canRefresh ? P.accent : P.track, { r: 5 });
   text("刷新", W - 30, 122, 9, canRefresh ? "#FFFFFF" : P.muted, { align: "center", weight: 700 });
   if (canRefresh) hit(W - 52, 112, 44, 20, "order_refresh", "花 " + rc + " 水晶换一批订单");
-  for (var i = 0; i < st.orders.length; i++) {
-    var o = st.orders[i], y = 126 + i * 56;
+  var oper = 3, ostart = st.page * oper, olist = st.orders.slice(ostart, ostart + oper);
+  for (var i = 0; i < olist.length; i++) {
+    var o = olist[i], y = 126 + i * 56;
     if (!o) continue;
     var have = bagQty(st, o.key), ok = have >= o.qty && o.expire > now;
     card(8, y, W - 16, 52, ok ? P.soft : P.card);
@@ -1211,8 +1267,9 @@ function drawOrders(st, cfg, env, now) {
          48, y + 30, 9, ok ? P.accent : P.muted);
     text("×" + o.mult.toFixed(1) + " 溢价 · +" + o.xp + " 经验" + (o.crystal ? " · +1 水晶" : ""), 48, y + 44, 9, P.muted);
     text("+" + fmt(o.reward) + " 金", W - 74, y + 20, 11, P.gold, { align: "right", weight: 700 });
-    btn(W - 70, y + 27, 56, 20, ok ? "交付" : "备货中", "deliver_" + i, "", ok);
+    btn(W - 70, y + 27, 56, 20, ok ? "交付" : "备货中", "deliver_" + (ostart + i), "", ok);
   }
+  pager(st, st.orders.length, oper, 290);
 }
 
 /* --- 图鉴页 --- */
@@ -1275,16 +1332,42 @@ function drawLog(st, cfg, env, now) {
   if (!st.log.length) text("还没有记录", 193, 150, 10, P.muted, { align: "center" });
 }
 
+function drawBag(st, cfg) {
+  var sale = st.sale;
+  if (sale) {
+    card(8, 120, W - 16, 164);
+    text(sale.key ? itemName(G, sale.key) : "全部库存", W / 2, 156, 15, P.ink, { align: "center", weight: 700 });
+    text(fmt(sale.q) + " 件 · 合计 " + fmt(sale.v) + " 金", W / 2, 180, 12, P.gold, { align: "center" });
+    text("售出后无法撤销", W / 2, 202, 10, P.muted, { align: "center" });
+    btn(22, 225, 96, 30, "取消", "sell_cancel");
+    if (sale.key && sale.q > 1) btn(134, 225, 118, 30, "卖 1 件", "sell_one", fmt(Math.round(sale.v / sale.q)) + " 金");
+    btn(268, 225, 96, 30, "确认卖 " + fmt(sale.q) + " 件", "sell_confirm");
+    return;
+  }
+  var keys = Object.keys(st.bag).filter(function (key) { return st.bag[key].q > 0; }).sort();
+  var bpt = pctTag(cfg.bonus.price);
+  text("仓库 " + fmt(bagCount(st)) + "/" + cfg.bagCap + " 件 · 估值 " + fmt(bagValue(st)) + " 金" + (bpt ? "（售价 " + bpt + "）" : ""), 10, 128, 11, P.ink);
+  btn(W - 90, 112, 82, 21, "全部出售", "sell_all", "", keys.length > 0);
+  if (!keys.length) text("仓库是空的，收获后再来看看", W / 2, 210, 11, P.muted, { align: "center" });
+  pager(st, keys.length, 4, 284);
+  keys.slice(st.page * 4, st.page * 4 + 4).forEach(function (key, i) {
+    var item = st.bag[key], y = 138 + i * 36;
+    card(8, y, W - 16, 32);
+    text(itemName(G, key) + " ×" + item.q, 18, y + 21, 11, P.ink, { weight: 700 });
+    text(fmt(item.v) + " 金", W - 105, y + 21, 11, P.gold, { align: "right" });
+    btn(W - 90, y + 5, 82, 22, "选择出售", "pick_" + key);
+  });
+}
+
 function drawFooter(st, cfg, env, now) {
   var ready = 0;
   for (var i = 0; i < cfg.plotsCap; i++) {
     var p = st.plots[i];
     if (p && plotEnd(p, G, st, env, cfg) <= now) ready++;
   }
-  var bq = bagCount(st), bv = bagValue(st);
-  var bagFullF = bq >= cfg.bagCap;
+  var bq = bagCount(st);
   btn(8, 306, 119, 26, "一键收获", "harvest", ready ? "成熟 " + ready + " 格" : "暂无成熟", ready > 0);
-  btn(133, 306, 119, 26, "出售仓库", "sell", bagFullF ? fmt(bq) + " 件（已满）" : (bq ? fmt(bq) + " 件 / " + fmt(bv) + " 金" : "仓库是空的"), bq > 0);
+  btn(133, 306, 119, 26, "查看仓库", "sell", fmt(bq) + "/" + cfg.bagCap + " 件" + (bq >= cfg.bagCap ? "（已满）" : ""));
   btn(258, 306, 119, 26, "买饲料", "feed", "40 金 / 20 份 · 现有 " + st.feed, st.coins >= 40);
   rect(8, 336, W - 16, 16, P.soft, { r: 4 });
   text(short(st.last_event, 56), 14, 347, 9, P.ink);
@@ -1301,6 +1384,7 @@ function render(st, cfg, env, now) {
   else if (t === "dex") drawDex(st, cfg, env, now);
   else if (t === "ach") drawAch(st, cfg, env, now);
   else if (t === "log") drawLog(st, cfg, env, now);
+  else if (t === "bag") drawBag(st, cfg);
   else drawFarm(st, cfg, env, now);
   drawFooter(st, cfg, env, now);
   return { height: H, nodes: N };
@@ -1390,7 +1474,7 @@ function output(st, input, cfg, env, now) {
            (deliverable ? "有 " + deliverable + " 张订单可以交付，比直接出售更划算" : "作物按真实时间生长，关掉岛仔也在长；下次回来一并结算")),
     actions: [
       { id: "harvest", label: "一键收获" },
-      { id: "sell", label: "出售仓库" },
+      { id: "sell", label: "查看仓库" },
       { id: "feed", label: "买饲料" }
     ]
   };
@@ -1419,6 +1503,7 @@ function prepare(input) {
   var cfg = configOf(set, st, input, now);
   var env = envOf(st, cfg, input, now);
   settle(st, cfg, env, now);
+  if (st.sale && !(st.sale.until > now)) delete st.sale;
   return { st: st, cfg: cfg, env: env, now: now, set: set };
 }
 function refresh(input) {
@@ -1431,6 +1516,7 @@ function action(input) {
   var id = str(a.id || "");
   /* 工坊子标签 */
   if (id === "shop_up" || id === "shop_animal") {
+    delete c.st.sale;
     c.st.shop_tab = id === "shop_animal" ? "animal" : "up";
     c.st.page = 0;
     c.st.tab = "shop";
