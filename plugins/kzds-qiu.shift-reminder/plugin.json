@@ -2,7 +2,7 @@
   "id": "kzds-qiu.shift-reminder",
   "name": "上下班打卡提醒",
   "author": "kzds-qiu",
-  "version": "1.8.3",
+  "version": "1.9.0",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",

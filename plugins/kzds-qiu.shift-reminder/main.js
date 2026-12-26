@@ -13,7 +13,7 @@ const RULES_PER_PAGE = 2;
 const MAX_LATE_RULES = 20;
 const ROSTER_DAYS = 365;
 const MAX_ROSTER_CHANGES = 366;
-const ACTION_TOKEN_VERSION = 6;
+const ACTION_TOKEN_VERSION = 7;
 const RULE_DAYS = [["same", "当晚"], ["next", "次日凌晨"]];
 const RULE_MODES = [["keep", "照常"], ["shift", "顺延"], ["fixed", "另设时间"]];
 const RULE_TIMES = [["threshold", "下班时间"], ["start", "最晚到岗"], ["end", "提醒时间"]];
@@ -245,7 +245,8 @@ function readWindow(raw, kinds) {
     }
     const limit = raw.limit === 1 ? 1 : 3;
     return { due: raw.due, kind: raw.kind, round: raw.round, limit,
-        count: integer(raw.count, 0, limit) ? raw.count : 0 };
+        count: integer(raw.count, 0, limit) ? raw.count : 0,
+        ...(raw.pending === true && ["overtime", "down-snooze"].includes(raw.kind) ? { pending: true } : {}) };
 }
 
 function readPlan(raw) {
@@ -371,9 +372,11 @@ function readStorage(raw, ctx) {
                 timeField: screen.mode === "rule-time" && RULE_TIMES.some(([key]) => key === screen.timeField)
                     ? screen.timeField : null,
                 hour: timePartText(screen.hour), minute: timePartText(screen.minute),
-                 timeInput: screen.mode === "rule-time" && screen.timeInput === true,
-                 ...(screen.mode === "roster" && screen.rosterDraft ? { rosterMonth: calendarDay(screen.rosterMonth),
-                     rosterDraft: readRoster(screen.rosterDraft) } : {}) }
+                timeInput: screen.mode === "rule-time" && screen.timeInput === true,
+                ...(screen.rosterDraft ? {
+                    rosterDay: calendarDay(screen.rosterDay ?? (screen.mode === "roster" ? screen.date : null)),
+                    rosterMonth: calendarDay(screen.rosterMonth), rosterDraft: readRoster(screen.rosterDraft)
+                } : {}) }
             : { mode: "main", day: null }
     };
 }
@@ -399,8 +402,8 @@ function saveStorage(ctx) {
             ...(screen.ruleDraft ? { ruleIndex: screen.ruleIndex, ruleDraft: screen.ruleDraft } : {}),
             ...(screen.mode === "rule-time" ? { timeField: screen.timeField, hour: screen.hour, minute: screen.minute,
                  ...(screen.timeInput ? { timeInput: true } : {}) } : {}),
-             ...(screen.mode === "roster" ? { rosterMonth: dateText(screen.rosterMonth),
-                 rosterDraft: saveRoster(screen.rosterDraft) } : {}) }
+            ...(screen.rosterDraft ? { rosterDay: dateText(screen.rosterDay), rosterMonth: dateText(screen.rosterMonth),
+                rosterDraft: saveRoster(screen.rosterDraft) } : {}) }
     };
 }
 
@@ -474,7 +477,11 @@ function newWindow(ctx, kind, due, limit = 3) {
 function reopenWindow(ctx, previous) {
     if (!previous) return null;
     const expired = previous.due <= ctx.now;
-    return newWindow(ctx, previous.kind, Math.max(ctx.now, previous.due), expired ? 1 : 3);
+    const window = newWindow(ctx, previous.kind, Math.max(ctx.now, previous.due), expired ? 1 : 3);
+    // Once a deferred reminder has fired, its next due time belongs to a repeat.
+    if (!expired && ["overtime", "down-snooze"].includes(window.kind) &&
+        (previous.count > 0 || previous.pending)) window.pending = true;
+    return window;
 }
 
 function reconcile(ctx) {
@@ -533,7 +540,9 @@ function phaseFor(ctx, active) {
             if (window?.kind === "check-snooze" && window.count === 0 && now < window.due) return { kind: "check-wait", window };
             return { kind: "check", window, due: end };
         }
-        if (window && window.kind !== "down" && window.count === 0 && now < window.due) return { kind: "down-wait", window };
+        if (window && window.kind !== "down" && !window.pending && window.count === 0 && now < window.due) {
+            return { kind: "down-wait", window };
+        }
         return { kind: "down", window, due: end };
     }
     if (!record?.upAt) {
@@ -550,10 +559,14 @@ function phaseFor(ctx, active) {
     return { kind: "work", deadline: end };
 }
 
+function isReminderPending(phase) {
+    return phase.kind === "up" || phase.kind === "down" || phase.kind === "check";
+}
+
 function reminder(ctx, active, phase) {
     const { now, state } = ctx;
     const record = active.record;
-    if (!record || !["up", "down", "check"].includes(phase.kind)) return undefined;
+    if (!record || !isReminderPending(phase)) return undefined;
     const field = phase.kind === "up" ? "upWindow" : "downWindow";
     const window = record[field] ||= newWindow(ctx, phase.kind, phase.due);
     if (window.count >= window.limit || now < window.due ||
@@ -650,11 +663,13 @@ function mainPage(ctx, active, phase) {
         active.day === ctx.today && manual === "work" ? [["undo-day", "恢复排班"]] : [];
     const next = describePlan(ctx, nextWorkday(ctx, active.day));
     if (!next.source && ctx.config.late.enabled && !ctx.config.late.entries.length) next.source = "待添加规则";
+    const resumeRoster = hasRosterDraft(ctx, active);
+    const rosterCommand = resumeRoster ? "roster-resume" : "roster";
     const page = {
         day: active.day, next, color: COLORS.accent,
         title: "等待上班", detail: "最晚到岗 " + (schedule ? minuteText(schedule.start) : ""),
         buttons: [["in", "上班已打卡"], ...choices], hero: "{remaining}",
-        until: phase.deadline, state: "idle", rosterShortcut: true, extraActions: ["roster"]
+        until: phase.deadline, state: "idle", rosterShortcut: rosterCommand, extraActions: [rosterCommand]
     };
     switch (phase.kind) {
     case "rest": {
@@ -742,7 +757,8 @@ function mainPage(ctx, active, phase) {
             detail: next.times, done: true,
             pin: elapsed >= 0 && elapsed < DONE_PIN_DURATION ? "已确认下班" : undefined,
             side: "已下", state: "succeeded",
-            buttons: [["roster", "调整排班"], ["undo-out", "撤销下班"]], rosterShortcut: false, extraActions: []
+            buttons: [[rosterCommand, resumeRoster ? "继续编辑" : "调整排班"], ["undo-out", "撤销下班"]],
+            rosterShortcut: null, extraActions: []
         });
         break;
     }
@@ -819,7 +835,12 @@ function monthStart(day, offset = 0) {
     return Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + offset, 1) / DAY;
 }
 
-function rosterPage(ctx, active) {
+function hasRosterDraft(ctx, active) {
+    const { screen, futureShift } = ctx.state;
+    return Boolean(screen.rosterDraft && screen.rosterDay === active.day && !futureShift);
+}
+
+function rosterPage(ctx, active, phase) {
     const { screen, roster } = ctx.state;
     const first = Math.max(active.day + 1, ctx.today);
     const last = first + ROSTER_DAYS - 1;
@@ -850,8 +871,9 @@ function rosterPage(ctx, active) {
             next: day === next.day, command });
         if (command) extraActions.push(command);
     }
-    const controls = { prev: month > monthStart(first), next: end <= last, clear: canClear, save: changed };
-    for (const key of ["prev", "next", "clear", "save"]) {
+    const controls = { prev: month > monthStart(first), next: end <= last, clear: canClear, save: changed,
+        handle: isReminderPending(phase) };
+    for (const key of ["prev", "next", "clear", "save", "handle"]) {
         if (controls[key]) extraActions.push("roster-" + key);
     }
     extraActions.push("roster-cancel");
@@ -862,10 +884,14 @@ function rosterPage(ctx, active) {
 
 function pageFor(ctx, active, phase, main) {
     const { screen } = ctx.state;
-    if (screen.mode === "main") return main;
-    if (screen.mode === "roster" && screen.rosterDraft && screen.day === active.day && !ctx.state.futureShift) {
-        return rosterPage(ctx, active);
+    const draft = hasRosterDraft(ctx, active);
+    if (screen.rosterDraft && !draft) {
+        delete screen.rosterDay;
+        delete screen.rosterMonth;
+        delete screen.rosterDraft;
     }
+    if (screen.mode === "main") return main;
+    if (screen.mode === "roster" && draft) return rosterPage(ctx, active, phase);
     if (screen.mode === "rules") return rulesPage(ctx, active);
     if (screen.mode === "rule-edit" || screen.mode === "rule-delete" || screen.mode === "rule-time") {
         const valid = screen.ruleDraft && screen.ruleIndex !== null && (screen.ruleIndex < 0
@@ -886,8 +912,10 @@ function pageFor(ctx, active, phase, main) {
         return { title: "删除第" + (screen.ruleIndex + 1) + "条规则？", day: active.day, color: COLORS.orange,
             detail: "删除后重新计算未开始的班次", buttons: [["rule-confirm-delete", "确认删除"], ["rule-edit-back", "返回"]] };
     }
-    if (screen.mode === "adjust" && phase.kind === "down-wait" && active.day === screen.day) {
-        // Keep the field's initial value stable so v0.6.77 can keep an edited draft.
+    if (screen.mode === "adjust" && active.day === screen.day &&
+        (phase.kind === "down-wait" || phase.kind === "down" && screen.delay != null &&
+            ["overtime", "down-snooze"].includes(phase.window?.kind))) {
+        // Keep the native field stable when a reminder comes due during editing.
         screen.delay ??= Math.max(2, Math.min(360, Math.ceil((phase.window.due - ctx.now) / MINUTE)));
         return { title: "调整下次提醒", day: active.day, color: COLORS.accent,
             hero: main.hero, until: main.until, detail: main.detail,
@@ -895,19 +923,19 @@ function pageFor(ctx, active, phase, main) {
             fields: [{ key: "delay", label: "分钟", max: 3, value: String(screen.delay) }],
             buttons: [["save-delay", "保存提醒"], ["home", "返回"]] };
     }
-    ctx.state.screen = { mode: "main", day: null };
+    setScreen(ctx, "main");
     return main;
 }
 
-function pageToken(ctx, active, phase, page) {
+function pageToken(ctx, active, phase, page, cardCommand) {
     // The host also checks the last visible output. These guards protect persisted state
     // when the clock, roster or phase advances between rendering and handling a click.
     const { screen } = ctx.state;
     const signature = JSON.stringify([ACTION_TOKEN_VERSION, ctx.today, active.day, phase.kind, active.schedule, ctx.state.manual,
         phase.window?.round, screen.mode, screen.page || 0, screen.ruleIndex, screen.ruleDraft?.day, screen.ruleDraft?.mode,
         screen.timeField, screen.timeInput === true,
-        ctx.config.late.enabled, ctx.config.chinaCalendar, page.day, page.buttons, page.extraActions,
-        screen.rosterMonth, page.rosterCalendar?.cells.map(cell => [cell.working, cell.override])]);
+        ctx.config.late.enabled, ctx.config.chinaCalendar, page.day, page.buttons, page.extraActions, cardCommand,
+        screen.rosterDay, screen.rosterMonth, page.rosterCalendar?.cells.map(cell => [cell.working, cell.override])]);
     let hash = 0;
     for (let index = 0; index < signature.length; index += 1) {
         hash = Math.imul(31, hash) + signature.charCodeAt(index) | 0;
@@ -916,7 +944,8 @@ function pageToken(ctx, active, phase, page) {
 }
 
 function setScreen(ctx, mode, day = null) {
-    ctx.state.screen = { mode, day };
+    const { rosterDay, rosterMonth, rosterDraft } = ctx.state.screen;
+    ctx.state.screen = { mode, day, ...(rosterDraft ? { rosterDay, rosterMonth, rosterDraft } : {}) };
 }
 
 function returnToRules(ctx, day, page = ctx.state.screen.page || 0) {
@@ -1004,8 +1033,15 @@ function applyAction(ctx, active, phase, page, command, form) {
     }
     switch (command) {
     case "roster":
-        ctx.state.screen = { mode: "roster", day: active.day, rosterMonth: monthStart(Math.max(active.day + 1, ctx.today)),
-            rosterDraft: { ...ctx.state.roster } };
+        setScreen(ctx, "roster", active.day);
+        Object.assign(ctx.state.screen, { rosterDay: active.day,
+            rosterMonth: monthStart(Math.max(active.day + 1, ctx.today)), rosterDraft: { ...ctx.state.roster } });
+        break;
+    case "roster-resume":
+        setScreen(ctx, "roster", active.day);
+        break;
+    case "roster-handle":
+        setScreen(ctx, "main");
         break;
     case "roster-prev":
     case "roster-next":
@@ -1026,11 +1062,10 @@ function applyAction(ctx, active, phase, page, command, form) {
             if (change) roster[day] = change;
             else delete roster[day];
         }
-        setScreen(ctx, "main");
-        break;
+        // After saving, close the draft just as when cancelling.
     }
     case "roster-cancel":
-        setScreen(ctx, "main");
+        ctx.state.screen = { mode: "main", day: null };
         break;
     case "home":
         setScreen(ctx, "main");
@@ -1202,9 +1237,10 @@ function rosterButton(nodes, rect, label, actionId, primary = false) {
 function makeRosterCanvas(page, message, compact, token) {
     const { cells, next, controls, monthLabel, uncovered, atLimit } = page.rosterCalendar;
     const nodes = [
-        { ...caption(page.title, 24, 25, 18), weight: 650 },
+        { ...caption(page.title, 24, 25, 18, COLORS.text, 125), weight: 650 },
         { ...caption(monthLabel, 193.5, 53, 15, COLORS.text, 170, "center"), weight: 600 }
     ];
+    if (controls.handle) rosterButton(nodes, [158, 7, 102, 25], "处理提醒", "roster-handle" + token, true);
     rosterButton(nodes, [269, 7, 102, 25], "恢复默认", controls.clear ? "roster-clear" + token : null);
     rosterButton(nodes, [16, 34, 43, 22], "‹", controls.prev ? "roster-prev" + token : null);
     rosterButton(nodes, [328, 34, 43, 22], "›", controls.next ? "roster-next" + token : null);
@@ -1307,10 +1343,11 @@ function makeCanvas(ctx, page, message, compact, cardActionId, token) {
         inlineHero || page.ruleEditor || page.timeEditor || page.rosterShortcut ? 192 : 323),
         weight: page.done ? 700 : 650 });
     if (page.rosterShortcut) {
-        nodes.push({ rect: [253, 6, 118, 28], r: 8, fill: COLORS.track, hit: { action: "roster" + token }, hover: { fill: COLORS.card } });
+        nodes.push({ rect: [253, 6, 118, 28], r: 8, fill: COLORS.track,
+            hit: { action: page.rosterShortcut + token }, hover: { fill: COLORS.card } });
         nodes.push({ path: "M 275 15 H 287 V 27 H 275 Z M 275 19 H 287 M 278 13 V 17 M 284 13 V 17 M 278 23 H 280 M 282 23 H 284",
             stroke: COLORS.accent, width: 1.15, cap: "round" });
-        nodes.push(caption("调整排班", 297, 25, 13, COLORS.text, 70));
+        nodes.push(caption(page.rosterShortcut === "roster-resume" ? "继续编辑" : "调整排班", 297, 25, 13, COLORS.text, 70));
     }
     if (page.ruleEditor) {
         const segmentTop = compact ? 55 : 42;
@@ -1538,8 +1575,8 @@ function refresh(input) {
         const current = mainPage(ctx, active, phase);
         const page = pageFor(ctx, active, phase, current);
         let selected;
-        const token = pageToken(ctx, active, phase, page);
         const cardCommand = contextAction(page, current);
+        const token = pageToken(ctx, active, phase, page, cardCommand);
         if (cardCommand && cardCommand + token === input.action.id) {
             selected = cardCommand;
         } else {
@@ -1579,11 +1616,12 @@ function refresh(input) {
         phase = phaseFor(ctx, active);
     }
     const notice = rejectedForm ? undefined : reminder(ctx, active, phase);
+    if (notice && input.supports_notice_open_page === true) notice.openPage = true;
     phase = phaseFor(ctx, active);
     const main = mainPage(ctx, active, phase);
     const page = pageFor(ctx, active, phase, main);
-    const token = pageToken(ctx, active, phase, page);
     const cardCommand = contextAction(page, main);
+    const token = pageToken(ctx, active, phase, page, cardCommand);
     const cardActionId = cardCommand ? cardCommand + token : null;
     const compact = ctx.supportsShrink && (page !== main || phase.kind === "check-ack");
     const status = { state: rejectedForm ? "error" : page.state || "idle", label: page.title };
