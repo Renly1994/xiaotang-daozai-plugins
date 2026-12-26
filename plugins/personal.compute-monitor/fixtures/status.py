@@ -6,7 +6,8 @@ import subprocess
 import sys
 import tempfile
 
-EXE = Path(sys.argv[1]).resolve(strict=True)
+COMMAND = (["node", str(Path(__file__).with_name("js_runtime.cjs"))]
+           if sys.argv[1:] == ["--node"] else [str(Path(sys.argv[1]).resolve(strict=True))])
 MANIFEST = Path(__file__).resolve().parents[1] / "plugin.json"
 NOW = 1800000000
 HOST = dict(name="DEMO", local=True, detail=False, failed=False, age=0,
@@ -34,7 +35,7 @@ def run(folder, name, state, *, hosts=None, lag=0, source="ready", raw=None,
     mock = dict(now=NOW*1000, settings=options or {}, storage={"page":page},sources=dict(default=item))
     path = folder / "mock.json"
     path.write_text(json.dumps(mock), encoding="utf-8")
-    result = subprocess.run([str(EXE), "--plugin-test", str(MANIFEST), "--input", str(path)],
+    result = subprocess.run([*COMMAND, "--plugin-test", str(MANIFEST), "--input", str(path)],
                             env=dict(os.environ, DAOZAI_DATA_DIR=str(folder),
                                      APPDATA=str(folder / "appdata"),
                                      LOCALAPPDATA=str(folder / "local")),
@@ -122,6 +123,48 @@ with tempfile.TemporaryDirectory() as directory:
             assert any(t.startswith(HEADERS[metric]) for t in headers(out)) == has_page, (metric, place, headers(out))
             if has_bar:
                 assert bar_text(out)[1:] == [expected_pin[metric]], (metric, place, bar_text(out))
+
+    # Only hosts with a valid selected pinned metric consume an island slot.
+    cpu_only = [dict(HOST, name="C"+str(i), sample=dict(cpu_load=20+i)) for i in range(3)]
+    gpu71 = dict(HOST, name="D", sample=dict(gpu_load=71))
+    gpu0 = dict(HOST, name="Z", sample=dict(gpu_load=0))
+    opts = placements(cpu="page", gpu="bar")
+    out = run(d, "pinned-skip-cpu-only", "running", hosts=cpu_only+[gpu71],
+              options=opts, pinned=True, contains="4 / 4 在线")
+    assert bar_text(out) == ["D", "G71"], bar_text(out)
+    out = run(d, "pinned-zero", "running", hosts=cpu_only+[gpu0], options=opts,
+              pinned=True, contains="4 / 4 在线")
+    assert bar_text(out) == ["Z", "G0"], bar_text(out)
+    run(d, "pinned-no-selected-reading", "running", hosts=cpu_only, options=opts,
+        contains="3 / 3 在线")
+    invalid = [dict(HOST, name="B"+str(i), sample=dict(cpu_load=20, gpu_load=v))
+               for i,v in enumerate(("71", -1, 101, None))]
+    run(d, "pinned-invalid-selected-reading", "running", hosts=invalid,
+        options=opts, contains="4 / 4 在线")
+    excluded = [dict(gpu71, name="detail", detail=True),
+                dict(gpu71, name="failed", failed=True),
+                dict(gpu71, name="expired", age=120)]
+    recovered = run(d, "pinned-skip-inactive", "paused",
+                    hosts=excluded+cpu_only+[gpu71], options=opts, pinned=True)
+    assert bar_text(recovered) == ["D", "G71"], bar_text(recovered)
+    eligible = [dict(gpu71, name=n, sample=dict(gpu_load=v))
+                for n,v in (("D",71),("Z",0),("E",12),("F",5))]
+    out = run(d, "pinned-order-and-limit", "running",
+              hosts=cpu_only[:1]+eligible, options=opts, pinned=True, contains="5 / 5 在线")
+    assert bar_text(out) == ["D", "G71", "Z", "G0", "E", "G12"], bar_text(out)
+    opts = placements(cpu="bar", gpu="bar", ram="page")
+    out = run(d, "pinned-any-selected-reading", "running",
+              hosts=cpu_only[:1]+[gpu71], options=opts, pinned=True)
+    assert "C20" in bar_text(out) and "G71" in bar_text(out), bar_text(out)
+    opts = placements(cpu="page", gpu="bar")
+    opts["bar_style"] = "rings"
+    out = run(d, "pinned-rings-gpu", "running", hosts=cpu_only+[gpu71],
+              options=opts, pinned=True, contains="4 / 4 在线")
+    assert bar_text(out) == ["D", "G", "71%"], bar_text(out)
+    out = run(d, "pinned-rings-zero", "running", hosts=cpu_only+[gpu0],
+              options=opts, pinned=True)
+    assert bar_text(out) == ["Z", "G", "0%"], bar_text(out)
+    run(d, "pinned-rings-no-reading", "running", hosts=cpu_only, options=opts)
 
     opts = placements(cpu="both", gpu="both", temp="both", ram="page", vram="page")
     out = run(d, "classic-bar-with-page-ram", "running", options=opts, pinned=True)

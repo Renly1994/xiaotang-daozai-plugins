@@ -360,7 +360,7 @@ function rings(slots,metrics,settings) {
     return {canvas:{width:slots.length*width,nodes}};
 }
 function pinned(rows,keys,settings,limits) {
-    const slots=rows.filter(r=>r.active && !r.h.detail).slice(0,3);
+    const slots=rows.filter(r=>r.active && !r.h.detail && keys.some(k=>r.value[k]!==null)).slice(0,3);
     if (!slots.length || !keys.length) return null;
     const frames=[];
     for(let i=0;i<keys.length;i+=3) {
