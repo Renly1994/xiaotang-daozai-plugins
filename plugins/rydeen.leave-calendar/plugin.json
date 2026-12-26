@@ -1,0 +1,223 @@
+{
+  "id": "rydeen.leave-calendar",
+  "name": "连连假期",
+  "titleAccent": "假期",
+  "author": "Rydeen",
+  "version": "1.0.0",
+  "api": 1,
+  "runtime": "js",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "status",
+  "capabilities": [
+    "status.page",
+    "status.canvas",
+    "action",
+    "island.pinned",
+    "calendar.marker",
+    "notice",
+    "timer",
+    "settings",
+    "storage"
+  ],
+  "refreshSeconds": 3600,
+  "dataVersion": 1,
+  "permissions": {
+    "source.read": "file"
+  },
+  "sourceFileOptional": true,
+  "data": [
+    "holidays-2026.json",
+    "holidays-2027.json"
+  ],
+  "settings": [
+    {
+      "key": "accent_color",
+      "label": "提示色",
+      "type": "choice",
+      "default": "yellow",
+      "choices": [
+        { "value": "yellow", "label": "暖阳黄" },
+        { "value": "mint", "label": "薄荷绿" },
+        { "value": "sky", "label": "晴空蓝" },
+        { "value": "amber", "label": "活力橙" },
+        { "value": "violet", "label": "薰衣草紫" },
+        { "value": "rose", "label": "樱花粉" }
+      ]
+    },
+    {
+      "key": "pinned_minimal",
+      "label": "岛上极简显示",
+      "type": "switch",
+      "default": "false"
+    },
+    {
+      "key": "work_schedule",
+      "label": "排班制度",
+      "type": "choice",
+      "default": "double",
+      "choices": [
+        { "value": "double", "label": "双休（周六、周日休）" },
+        { "value": "alt_big_first", "label": "大小周（基准周大周/双休）" },
+        { "value": "alt_small_first", "label": "大小周（基准周小周/单休）" },
+        { "value": "single_sun", "label": "单休（仅周日休）" },
+        { "value": "single_sat", "label": "单休（仅周六休）" }
+      ]
+    },
+    {
+      "key": "alt_anchor_date",
+      "label": "大小周基准日期",
+      "type": "date",
+      "default": "2026-01-05"
+    },
+    {
+      "key": "holiday_preset",
+      "label": "法定节假日与调休",
+      "type": "choice",
+      "default": "cn_statutory",
+      "choices": [
+        { "value": "cn_statutory", "label": "中国法定节假日（含调休补班）" },
+        { "value": "cn_no_makeup", "label": "中国法定节假日（不调休补班）" },
+        { "value": "none", "label": "不叠加法定假（仅按排班/导入）" }
+      ]
+    },
+    {
+      "key": "init_comp_days",
+      "label": "初始调休假",
+      "type": "number",
+      "default": "2",
+      "min": 0,
+      "max": 60,
+      "step": 1,
+      "unit": "天",
+      "precision": 0
+    },
+    {
+      "key": "init_annual_days",
+      "label": "初始年假",
+      "type": "number",
+      "default": "5",
+      "min": 0,
+      "max": 60,
+      "step": 1,
+      "unit": "天",
+      "precision": 0
+    },
+    {
+      "key": "comp_expiry",
+      "label": "初始调休过期时间",
+      "type": "date",
+      "default": "2026-12-31"
+    },
+    {
+      "key": "comp_validity_days",
+      "label": "新增调休有效期",
+      "type": "number",
+      "default": "90",
+      "min": 0,
+      "max": 365,
+      "step": 1,
+      "unit": "天",
+      "precision": 0
+    },
+    {
+      "key": "annual_expiry",
+      "label": "年假过期时间",
+      "type": "date",
+      "default": "2027-03-31"
+    },
+    {
+      "key": "deduct_mode",
+      "label": "默认扣假顺序",
+      "type": "choice",
+      "default": "expiry_first",
+      "choices": [
+        { "value": "expiry_first", "label": "智能（优先扣更早过期的假）" },
+        { "value": "comp_first", "label": "优先扣调休假" },
+        { "value": "annual_first", "label": "优先扣年假" }
+      ]
+    },
+    {
+      "key": "expiry_remind_days",
+      "label": "临期提醒提前天数",
+      "type": "number",
+      "default": "14",
+      "min": 0,
+      "max": 90,
+      "step": 1,
+      "unit": "天",
+      "precision": 0
+    },
+    {
+      "key": "scroll_calendar",
+      "label": "滚轮翻看日历（替代横滑多选）",
+      "type": "switch",
+      "default": "false"
+    },
+    {
+      "key": "show_holiday_name",
+      "label": "显示极简节日名",
+      "type": "switch",
+      "default": "true"
+    },
+    {
+      "key": "show_leave_dot",
+      "label": "请假块微点区分假种",
+      "type": "switch",
+      "default": "true"
+    },
+    {
+      "key": "enable_calendar_marker",
+      "label": "同步标注到原生历法",
+      "type": "switch",
+      "default": "true"
+    },
+    {
+      "key": "custom_overrides",
+      "label": "公司/学校特殊放假与补班",
+      "type": "list",
+      "default": "[]",
+      "maxItems": 20,
+      "item": [
+        {
+          "key": "date",
+          "label": "日期",
+          "type": "date",
+          "default": "2026-12-25"
+        },
+        {
+          "key": "kind",
+          "label": "类型",
+          "type": "choice",
+          "default": "off",
+          "choices": [
+            { "value": "off", "label": "放假/休息" },
+            { "value": "work", "label": "补班/上课" }
+          ]
+        },
+        {
+          "key": "label",
+          "label": "简短名称",
+          "type": "text",
+          "default": "公司放假"
+        }
+      ]
+    }
+  ],
+  "statusLayout": {
+    "components": [
+      {
+        "type": "canvas"
+      }
+    ],
+    "style": {
+      "accent": "#EAB308",
+      "density": "compact",
+      "surface": "plain"
+    }
+  },
+  "navigationIcon": {
+    "path": "M3 10.2 C3 7.23 3 5.34 4.17 4.17 C5.34 3 7.23 3 10.2 3 L13.8 3 C16.77 3 18.66 3 19.83 4.17 C21 5.34 21 7.23 21 10.2 L21 13.8 C21 16.77 21 18.66 19.83 19.83 C18.66 21 16.77 21 13.8 21 L10.2 21 C7.23 21 5.34 21 4.17 19.83 C3 18.66 3 16.77 3 13.8 Z M4 8 L20 8",
+    "background": "#D97706"
+  }
+}
