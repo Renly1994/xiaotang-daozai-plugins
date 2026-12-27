@@ -161,6 +161,12 @@
       "default": "true"
     },
     {
+      "key": "show_lunar",
+      "label": "显示农历",
+      "type": "switch",
+      "default": "false"
+    },
+    {
       "key": "show_leave_dot",
       "label": "请假块微点区分假种",
       "type": "switch",

@@ -213,6 +213,81 @@ function isLeapYear(y) {
     return (y % 4 === 0 && y % 100 !== 0) || (y % 400 === 0);
 }
 
+// 1900–2100 离线农历压缩位表（每项 20 位编码闰月、闰月天数及 1-12 月大小月）
+const LUNAR_INFO = [
+    0x04bd8,0x04ae0,0x0a570,0x054d5,0x0d260,0x0d950,0x16554,0x056a0,0x09ad0,0x055d2,
+    0x04ae0,0x0a5b6,0x0a4d0,0x0d250,0x1d255,0x0b540,0x0d6a0,0x0ada2,0x095b0,0x14977,
+    0x04970,0x0a4b0,0x0b4b5,0x06a50,0x06d40,0x1ab54,0x02b60,0x09570,0x052f2,0x04970,
+    0x06566,0x0d4a0,0x0ea50,0x06e95,0x05ad0,0x02b60,0x186e3,0x092e0,0x1c8d7,0x0c950,
+    0x0d4a0,0x1d8a6,0x0b550,0x056a0,0x1a5b4,0x025d0,0x092d0,0x0d2b2,0x0a950,0x0b557,
+    0x06ca0,0x0b550,0x15355,0x04da0,0x0a5b0,0x14573,0x052b0,0x0a9a8,0x0e950,0x06aa0,
+    0x0aea6,0x0ab50,0x04b60,0x0aae4,0x0a570,0x05260,0x0f263,0x0d950,0x05b57,0x056a0,
+    0x096d0,0x04dd5,0x04ad0,0x0a4d0,0x0d4d4,0x0d250,0x0d558,0x0b540,0x0b6a0,0x195a6,
+    0x095b0,0x049b0,0x0a974,0x0a4b0,0x0b27a,0x06a50,0x06d40,0x0af46,0x0ab60,0x09570,
+    0x04af5,0x04970,0x064b0,0x074a3,0x0ea50,0x06b58,0x055c0,0x0ab60,0x096d5,0x092e0,
+    0x0c960,0x0d954,0x0d4a0,0x0da50,0x07552,0x056a0,0x0abb7,0x025d0,0x092d0,0x0cab5,
+    0x0a950,0x0b4a0,0x0baa4,0x0ad50,0x055d9,0x04ba0,0x0a5b0,0x15176,0x052b0,0x0a930,
+    0x07954,0x06aa0,0x0ad50,0x05b52,0x04b60,0x0a6e6,0x0a4e0,0x0d260,0x0ea65,0x0d530,
+    0x05aa0,0x076a3,0x096d0,0x04afb,0x04ad0,0x0a4d0,0x1d0b6,0x0d250,0x0d520,0x0dd45,
+    0x0b5a0,0x056d0,0x055b2,0x049b0,0x0a577,0x0a4b0,0x0aa50,0x1b255,0x06d20,0x0ada0,
+    0x14b63,0x09370,0x049f8,0x04970,0x064b0,0x168a6,0x0ea50,0x06b20,0x1a6c4,0x0aae0,
+    0x0a2e0,0x0d2e3,0x0c960,0x0d557,0x0d4a0,0x0da50,0x05d55,0x056a0,0x0a6d0,0x055d4,
+    0x052d0,0x0a9b8,0x0a950,0x0b4a0,0x0b6a6,0x0ad50,0x055a0,0x0aba4,0x0a5b0,0x052b0,
+    0x0b273,0x06930,0x07337,0x06aa0,0x0ad50,0x14b55,0x04b60,0x0a570,0x054e4,0x0d160,
+    0x0e968,0x0d520,0x0daa0,0x16aa6,0x056d0,0x04ae0,0x0a9d4,0x0a2d0,0x0d150,0x0f252,
+    0x0d520
+];
+const LUNAR_M_NAMES = ["","正月","二月","三月","四月","五月","六月","七月","八月","九月","十月","冬月","腊月"];
+const LUNAR_D_NAMES = ["","初一","初二","初三","初四","初五","初六","初七","初八","初九","初十","十一","十二","十三","十四","十五","十六","十七","十八","十九","二十","廿一","廿二","廿三","廿四","廿五","廿六","廿七","廿八","廿九","三十"];
+const LUNAR_BASE_1900_DN = -25537; // daysFromCivil(1900, 1, 31)
+const LUNAR_BASE_2020_DN = 18286;  // daysFromCivil(2020, 1, 25) = 2020 正月初一
+
+function lunarYearDays(y) {
+    const info = LUNAR_INFO[y - 1900];
+    let sum = 348;
+    for (let b = 0x8000; b > 0x8; b >>= 1) {
+        if (info & b) sum++;
+    }
+    if (info & 0xf) sum += (info & 0x10000) ? 30 : 29;
+    return sum;
+}
+
+function getLunarLabelByDn(dn) {
+    if (dn < LUNAR_BASE_1900_DN) return "";
+    let ly = 1900;
+    let off = dn - LUNAR_BASE_1900_DN;
+    if (dn >= LUNAR_BASE_2020_DN) {
+        ly = 2020;
+        off = dn - LUNAR_BASE_2020_DN;
+    }
+    while (ly < 2100) {
+        const yd = lunarYearDays(ly);
+        if (off < yd) break;
+        off -= yd;
+        ly++;
+    }
+    if (ly >= 2100) return "";
+    const info = LUNAR_INFO[ly - 1900];
+    const leap = info & 0xf;
+    let isLeap = false;
+    let lm = 1;
+    for (; lm <= 12; lm++) {
+        const md = (info & (0x10000 >> lm)) ? 30 : 29;
+        if (off < md) break;
+        off -= md;
+        if (leap === lm) {
+            const ld = (info & 0x10000) ? 30 : 29;
+            if (off < ld) { isLeap = true; break; }
+            off -= ld;
+        }
+    }
+    const day = off + 1;
+    if (day === 1) {
+        return isLeap ? ("闰" + LUNAR_M_NAMES[lm]) : LUNAR_M_NAMES[lm];
+    }
+    return LUNAR_D_NAMES[day] || "";
+}
+
 function daysInMonthOf(y, m) {
     return (m === 2 && isLeapYear(y)) ? 29 : MONTH_DAYS[m];
 }
@@ -1171,6 +1246,7 @@ function buildMainCanvas(storage, settings, calCtx, todayIso, nowMs, justLocked,
     const scrollCalendar = isScrollCalendarEnabled(storage, settings);
     const canSwipe = !scrollCalendar && Boolean(input && input.supportsCanvasReorder === true);
     const showHolidayName = toBool(settings.show_holiday_name, true);
+    const showLunar = toBool(settings.show_lunar, false);
     const showLeaveDot = toBool(settings.show_leave_dot, true);
     const remindDays = toNonNegInt(settings.expiry_remind_days, 14, 90);
 
@@ -1394,6 +1470,7 @@ function buildMainCanvas(storage, settings, calCtx, todayIso, nowMs, justLocked,
         if (st.leaveType || st.isOvertime) hasVisibleEdits = true;
         cellStates.push({
             iso: c.iso,
+            dn: c.dn,
             day: c.day,
             month: c.month,
             inMonth: c.inMonth,
@@ -1630,12 +1707,21 @@ function buildMainCanvas(storage, settings, calCtx, todayIso, nowMs, justLocked,
             });
         }
 
-        // Layer 4D: 日期数字 + 极简节日/跨月标记 + 假种微点
+        // Layer 4D: 日期数字 + 极简节日/跨月/农历标记 + 假种微点
         const isToday = item.iso === todayIso;
         const monthTag = (scrollCalendar && item.day === 1) ? (item.month + "月") : "";
-        const subLabel = (!item.leaveType && showHolidayName && item.holidayLabel)
-            ? item.holidayLabel
-            : (!item.leaveType ? monthTag : "");
+        let subLabel = "";
+        let isLunarSub = false;
+        if (!item.leaveType) {
+            if (showHolidayName && item.holidayLabel) {
+                subLabel = item.holidayLabel;
+            } else if (monthTag) {
+                subLabel = monthTag;
+            } else if (showLunar) {
+                subLabel = getLunarLabelByDn(item.dn);
+                isLunarSub = Boolean(subLabel);
+            }
+        }
         const isHalfLeave = Boolean(item.leaveType && (item.leavePart === "am" || item.leavePart === "pm"));
         const hasSub = Boolean(subLabel);
         const hasDotUnder = showLeaveDot && Boolean(item.leaveType) && !isHalfLeave;
@@ -1680,13 +1766,23 @@ function buildMainCanvas(storage, settings, calCtx, todayIso, nowMs, justLocked,
             const subNode = {
                 text: subLabel,
                 at: [cx, round1(cyTop + cellH * 0.83)],
-                size: subSize,
-                weight: 700,
+                size: isLunarSub ? round1(subSize - 0.5) : subSize,
+                weight: isLunarSub ? 500 : 700,
                 align: "center",
                 fill: item.inHighlight ? accent.sub : (monthTag ? COLOR_WARN : "$muted")
             };
-            if (!item.inMonth && !monthTag && !item.inHighlight) subNode.opacity = 0.42;
+            if (!item.inMonth && !monthTag && !item.inHighlight) {
+                subNode.opacity = isLunarSub ? 0.34 : 0.42;
+            } else if (isLunarSub && !item.inHighlight) {
+                subNode.opacity = 0.78;
+            }
             cellStaticNodes.push(subNode);
+            if (isToday) {
+                cellStaticNodes.push({
+                    circle: [round1(cx + 12.5), round1(cyTop + 9.5), 2.1],
+                    fill: COLOR_TODAY_DOT
+                });
+            }
         } else if (hasDotUnder) {
             cellStaticNodes.push({
                 circle: [cx, round1(cyTop + cellH - pillPadY - 4.5), 2.3],
@@ -1789,8 +1885,8 @@ function buildMainCanvas(storage, settings, calCtx, todayIso, nowMs, justLocked,
                     hoverChildren.push({
                         text: subLabel,
                         at: [cx, round1(cyTop + cellH * 0.83)],
-                        size: subSize,
-                        weight: 700,
+                        size: isLunarSub ? round1(subSize - 0.5) : subSize,
+                        weight: isLunarSub ? 500 : 700,
                         align: "center",
                         fill: accent.sub
                     });
@@ -1838,14 +1934,22 @@ function buildMainCanvas(storage, settings, calCtx, todayIso, nowMs, justLocked,
                 fill: "$text"
             });
             if (hasSub) {
-                hoverChildren.push({
+                const hvSub = {
                     text: subLabel,
                     at: [cx, round1(cyTop + cellH * 0.83)],
-                    size: subSize,
-                    weight: 700,
+                    size: isLunarSub ? round1(subSize - 0.5) : subSize,
+                    weight: isLunarSub ? 500 : 700,
                     align: "center",
                     fill: monthTag ? COLOR_WARN : "$muted"
-                });
+                };
+                if (isLunarSub) hvSub.opacity = 0.78;
+                hoverChildren.push(hvSub);
+                if (isToday) {
+                    hoverChildren.push({
+                        circle: [round1(cx + 12.5), round1(cyTop + 9.5), 2.1],
+                        fill: COLOR_TODAY_DOT
+                    });
+                }
             } else if (isToday) {
                 hoverChildren.push({
                     circle: [cx, round1(cyTop + cellH * 0.80), 2.5],
@@ -1927,7 +2031,7 @@ function buildMainCanvas(storage, settings, calCtx, todayIso, nowMs, justLocked,
         // 向下延伸渲染后续 4 个完整月（总计约 23~24 周，近半年连续上下滚轮自由浏览！）
         // 每月仅占 1 个点击区域（总 hits <= 11 + 49 + 4 = 64 严守宿主上限），点击即切换至该月排假
         const extStartDn = cells[cells.length - 1].dn + 1;
-        const maxExtWeeks = 13;
+        const maxExtWeeks = showLunar ? 9 : 13;
         const extMonths = [];
         const extMonthMap = {};
         let totalRows = rows;
@@ -2013,9 +2117,13 @@ function buildMainCanvas(storage, settings, calCtx, todayIso, nowMs, justLocked,
                 }
                 const isFirst = wd.d === 1;
                 const mTag = isFirst ? (wd.m === 1 ? (String(wd.y).slice(2) + "·1月") : (wd.m + "月")) : "";
-                const sub = (!wd.leaveType && mTag)
-                    ? mTag
-                    : ((!wd.leaveType && showHolidayName && wd.holidayLabel) ? wd.holidayLabel : "");
+                let sub = "";
+                let isExtLunar = false;
+                if (!wd.leaveType) {
+                    if (mTag) sub = mTag;
+                    else if (showHolidayName && wd.holidayLabel) sub = wd.holidayLabel;
+                    else if (showLunar) { sub = getLunarLabelByDn(wd.dn); isExtLunar = Boolean(sub); }
+                }
                 const ty = round1(cyTop + cellH * (sub ? 0.54 : 0.64));
                 const oddMonth = (wd.m % 2) !== (viewMonth % 2);
                 const tNode = {
@@ -2033,12 +2141,12 @@ function buildMainCanvas(storage, settings, calCtx, todayIso, nowMs, justLocked,
                     const extSub = {
                         text: sub,
                         at: [cx, round1(cyTop + cellH * 0.83)],
-                        size: subSize,
-                        weight: 700,
+                        size: isExtLunar ? round1(subSize - 0.5) : subSize,
                         align: "center",
                         fill: mTag ? COLOR_WARN : "$muted"
                     };
-                    if (!mTag) extSub.opacity = 0.45;
+                    if (!isExtLunar) extSub.weight = 700;
+                    if (!mTag) extSub.opacity = isExtLunar ? 0.34 : 0.45;
                     textNodes.push(extSub);
                 }
             }
