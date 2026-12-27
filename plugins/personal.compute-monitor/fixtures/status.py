@@ -68,8 +68,14 @@ def frames(out):
     return canvas if isinstance(canvas, list) else [canvas]
 
 
+def descendants(nodes):
+    for node in nodes:
+        yield node
+        yield from descendants(node.get("group", []))
+
+
 def bar_text(out):
-    return [t for frame in frames(out) for t in texts(frame["nodes"])]
+    return [t for frame in frames(out) for t in texts(descendants(frame["nodes"]))]
 
 
 with tempfile.TemporaryDirectory() as directory:
@@ -188,7 +194,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert len(frames(out)) == 2
     for frame in frames(out):
         assert frame["width"] <= 156 and len(frame["nodes"]) <= 60
-        assert any("arc" in n for n in frame["nodes"])
+        assert any("arc" in n for n in descendants(frame["nodes"]))
 
     opts = placements(cpu_temp="page", temp="page", ram="page", vram="page")
     missing = dict(HOST, sample=dict(HOST["sample"], cpu_temperature=None, memory_total=0))

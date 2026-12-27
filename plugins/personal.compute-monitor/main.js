@@ -133,14 +133,43 @@ function rail(nodes,x,y,w,n,color) {
     nodes.push(box(x,y,w,3,1.5,"$track"));
     if (n>0) nodes.push(box(x,y,Math.max(3,w*n/100),3,1.5,color));
 }
-function header(rows,stamp,order,page) {
+// The host resolves countdown bindings while reusing the cached canvas.
+function sampleDeadline(r,stamp) { return stamp+120-r.age; }
+function expiresWithinSnapshot(r,stamp) {
+    return r.available && sampleDeadline(r,stamp)<stamp+90;
+}
+function countdown(binds,key,at) {
+    binds[key]={countdown:{target_at:at,format:"HH:mm:ss"}};
+    return key;
+}
+function timedGroup(group,key,before=true) {
+    return {group,opacity:{bind:key,map:before?[0,1]:[1,0]}};
+}
+function header(rows,clockText,order,page,stamp,binds) {
     const online=rows.filter(r=>r.active).length;
     const issues=rows.filter(r=>!r.active && !r.waiting).length;
-    const n=[dot(33,15,3.5,online?MINT:issues?AMBER:"$muted"),
-        text(online+" / "+rows.length+" 在线",44,19,12.5)];
-    if (issues) n.push(text(issues+" 台异常",124,19,11,AMBER));
-    else if (order) n.push(text(order,124,19,10.5,"$muted"));
-    n.push(text(stamp,275,19,10.5,"$muted","right"));
+    const labels=(count,errors)=>{
+        const n=[dot(33,15,3.5,count?MINT:errors?AMBER:"$muted"),
+            text(count+" / "+rows.length+" 在线",44,19,12.5)];
+        if (errors) n.push(text(errors+" 台异常",124,19,11,AMBER));
+        else if (order) n.push(text(order,124,19,10.5,"$muted"));
+        return n;
+    };
+    const deadlines=rows.filter(r=>r.active && expiresWithinSnapshot(r,stamp))
+        .map(r=>sampleDeadline(r,stamp)).sort((a,b)=>a-b);
+    const n=[];
+    // Each distinct deadline moves only the corresponding host count to the expired set.
+    let expired=0, previous=null;
+    for (const at of new Set(deadlines)) {
+        const key=countdown(binds,"online"+expired,at);
+        const group=timedGroup(labels(online-expired,issues+expired),key);
+        n.push(previous===null?group:timedGroup([group],previous,false));
+        expired+=deadlines.filter(t=>t===at).length;
+        previous=key;
+    }
+    if(previous===null) n.push(...labels(online,issues));
+    else n.push(timedGroup(labels(online-expired,issues+expired),previous,false));
+    n.push(text(clockText,275,19,10.5,"$muted","right"));
     navButton(n,287,3,"连接帮助","help-"+page,73);
     return n;
 }
@@ -249,7 +278,8 @@ function pager(nodes,y,page,count,id,choose=false) {
     else nodes.push(text((page+1)+" / "+count,193,y+15.5,11.5,"$text","center"));
     navButton(nodes,284,y,"下一页",page+1<count?id(page+1):null);
 }
-function pagePicker(rows,page) {
+function pagePicker(rows,page,stamp) {
+    const binds={};
     const nodes=[text("选择设备",29,21,15),text("点设备跳到所在页",357,21,10.5,"$muted","right")];
     navButton(nodes,26,31,"返回首页","home-"+page,76);
     nodes.push(text("当前第 "+(page+1)+" 页",357,47,10.5,"$muted","right"));
@@ -258,30 +288,37 @@ function pagePicker(rows,page) {
         const cell=box(x,y,162,21,6,p===page?"$track":"$card");
         cell.hit={action:"home-"+p};
         cell.hover={fill:"$track",hint:Array.from(r.h.name).slice(0,36).join("")+" · 第 "+(p+1)+" 页"};
-        nodes.push(cell,dot(x+7,y+10,2.5,r.color),
+        const color=expiresWithinSnapshot(r,stamp)
+            ? {bind:countdown(binds,"pick"+r.index,sampleDeadline(r,stamp)),pick:[RED,r.color]} : r.color;
+        nodes.push(cell,dot(x+7,y+10,2.5,color),
             text(shortName(r.h.name,113),x+14,y+14,10.5,"$text","left",113),
             text(String(p+1),x+155,y+14,10,"$muted","right"));
     });
-    return {height:64+Math.ceil(rows.length/2)*24,nodes};
+    return {height:64+Math.ceil(rows.length/2)*24,nodes,...(Object.keys(binds).length?{binds}:{})};
 }
 function clamped(n,total) {
     return Number.isSafeInteger(n)?Math.max(0,Math.min(total-1,n)):0;
 }
-function deviceTable(r,lines,page,requested) {
+function deviceTable(r,lines,page,requested,stamp) {
     const count=Math.ceil(lines.length/6), part=clamped(requested,count);
     const nodes=[];
     navButton(nodes,25,4,"返回首页","home-"+page,76);
     nodes.push(text(shortName(r.h.name,184),116,20,13,"$text","left",184),
         text("设备明细",357,20,10.5,"$muted","right"));
+    const readings=[];
     const size=Math.min(6,lines.length);
     lines.slice(part*6,part*6+6).forEach(([label,info],i)=>{
         const y=37+32*i;
-        nodes.push(text(label,32,y+18,11.5,"$accent"),text(info,96,y+18,11,"$text","left",260),rule(29,y+29,328));
+        readings.push(text(label,32,y+18,11.5,"$accent"),text(info,96,y+18,11,"$text","left",260),rule(29,y+29,328));
     });
     const bottom=38+size*32;
-    if(count>1) pager(nodes,bottom,part,count,p=>"unit-"+page+"-"+r.index+"-"+p);
-    nodes.push(text("整机 GPU 占用、温度分别取最高值，显存为合计",29,bottom+(count>1?43:16),10,"$muted"));
-    return {height:bottom+(count>1?53:26),nodes};
+    if(count>1) pager(readings,bottom,part,count,p=>"unit-"+page+"-"+r.index+"-"+p);
+    readings.push(text("整机 GPU 占用、温度分别取最高值，显存为合计",29,bottom+(count>1?43:16),10,"$muted"));
+    const height=bottom+(count>1?53:26);
+    if(!expiresWithinSnapshot(r,stamp)) return {height,nodes:[...nodes,...readings]};
+    const binds={}, key=countdown(binds,"device",sampleDeadline(r,stamp));
+    nodes.push(timedGroup(readings,key),timedGroup([text("已过期 · 返回首页查看其他主机",29,50,11.5,RED)],key,false));
+    return {height,nodes,binds};
 }
 function table(rows,keys,time,settings,limits,stamp,view) {
     const classic=keys.join(",")==="cpu,gpu,temp,vram", free=settings.capacity==="free";
@@ -291,40 +328,39 @@ function table(rows,keys,time,settings,limits,stamp,view) {
     const target=rows.find(r=>r.index===view.unit && r.active);
     if(target) {
         const lines=deviceRows(target,keys,free);
-        if(lines.length) return deviceTable(target,lines,page,view.part);
+        if(lines.length) return deviceTable(target,lines,page,view.part,stamp);
     }
     if (view.help) return connectHelp(page);
-    if (view.pages && pageCount>1) return pagePicker(rows,page);
+    if (view.pages && pageCount>1) return pagePicker(rows,page,stamp);
     const visible=rows.slice(page*3,page*3+3);
-    const nodes=header(rows,time(0),order,page);
+    const binds={}, nodes=header(rows,time(0),order,page,stamp,binds);
     nodes.push(box(24,30,339,24,7,"$card"),text("主机",33,46,10.5,"$muted"));
     for (const {x,k,cap} of plan.columns) {
         const title=LABEL[k]+(cap?(free?" · 剩余":" · 已用"):"");
         nodes.push(text(title,x,46,10.5,"$muted","center"));
     }
-    const body=[], binds={};
+    const body=[];
     const viewport=Math.min(rows.length,3)*plan.height;
     visible.forEach((r,i)=>{
         const y=56+i*plan.height;
-        if (!r.h.failed || !r.available) {
-            if(r.active && deviceRows(r,keys,free).length){
-                r.more="unit-"+page+"-"+r.index+"-0";
-                r.note="设备明细 ›";
-            }
+        if(r.active && deviceRows(r,keys,free).length){
+            r.more="unit-"+page+"-"+r.index+"-0";
+            r.note="设备明细 ›";
+        }
+        // Failed cached rows and successful rows nearing expiry use the same host-side clock.
+        if(!r.available || (!r.h.failed && !expiresWithinSnapshot(r,stamp))) {
             tableRow(body,r,y,plan,{limits,free,classic,time});
             return;
         }
-        // One stale host must never set the expiry for the entire island.
-        const key="cache"+i;
-        binds[key]={countdown:{target_at:stamp+120-r.age,format:"HH:mm:ss"}};
+        const key=countdown(binds,"cache"+i,sampleDeadline(r,stamp));
         const old=[];
         tableRow(old,r,y,plan,{limits,free,classic,time});
-        body.push({group:old,opacity:{bind:key,map:[0,1]}});
+        body.push(timedGroup(old,key));
         const ended=[dot(33,y+15,3,RED),
             text(shortName(r.h.name,90),43,y+19,12,"$text","left",90),
             text("已过期",144,y+19,11,RED),
-            text(issueText(r.h)[0]+" · 自动重试",349,y+19,10.5,"$muted","right"),rule(30,y+plan.height-1,327)];
-        body.push({group:ended,opacity:{bind:key,map:[1,0]}});
+            text(r.h.failed?issueText(r.h)[0]+" · 自动重试":"等待新读数",349,y+19,10.5,"$muted","right"),rule(30,y+plan.height-1,327)];
+        body.push(timedGroup(ended,key,false));
     });
     const height=viewport+(pageCount>1?89:60);
     if(pageCount>1) pager(nodes,60+viewport,page,pageCount,p=>"home-"+p,true);
@@ -332,48 +368,51 @@ function table(rows,keys,time,settings,limits,stamp,view) {
     return Object.keys(binds).length?{height,nodes,binds}:{height,nodes};
 }
 // The host rotates multiple pinned canvases. Keep one to three readings per frame.
-function rings(slots,metrics,settings) {
-    const nodes=[], width=slots.length===1?150:slots.length===2?76:52;
+function rings(slots,metrics,settings,stamp) {
+    const nodes=[], binds={}, width=slots.length===1?150:slots.length===2?76:52;
     const colors={cpu:"#63DACF",gpu:"#AB9CF5",ram:"#E9BD75",vram:"#84BFFF",cpu_temp:"#F09875",temp:"#EF8BAC"};
     const names=slots.map(r=>Array.from(r.h.name).slice(0,6).join(""));
     slots.forEach((row,index)=>{
+        const slot=[];
         const x=index*width, single=slots.length===1;
         const name=names.indexOf(names[index])!==names.lastIndexOf(names[index])?
             "#"+(row.index+1):names[index];
-        nodes.push(text(name,single?x:x+width/2,single?14:7,single?8:7,"$text",single?"left":"center",single?31:width-3));
+        slot.push(text(name,single?x:x+width/2,single?14:7,single?8:7,"$text",single?"left":"center",single?31:width-3));
         metrics.forEach((key,j)=>{
             const cx=single?x+41+j*39:x+(j+.5)*width/metrics.length, cy=single?11:14.8;
             const n=percentShown(row,key,settings.capacity==="free"), radius=single?8:6;
             const arc=(sweep,stroke)=>({arc:{c:[cx,cy],r:radius,start:-90,sweep},stroke,width:single?2:1.4,cap:"round"});
-            nodes.push(arc(360,"$track"));
-            if(n>0) nodes.push(arc(3.6*Math.min(n,100),colors[key]));
+            slot.push(arc(360,"$track"));
+            if(n>0) slot.push(arc(3.6*Math.min(n,100),colors[key]));
             const label=n===null?"–":String(Math.round(n))+(isTemp(key)?"°":"");
             if(single) {
-                nodes.push(text(CODE[key],cx,cy+2.5,7,colors[key],"center"),
+                slot.push(text(CODE[key],cx,cy+2.5,7,colors[key],"center"),
                     text(label+(n===null||isTemp(key)?"":"%"),cx+11,cy+3,8,"$text"));
             } else {
                 const value=text(label,cx,cy+2.1,6,"$text","center");
-                nodes.push(value);
+                slot.push(value);
             }
         });
+        const key=countdown(binds,"pin"+index,Math.min(sampleDeadline(row,stamp),stamp+90));
+        nodes.push(timedGroup(slot,key));
     });
-    return {canvas:{width:slots.length*width,nodes}};
+    return {canvas:{width:slots.length*width,nodes,binds}};
 }
-function pinned(rows,keys,settings,limits) {
+function pinned(rows,keys,settings,limits,stamp) {
     const slots=rows.filter(r=>r.active && !r.h.detail && keys.some(k=>r.value[k]!==null)).slice(0,3);
     if (!slots.length || !keys.length) return null;
     const frames=[];
     for(let i=0;i<keys.length;i+=3) {
         const group=keys.slice(i,i+3);
-        const frame=settings.bar_style==="rings"?rings(slots,group,settings):digits(slots,group,settings,limits,keys);
+        const frame=settings.bar_style==="rings"?rings(slots,group,settings,stamp):digits(slots,group,settings,limits,keys,stamp);
         frames.push(frame.canvas);
     }
     return {canvas:frames.length===1?frames[0]:frames};
 }
-function digits(slots,group,settings,limits,all) {
+function digits(slots,group,settings,limits,all,stamp) {
     const classic=group.join(",")==="cpu,gpu,temp";
     const pinKeys=group.includes("temp")?["temp",...group.filter(k=>k!=="temp")]:group;
-    const nodes=[], width=classic?52:Math.min(76,Math.floor(156/slots.length));
+    const nodes=[], binds={}, width=classic?52:Math.min(76,Math.floor(156/slots.length));
     const nameWidth=width-24;
     const names=slots.map(r=>Array.from(r.h.name));
     const length=Math.min(6,Math.floor((nameWidth-1)/7.9));
@@ -383,20 +422,23 @@ function digits(slots,group,settings,limits,all) {
         return names[i].slice(-length).join("").replace(/^[-_]/,"")||part;
     });
     slots.forEach((r,i)=>{
+        const slot=[];
         const x=i*width;
         const part=namesShown[i];
         const name=namesShown.indexOf(part)===namesShown.lastIndexOf(part)?part:"#"+(r.index+1);
-        nodes.push(text(name,x,9,7.7,"$text","left",nameWidth-1));
+        slot.push(text(name,x,9,7.7,"$text","left",nameWidth-1));
         pinKeys.forEach((k,j)=>{
             const n=percentShown(r,k,settings.capacity==="free"), c=tone(k,r.value[k],limits);
             const s=n===null?"--":String(Math.round(n));
             const label=isTemp(k)?(k==="cpu_temp"?"C":all.includes("cpu_temp")?"G":"")+s+"°":CODE[k]+s;
             const first=j===0, w=first?width-nameWidth:width/(pinKeys.length-1);
             const xx=x+(first?nameWidth:(j-1)*(classic?17:w));
-            nodes.push(text(label,xx,first?9:19,label.length>3&&w<20?6.4:7.3,c,"left",classic&&!first?17:w));
+            slot.push(text(label,xx,first?9:19,label.length>3&&w<20?6.4:7.3,c,"left",classic&&!first?17:w));
         });
+        const key=countdown(binds,"pin"+i,Math.min(sampleDeadline(r,stamp),stamp+90));
+        nodes.push(timedGroup(slot,key));
     });
-    return {canvas:{width:width*slots.length,nodes}};
+    return {canvas:{width:width*slots.length,nodes,binds}};
 }
 function startHere() {
     const button=box(29,134,329,27,7,"$accent");
@@ -478,9 +520,9 @@ function refresh({source,now,settings={},tz,storage,view}) {
     const rows=hosts.map((h,i)=>describe(h,i,lag));
     const time=age=>clock(data.updated_at-age,tz?.offset_minutes??0);
     const state=rows.some(r=>!r.active&&!r.waiting)?"paused":rows.some(r=>r.active)?"running":"idle";
-    const expires=rows.reduce((t,r)=>r.active?Math.min(t,data.updated_at+120-r.age):t,data.updated_at+90);
+    const expires=data.updated_at+90;
     // 常驻顺序只按设置列表，详情排序独立。
-    const pin=pinned(rows,barKeys,settings,limits);
+    const pin=pinned(rows,barKeys,settings,limits,data.updated_at);
     const canvas=keys.length ? table(rows,keys,time,settings,limits,data.updated_at,view||{page:storage?.page})
         : hint("首页未选指标",["在「远端监控」设置中选择要看的指标",
             "选「仅首页」或「两处都看」，点「保存设置」"]).canvas;
