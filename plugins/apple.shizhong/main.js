@@ -4,6 +4,8 @@
 
 var DAY_MINUTES = 1440;
 var APPLE_ORANGE = "#FF9F0A";
+var TRANSPARENT_THEME = { background: "#00000000", ink: "#000000", muted: "#000000", rim: "#00000052" };
+var BLACK_THEME = { background: "#000000", ink: "#FFFFFF", muted: "#8E8E93", rim: "#FFFFFF38" };
 var MAX_CITIES = 4;
 
 var ZONE_NAMES = {
@@ -72,12 +74,12 @@ function readCities(settings) {
 }
 
 // rotate 吃的就是 clock_angle 绑定：指针由宿主按分钟推进，脚本不用每秒重算
-function dial(key, cx, cy, radius, binds, zone) {
+function dial(key, cx, cy, radius, binds, zone, theme) {
     binds[key + "Hour"] = { clock_angle: { zone: zone, hand: "hour" } };
     binds[key + "Minute"] = { clock_angle: { zone: zone, hand: "minute" } };
     binds[key + "Time"] = { now: "HH:mm", zone: zone };
 
-    var nodes = [{ circle: [cx, cy, radius], fill: "#000000", stroke: "#2C2C2E", width: 1 }];
+    var nodes = [{ circle: [cx, cy, radius], fill: theme.background, stroke: theme.rim, width: 1 }];
     for (var i = 0; i < 12; i++) {
         var angle = (i / 12) * Math.PI * 2 - Math.PI / 2;
         var major = i % 3 === 0;
@@ -90,19 +92,19 @@ function dial(key, cx, cy, radius, binds, zone) {
                 cx + Math.cos(angle) * outer,
                 cy + Math.sin(angle) * outer
             ],
-            stroke: "#FFFFFF",
+            stroke: theme.ink,
             width: major ? 1.6 : 0.9,
             cap: "round",
             opacity: major ? 0.9 : 0.42
         });
     }
     nodes.push({
-        group: [{ line: [0, 0, 0, -radius * 0.5], stroke: "#FFFFFF", width: Math.max(2.4, radius / 9), cap: "round" }],
+        group: [{ line: [0, 0, 0, -radius * 0.5], stroke: theme.ink, width: Math.max(2.4, radius / 9), cap: "round" }],
         translate: [cx, cy],
         rotate: { bind: key + "Hour" }
     });
     nodes.push({
-        group: [{ line: [0, 0, 0, -radius * 0.72], stroke: "#FFFFFF", width: Math.max(1.6, radius / 14), cap: "round" }],
+        group: [{ line: [0, 0, 0, -radius * 0.72], stroke: theme.ink, width: Math.max(1.6, radius / 14), cap: "round" }],
         translate: [cx, cy],
         rotate: { bind: key + "Minute" }
     });
@@ -110,25 +112,25 @@ function dial(key, cx, cy, radius, binds, zone) {
     return nodes;
 }
 
-function emptyCanvas(height, missing) {
+function emptyCanvas(height, missing, theme) {
     return {
         height: height,
         nodes: [
-            { rect: [0, 0, 387, height], r: 18, fill: "#000000" },
+            { rect: [0, 0, 387, height], r: 18, fill: theme.background },
             {
                 text: missing ? "有城市缺少时区" : "还没有添加城市",
                 at: [193, height / 2 - 4],
                 size: 16,
                 weight: 600,
                 align: "center",
-                fill: "#FFFFFF"
+                fill: theme.ink
             },
             {
                 text: "在插件设置里添加城市和时区",
                 at: [193, height / 2 + 18],
                 size: 11,
                 align: "center",
-                fill: "#8E8E93",
+                fill: theme.muted,
                 max_width: 340
             }
         ]
@@ -138,6 +140,7 @@ function emptyCanvas(height, missing) {
 function refresh(input) {
     input = input || {};
     var settings = input.settings || {};
+    var theme = settings.background === "transparent" ? TRANSPARENT_THEME : BLACK_THEME;
     var nowMs = isFinite(input.now) ? input.now : Date.now();
     var nowSec = Math.floor(nowMs / 1000);
 
@@ -168,12 +171,12 @@ function refresh(input) {
     var binds = {};
     var canvas;
     if (!usable.length) {
-        canvas = emptyCanvas(missing ? 132 : 120, missing > 0);
+        canvas = emptyCanvas(missing ? 132 : 120, missing > 0, theme);
     } else {
         var rows = Math.ceil(usable.length / layout.columns);
         var height = Math.max(120, rows * layout.rowHeight);
         var cell = 387 / layout.columns;
-        var nodes = [{ rect: [0, 0, 387, height], r: 18, fill: "#000000" }];
+        var nodes = [{ rect: [0, 0, 387, height], r: 18, fill: theme.background }];
 
         for (var index = 0; index < usable.length; index++) {
             var city = usable[index];
@@ -191,10 +194,10 @@ function refresh(input) {
                 size: layout.columns === 1 ? 13 : 12,
                 weight: 600,
                 align: "center",
-                fill: "#FFFFFF"
+                fill: theme.ink
             });
 
-            var dialNodes = dial(key, cx, centerY, layout.radius, binds, city.zone);
+            var dialNodes = dial(key, cx, centerY, layout.radius, binds, city.zone, theme);
             for (var d = 0; d < dialNodes.length; d++) nodes.push(dialNodes[d]);
 
             nodes.push({
@@ -203,7 +206,7 @@ function refresh(input) {
                 size: layout.columns === 1 ? 24 : 20,
                 weight: 600,
                 align: "center",
-                fill: "#FFFFFF"
+                fill: theme.ink
             });
         }
         canvas = { height: height, binds: binds, nodes: nodes };
@@ -214,8 +217,8 @@ function refresh(input) {
     if (usable.length) {
         var pinBinds = {};
         var pinCity = usable[0];
-        var pinNodes = [{ rect: [0, 0, 119, 22], r: 11, fill: "#131417" }];
-        var small = dial("pin", 12, 11, 8.5, pinBinds, pinCity.zone);
+        var pinNodes = [{ rect: [0, 0, 119, 22], r: 11, fill: theme.background }];
+        var small = dial("pin", 12, 11, 8.5, pinBinds, pinCity.zone, theme);
         for (var p = 0; p < small.length; p++) pinNodes.push(small[p]);
         pinNodes.push({
             text: "{pinTime}  " + clip(pinCity.name, 6),
@@ -223,7 +226,7 @@ function refresh(input) {
             size: 11,
             weight: 600,
             max_width: 88,
-            fill: "#FFFFFF"
+            fill: theme.ink
         });
         pinned = { canvas: { width: 119, fit_width: true, binds: pinBinds, nodes: pinNodes } };
     }
