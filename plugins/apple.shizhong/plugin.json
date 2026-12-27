@@ -2,7 +2,7 @@
   "id": "apple.shizhong",
   "name": "apple时钟",
   "author": "星星",
-  "version": "1.0.0",
+  "version": "1.1.2",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",
@@ -41,6 +41,16 @@
           "type": "timezone",
           "default": "Asia/Shanghai"
         }
+      ]
+    },
+    {
+      "key": "background",
+      "label": "背景（选好后点击下方「保存设置」）",
+      "type": "choice",
+      "default": "black",
+      "choices": [
+        { "value": "transparent", "label": "透明 · 黑字" },
+        { "value": "black", "label": "黑色 · 浅字" }
       ]
     }
   ],
