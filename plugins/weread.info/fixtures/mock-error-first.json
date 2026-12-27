@@ -1,0 +1,16 @@
+{
+  "settings": {
+    "label": "微信读书",
+    "mode": "monthly",
+    "goal": "30",
+    "show-top": "true"
+  },
+  "storage": null,
+  "now": 1796034689201,
+  "sources": {
+    "default": {
+      "status": "ready",
+      "text": "{\"ok\":false,\"error\":\"401 未经授权：API Key 无效\"}"
+    }
+  }
+}

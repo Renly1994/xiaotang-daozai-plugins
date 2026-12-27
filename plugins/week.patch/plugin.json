@@ -1,0 +1,66 @@
+{
+  "id": "week.patch",
+  "name": "星期显示补丁",
+  "author": "小飞猪",
+  "version": "1.0.0",
+  "api": 1,
+  "runtime": "js",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "calendar",
+  "capabilities": [
+    "settings",
+    "calendar.marker",
+    "storage",
+    "timer",
+    "island.pinned",
+    "status.page",
+    "status.canvas"
+  ],
+  "dataVersion": 1,
+  "permissions": {},
+  "settings": [
+    {
+      "key": "show_festival",
+      "label": "显示节日 · 如「圣诞节」",
+      "type": "switch",
+      "default": "true"
+    },
+    {
+      "key": "show_lunar",
+      "label": "显示农历 · 如「冬月初二」",
+      "type": "switch",
+      "default": "true"
+    },
+    {
+      "key": "show_lunar_festival",
+      "label": "显示农历节日 · 如「春节」",
+      "type": "switch",
+      "default": "true"
+    },
+    {
+      "key": "custom_on",
+      "label": "启用自定义纪念日",
+      "type": "switch",
+      "default": "false"
+    },
+    {
+      "key": "custom_name",
+      "label": "纪念日名称",
+      "type": "text",
+      "default": "生日"
+    },
+    {
+      "key": "custom_date",
+      "label": "纪念日日期（MM-DD）",
+      "type": "text",
+      "default": "01-01"
+    }
+  ],
+  "statusLayout": {
+    "components": [
+      { "type": "canvas" }
+    ]
+  },
+  "refreshSeconds": 60
+}

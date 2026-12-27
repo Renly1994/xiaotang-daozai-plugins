@@ -13,6 +13,12 @@ VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
 USB_ID = re.compile(r"[0-9a-fA-F]{4}")
 WIRELESS_ID = "daozai.wireless-receivers"
 WIRELESS_ENTRY = "wireless-receivers.json"
+WIRELESS_BATTERY_PROTOCOLS = (
+    "compx", "logitech-hidpp-2", "endgame-xm2we", "hyperx-cloud-ii-core",
+    "hyperx-cloud-iii-s", "hyperx-cloud-alpha-2", "steelseries-nova-7",
+    "steelseries-nova-elite", "mouse-feature-83", "vaxee-4k",
+    "mchose-m7-ultra", "mchose-a5-pro-max",
+)
 MAIL_VIEW_ENTRY = "mail-view.json"
 MATERIAL_ENTRY = re.compile(r"[a-zA-Z0-9_-]+\.wgsl")
 MATERIAL_LIMIT = 64 * 1024
@@ -34,10 +40,13 @@ NAVIGATION_NUMBER = re.compile(
     r"[ \t\r\n]*([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[Ee][+-]?[0-9]+)?)[ \t\r\n]*,?"
 )
 OPTIONAL_FILES = {"README.md", "LICENSE", "LICENSE.txt"}
-SCRIPT_OWNERS = {"tasks": {"card"}, "status": {"status.page"}, "quota": {"quota.source"}}
+APPEARANCE = {"body.json": "appearance.pet-body", "lyrics.json": "appearance.lyrics"}
+SCRIPT_OWNERS = {"calendar": {"calendar.marker"}, "wireless": {"wireless.devices"},
+                 "tasks": {"card"}, "status": {"status.page"}, "quota": {"quota.source"}, "pages": {"island.pinned"}}
 SCRIPT_CAPABILITIES = {
-    "status.page", "status.canvas", "island.pinned", "action", "event", "notice",
-    "timer", "storage", "settings", "card", "calendar.marker", "quota.source",
+    "status.page", "status.canvas", "appearance.christmas", "island.pinned", "action", "event", "notice",
+    "timer", "storage", "settings", "card", "calendar.marker", "wireless.devices", "quota.source", "input.state",
+    "navigation.goto", "quota.read", "apps.launch", "selection.read", "browser.open",
 }
 DOMAIN = re.compile(r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
 CONTROL_ID = re.compile(r"[a-z][a-z0-9_-]{0,39}")
@@ -70,6 +79,85 @@ def check_cover(cover):
         raise ValueError("封面尺寸必须小于或等于 1920 × 1080")
 
 
+def check_pet_body(raw, read, files):
+    body = load_json(raw, "body.json", reject_duplicate_keys=True)
+    known = {"idle", "hover", "wake", "happy", "satisfied", "music", "warning", "focus", "doze", "sleep"}
+    if (not isinstance(body, dict) or body.keys() != {"version", "states"}
+            or type(body["version"]) is not int or body["version"] != 1
+            or not isinstance(body["states"], dict) or "idle" not in body["states"]
+            or body["states"].keys() - known):
+        raise ValueError("角色包需要版本 1、idle 和有效的角色状态")
+    remaining = IMAGE_TOTAL_LIMIT
+    for clip in body["states"].values():
+        if (not isinstance(clip, dict) or clip.keys() - {"image", "animation"}
+                or not isinstance(clip.get("image"), str) or clip["image"] == "cover.png"
+                or not re.fullmatch(r"[a-z0-9_-]{1,64}\.png", clip["image"]) or not valid_package_path(clip["image"])):
+            raise ValueError("角色图片必须是根目录的 PNG，不能使用封面")
+        name = clip["image"]
+        if name not in files:
+            files[name] = read(name, remaining)
+            remaining -= len(files[name])
+        image = files[name]
+        if (len(image) < 45 or not image.startswith(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
+                or not image.endswith(b"\0\0\0\0IEND\xaeB\x60\x82")):
+            raise ValueError("角色图片必须是 PNG")
+        w, h = struct.unpack(">II", image[16:24])
+        if not (1 <= w <= 2048 and 1 <= h <= 2048):
+            raise ValueError("角色图集尺寸不能超过 2048 像素")
+        a = clip.get("animation")
+        if a is None:
+            continue
+        keys = {"frameWidth", "frameHeight", "columns", "frameCount", "fps"}
+        if (not isinstance(a, dict) or a.keys() != keys | {"loop"} or type(a["loop"]) is not bool
+                or any(type(a[k]) is not int or a[k] <= 0 for k in keys)
+                or a["fps"] > 60 or a["frameCount"] > 240 or a["frameWidth"] * a["columns"] != w
+                or (a["frameCount"] + a["columns"] - 1) // a["columns"] * a["frameHeight"] != h):
+            raise ValueError("角色动画帧参数与图集尺寸不符")
+
+
+def check_lyrics(raw):
+    def color(value):
+        return isinstance(value, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", value)
+
+    def number(value, low, high):
+        return type(value) in (float, int) and low <= value <= high
+
+    data = load_json(raw, "lyrics.json", reject_duplicate_keys=True)
+    if not isinstance(data, dict) or data.keys() - {"active", "inactive", "version", "island", "expanded"}:
+        raise ValueError("歌词样式字段无效")
+    version = data.get("version", 1)
+    surfaces = data.keys() & {"island", "expanded"}
+    colors = data.keys() & {"active", "inactive"}
+    if (type(version) is not int or version not in (1, 2) or (version == 2) != bool(surfaces)
+            or not (surfaces or colors) or not all(color(data[k]) for k in colors)):
+        raise ValueError("歌词样式版本或颜色无效")
+    for name in surfaces:
+        s = data[name]
+        if (not isinstance(s, dict) or not s or s.keys() - {"base", "highlight", "opacity", "offsetY", "outline"}
+                or "base" in s and not color(s["base"])):
+            raise ValueError("歌词显示位置或底色无效")
+        if "highlight" in s:
+            style = s["highlight"]
+            if (not isinstance(style, dict) or style.keys() != {"mode", "colors"}
+                    or style["mode"] not in ("line", "segment") or not isinstance(style["colors"], list)
+                    or not 1 <= len(style["colors"]) <= 8 or not all(map(color, style["colors"]))):
+                raise ValueError("歌词高亮模式或配色无效")
+        if "outline" in s:
+            outline = s["outline"]
+            if (not isinstance(outline, dict) or outline.keys() != {"color", "width"}
+                    or not color(outline["color"]) or not number(outline["width"], 0.25, 1.5)):
+                raise ValueError("歌词描边无效")
+        for key, low, high in (("opacity", 0.25, 1), ("offsetY", -3, 3)):
+            if key not in s:
+                continue
+            track = s[key]
+            if (not isinstance(track, dict) or track.keys() - {"from", "to", "driver", "easing"}
+                    or any(not number(track.get(k), low, high) for k in ("from", "to"))
+                    or track.get("driver", "line") not in ("line", "segment")
+                    or track.get("easing", "linear") not in ("linear", "smooth", "pulse")):
+                raise ValueError(f"歌词动画参数无效 {key}")
+
+
 def check_shortcuts(raw):
     data = json.loads(raw.decode("utf-8"))
     if not isinstance(data, dict) or data.keys() != {"colors"}:
@@ -85,13 +173,17 @@ def check_wireless(payload, manifest):
     data = json.loads(payload.decode("utf-8"))
     if (not isinstance(data, dict) or data.keys() != {"id", "api_version", "version", "receivers"}
             or data["id"] != manifest["id"] or type(data["api_version"]) is not int
-            or data["api_version"] != manifest["api"] or data["version"] != manifest["version"]
+            or data["api_version"] not in (1, 2) or data["version"] != manifest["version"]
             or not isinstance(data["receivers"], list)):
         raise ValueError("接收器识别表的 ID、接口版本、包版本或格式不符")
+    required = {"vid", "pid", "name"}
+    allowed = required | {"battery_protocol"} if data["api_version"] == 2 else required
     seen = set()
     for row in data["receivers"]:
-        if not isinstance(row, dict) or row.keys() != {"vid", "pid", "name"}:
-            raise ValueError("接收器条目必须包含 VID、PID 和名称")
+        if not isinstance(row, dict) or not required <= row.keys() <= allowed:
+            raise ValueError("接收器条目字段与接口版本不符")
+        if "battery_protocol" in row and row["battery_protocol"] not in WIRELESS_BATTERY_PROTOCOLS:
+            raise ValueError("接收器电量协议无效")
         vid, pid, name = row["vid"], row["pid"], row["name"]
         if not all(isinstance(value, str) and USB_ID.fullmatch(value) for value in (vid, pid)) or vid == "0000":
             raise ValueError("接收器 VID/PID 无效")
@@ -186,9 +278,9 @@ def check_file_names(names, field, extensions):
         raise ValueError(f"{field} 必须列出互不重复的包内文件名")
 
 
-def check_refresh(value, field):
-    if type(value) is not int or not 60 <= value <= 86400:
-        raise ValueError(f"{field} 必须为 60 至 86400 秒的整数")
+def check_refresh(value, field, minimum=60):
+    if type(value) is not int or not minimum <= value <= 86400:
+        raise ValueError(f"{field} 必须为 {minimum} 至 86400 秒的整数")
 
 
 def valid_host(host):
@@ -206,32 +298,94 @@ def check_url(value, hosts, field):
         raise ValueError(f"{field} 必须为使用已声明域名的 HTTPS 地址")
 
 
+def check_loopback_default(value):
+    if isinstance(value, str):
+        value = value.strip()
+        if (len(value.encode("utf-8")) <= 2048 and not any(
+            char in "#\\" or unicodedata.category(char) == "Cc" for char in value
+        )):
+            address = re.fullmatch(r"http://(?:localhost|127\.0\.0\.1|\[::1\])(?::([0-9]{1,5}))?(?:[/?].*)?",
+                                   value, flags=re.IGNORECASE | re.ASCII)
+            if address and (address[1] is None or 1 <= int(address[1]) <= 65535):
+                return
+    raise ValueError("loopbackDefaultUrl 必须为有效的 HTTP 回环地址")
+
+
+def check_loopback_write(manifest, capabilities):
+    if manifest["owner"] != "status" or not {"status.page", "action"} <= capabilities:
+        raise ValueError("source.write 只适用于声明 action 的独立状态页")
+    if type(manifest.get("loopbackBearer", False)) is not bool:
+        raise ValueError("loopbackBearer 必须为布尔值")
+    sources = manifest.get("writeSources")
+    if not isinstance(sources, list) or not 1 <= len(sources) <= 4:
+        raise ValueError("writeSources 必须声明 1 至 4 个回环动作")
+    keys = set()
+    for source in sources:
+        if not isinstance(source, dict) or source.keys() != {"key", "path"}:
+            raise ValueError("writeSources 必须提供 key 和 path")
+        key, path = source["key"], source["path"]
+        if (not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", key) or key in keys
+                or not isinstance(path, str) or len(path) > 128
+                or not re.fullmatch(r"(?:/[A-Za-z0-9_-]+)+", path)):
+            raise ValueError("writeSources 的 key 或 path 无效，key 不可重复")
+        keys.add(key)
+
+
 def check_network(manifest, capabilities):
     permissions = manifest.get("permissions")
-    if permissions in ({"source.read": "loopback"}, {"source.read": "file"}):
+    if manifest["owner"] == "wireless" and permissions not in ({"source.read": "file"}, {"source.read": "loopback"}):
+        raise ValueError("wireless.devices 需要一种本机只读来源，支持 file 或 loopback")
+    if manifest["owner"] == "calendar" and (permissions != {} or "network" in manifest):
+        raise ValueError("日历标注仅支持无权限离线脚本")
+    write = permissions == {"source.read": "loopback", "source.write": "loopback"}
+    https_post = permissions == {"source.write": "https"}
+    loopback = write or permissions == {"source.read": "loopback"}
+    if "refreshSeconds" in manifest:
+        minimum = 5 if loopback and manifest["owner"] == "status" and "timer" in capabilities else 60
+        check_refresh(manifest["refreshSeconds"], "refreshSeconds", minimum)
+    if write:
+        check_loopback_write(manifest, capabilities)
+    elif not https_post and isinstance(permissions, dict) and "source.write" in permissions:
+        raise ValueError("permissions 中的 source.write 需要同时声明回环读取权限")
+    elif {"writeSources", "loopbackBearer"} & manifest.keys():
+        raise ValueError("writeSources 或 loopbackBearer 需要 source.write 权限")
+    if "loopbackDefaultUrl" in manifest:
+        if not loopback:
+            raise ValueError("loopbackDefaultUrl 需要回环读取权限")
+        check_loopback_default(manifest["loopbackDefaultUrl"])
+    if loopback or permissions == {"source.read": "file"}:
         owner = manifest["owner"]
-        if not (owner == "status" or (owner == "quota" and permissions["source.read"] == "loopback")):
-            raise ValueError("permissions 中的本机文件只读权限仅适用于独立状态页，回环只读权限适用于独立状态页和额度来源")
+        if not (owner in {"status", "wireless"} or (owner == "quota" and loopback)):
+            raise ValueError("permissions 中的本机文件只读权限仅适用于独立状态页和无线设备来源，回环只读权限还适用于额度来源")
         if "network" in manifest or "attribution" in manifest:
             raise ValueError("本机文件或回环只读权限不能声明 network 或 attribution")
-        if owner == "status" and "refreshSeconds" in manifest:
-            check_refresh(manifest["refreshSeconds"], "refreshSeconds")
         return
     https = permissions == {"source.read": "https"}
-    if permissions != {} and not https:
-        raise ValueError("permissions 只支持空权限或一种只读来源：HTTPS、本机文件、回环")
+    if permissions != {} and not (https or https_post):
+        raise ValueError("permissions 须为无权限，或一种明确的数据源、网络操作权限")
     if "network" not in manifest:
-        if https or "attribution" in manifest:
+        if https or https_post or "attribution" in manifest:
             raise ValueError("HTTPS 数据源或 attribution 需要 network")
         return
 
     network = manifest["network"]
-    if not isinstance(network, dict) or network.keys() - {"hosts", "url", "sources", "minRefreshSeconds", "credential"}:
+    flags = {"userUrl", "userPost", "allowPrivate"}
+    if not isinstance(network, dict) or network.keys() - {"hosts", "url", "sources", "minRefreshSeconds", "credential"} - flags:
         raise ValueError("network 必须是网络配置对象")
-    if not https and ("action" not in capabilities or network.keys() != {"hosts"}):
+    user_url = network.get("userUrl", False)
+    if any(type(network.get(flag, False)) is not bool for flag in flags):
+        raise ValueError("network.userUrl、userPost、allowPrivate 必须为布尔值")
+    if https_post != network.get("userPost", False) or https_post and (
+            not user_url or manifest["owner"] != "status" or "action" not in capabilities or "minRefreshSeconds" in network):
+        raise ValueError("network.userPost 需要独立状态页、点击动作和单一用户授权的 HTTPS 提交权限")
+    if network.get("allowPrivate", False) and (not https or user_url or "sources" in network):
+        raise ValueError("network.allowPrivate 仅用于单个白名单 HTTPS 读取来源")
+    if user_url and (not (https or https_post) or network.get("hosts", []) != [] or {"url", "sources"} & network.keys()):
+        raise ValueError("network.userUrl 仅支持用户填写单个 HTTPS 数据源地址")
+    if not (https or https_post) and ("action" not in capabilities or network.keys() - flags != {"hosts"}):
         raise ValueError("network 数据源需要 HTTPS 只读权限，打开链接需要 action")
-    hosts = network.get("hosts")
-    if not isinstance(hosts, list) or not 1 <= len(hosts) <= 4 or not all(map(valid_host, hosts)):
+    hosts = network.get("hosts", [])
+    if not user_url and (not isinstance(hosts, list) or not 1 <= len(hosts) <= 4 or not all(map(valid_host, hosts))):
         raise ValueError("network.hosts 必须列出 1 至 4 个完整域名")
     hosts = [host.lower() for host in hosts]
     if len(set(hosts)) != len(hosts):
@@ -259,6 +413,15 @@ def check_network(manifest, capabilities):
                 or credential.keys() - {"label", "header", "prefix"}
                 or not all(isinstance(value, str) for value in credential.values())):
             raise ValueError("network.credential 必须声明凭据名称和请求头")
+        if user_url:
+            label, header, prefix = credential["label"], credential["header"], credential.get("prefix", "")
+            if (not label.strip() or len(label) > 80 or any(unicodedata.category(c) == "Cc" for c in label)
+                    or not re.fullmatch(r"[A-Za-z0-9!#$%&'*+.^_\x60|~-]{1,64}", header)
+                    or header.lower() in {"host", "connection", "content-length", "transfer-encoding", "te",
+                                          "upgrade", "trailer", "expect", "accept-encoding",
+                                          "proxy-authorization", "proxy-connection"}
+                    or not re.fullmatch(r"[ -~]{0,80}", prefix)):
+                raise ValueError("network.credential 的名称、请求头或前缀无效")
     if "attribution" in manifest:
         attribution = manifest["attribution"]
         if (not https or not isinstance(attribution, dict) or attribution.keys() - {"label", "url"}
@@ -272,6 +435,51 @@ def check_network(manifest, capabilities):
 def valid_status_text(value):
     return (isinstance(value, str) and bool(value.strip()) and len(value) <= 80
             and not any(unicodedata.category(char) in {"Cc", "Cs"} for char in value))
+
+
+def check_settings_info(manifest, files):
+    if "settingsInfo" not in manifest:
+        return
+    sections = manifest["settingsInfo"]
+    if manifest["api"] != 2 or not isinstance(sections, list) or not 1 <= len(sections) <= 4:
+        raise ValueError("settingsInfo 需要 API 2，须声明 1 至 4 个只读区")
+
+    def valid_text(value, limit):
+        return (isinstance(value, str) and 0 < len(value) <= limit and value == value.strip()
+                and not any(unicodedata.category(char) in {"Cc", "Cs"} for char in value))
+
+    allowed_files = {WIRELESS_ENTRY} if manifest["id"] == WIRELESS_ID else set(manifest.get("data", []))
+    titles = set()
+    for section in sections:
+        required = {"title", "source", "labelField"}
+        if (not isinstance(section, dict) or not required <= section.keys()
+                or section.keys() - required - {"description", "collapsed", "valueFields", "separator"}):
+            raise ValueError("settingsInfo 含有无效区块")
+        title, source, label = section["title"], section["source"], section["labelField"]
+        fields, separator = section.get("valueFields", []), section.get("separator", " ")
+        if (not valid_text(title, 80) or title in titles or not valid_text(label, 64)
+                or "description" in section and not valid_text(section["description"], 240)
+                or type(section.get("collapsed", True)) is not bool
+                or not isinstance(fields, list) or len(fields) > 3
+                or any(not valid_text(field, 64) for field in fields) or len(fields) != len(set(fields))
+                or not isinstance(separator, str) or len(separator) > 8
+                or any(unicodedata.category(char) in {"Cc", "Cs"} for char in separator)):
+            raise ValueError("settingsInfo 的标题、说明、字段或分隔符无效")
+        titles.add(title)
+        if (not isinstance(source, dict) or source.keys() - {"file", "rows"}
+                or not isinstance(name := source.get("file"), str) or name not in allowed_files
+                or "rows" in source and not valid_text(source["rows"], 64)):
+            raise ValueError("settingsInfo 须引用已声明的包内数据文件和可选数组字段")
+        data = load_json(files[name], name)
+        if "rows" in source:
+            data = data.get(source["rows"]) if isinstance(data, dict) else None
+        if not isinstance(data, list) or len(data) > 256:
+            raise ValueError("settingsInfo 数据须为至多 256 行的数组")
+        for row in data:
+            if (not isinstance(row, dict) or not valid_text(row.get(label), 120)
+                    or any(not (valid_text(value := row.get(field), 120) or type(value) in (bool, int, float))
+                           for field in fields)):
+                raise ValueError("settingsInfo 的行数据字段无效")
 
 
 def check_navigation_icon(icon):
@@ -387,7 +595,7 @@ def check_status_layout(layout, capabilities):
 def check_script(manifest):
     owner = manifest.get("owner")
     if not isinstance(owner, str) or owner not in SCRIPT_OWNERS:
-        raise ValueError("集市支持待办、状态页和 AI 额度归属")
+        raise ValueError("集市支持待办、状态页、AI 额度、岛上显示、日历和无线设备归属")
     capabilities = manifest.get("capabilities")
     if not isinstance(capabilities, list) or any(
         not isinstance(name, str) or name not in SCRIPT_CAPABILITIES for name in capabilities
@@ -398,9 +606,24 @@ def check_script(manifest):
         raise ValueError("清单能力重复声明")
     if "quota.source" in names and owner != "quota":
         raise ValueError("quota.source 只适用于 AI 额度归属")
+    if "wireless.devices" in names and owner != "wireless":
+        raise ValueError("wireless.devices 只适用于无线设备来源归属")
+    if owner == "wireless" and names - {"wireless.devices", "timer", "settings", "storage"}:
+        raise ValueError("无线设备来源仅允许只读设备输出、定时、设置和存储")
+    if owner == "calendar" and names - {"calendar.marker", "timer", "settings", "storage",
+                                        "status.page", "status.canvas", "island.pinned"}:
+        raise ValueError("日历标注只支持日历、展示和本机设置能力")
     independent_page = owner == "status" and "status.page" in names
-    if "calendar.marker" in names and not independent_page:
-        raise ValueError("calendar.marker 只适用于声明了 status.page 的独立状态页插件")
+    christmas = "appearance.christmas" in names
+    if (christmas != (manifest.get("id") == "daozai.christmas-desktop")
+            or christmas and (not independent_page or manifest.get("permissions") != {})):
+        raise ValueError("圣诞桌面能力仅适用于官方圣诞桌面插件")
+    if owner == "pages" and names - {"island.pinned", "input.state", "settings", "timer", "storage"}:
+        raise ValueError("岛上显示插件只能声明常驻内容和对应的辅助能力")
+    if "input.state" in names and not (independent_page or owner == "pages" and "island.pinned" in names):
+        raise ValueError("input.state 需要岛上显示或独立状态页")
+    if "calendar.marker" in names and owner != "calendar" and not independent_page:
+        raise ValueError("calendar.marker 只适用于日历或声明了 status.page 的独立状态页插件")
     if "navigationIcon" in manifest:
         if not independent_page:
             raise ValueError("navigationIcon 只适用于声明了 status.page 的独立状态页插件")
@@ -415,9 +638,30 @@ def check_script(manifest):
         if ("status.page" not in names or not valid_status_text(suffix)
                 or not isinstance(title, str) or not title.endswith(suffix) or not title.removesuffix(suffix).strip()):
             raise ValueError("titleAccent 必须是状态页插件名称的一段非空末尾文字")
-    if (("events" in manifest) != ("event" in names)
-            or ("events" in manifest and manifest["events"] != ["focus.finished"])):
-        raise ValueError("声明 event 时须在 events 订阅一次 focus.finished")
+    events = manifest.get("events", [])
+    if (("events" in manifest) != ("event" in names) or "event" in names and (
+            not isinstance(events, list) or not events
+            or any(event not in ("focus.finished", "keyboard.key", "selection.triggered") for event in events)
+            or len(set(events)) != len(events))):
+        raise ValueError("声明 event 时须在 events 中订阅支持的事件，每种事件只能声明一次")
+    selection = "selection.triggered" in events
+    if selection != ("selection.read" in names) or selection and not independent_page:
+        raise ValueError("selection.read 须由独立状态页订阅 selection.triggered")
+    if "quota.read" in names and not independent_page:
+        raise ValueError("quota.read 仅适用于独立状态页")
+    if "apps.launch" in names and (not independent_page or "action" not in names):
+        raise ValueError("apps.launch 需要独立状态页和 action")
+    if "browser.open" in names and "action" not in names:
+        raise ValueError("browser.open 需要 action")
+    keyboard = "keyboard.key" in events
+    if keyboard != ("navigation.goto" in names) or keyboard != ("keyboardKeys" in manifest):
+        raise ValueError("键盘切页须同时声明 keyboard.key、navigation.goto 和 keyboardKeys")
+    if keyboard:
+        keys = manifest["keyboardKeys"]
+        if (not independent_page or not isinstance(keys, list) or not 1 <= len(keys) <= 10
+                or any(not isinstance(key, str) or not re.fullmatch(r"[0-9]", key) for key in keys)
+                or len(set(keys)) != len(keys)):
+            raise ValueError("navigation.goto 仅适用于独立状态页，keyboardKeys 必须列出不重复的数字键")
     if "timezones" in manifest and type(manifest["timezones"]) is not bool:
         raise ValueError("timezones 必须为布尔值")
     if "minRefreshSeconds" in manifest:
@@ -516,7 +760,7 @@ def read_plugin(repo, commit, plugin_id):
         value = manifest.get(field)
         if not isinstance(value, str) or not value.strip() or len(value) > 80:
             raise ValueError(f"清单 {field} 必须为 1 至 80 字符的非空名称")
-    required = {"api": 1, "cover": "cover.png"}
+    required = {"cover": "cover.png"}
     is_material = manifest.get("runtime") == "material"
     if plugin_id == WIRELESS_ID:
         entry = WIRELESS_ENTRY
@@ -525,6 +769,11 @@ def read_plugin(repo, commit, plugin_id):
     elif manifest.get("runtime") == "assets" and manifest.get("owner") == "mail":
         entry = MAIL_VIEW_ENTRY
         required.update(runtime="assets", owner="mail", entry=entry, dataVersion=1)
+    elif manifest.get("runtime") == "assets" and manifest.get("owner") == "appearance":
+        entry = manifest.get("entry")
+        if not isinstance(entry, str) or entry not in APPEARANCE:
+            raise ValueError("外观资源入口须为 body.json 或 lyrics.json")
+        required.update(dataVersion=1, settings=[], capabilities=[APPEARANCE[entry]])
     elif manifest.get("runtime") == "assets":
         entry = "shortcuts.json"
         required.update(runtime="assets", owner="pages", entry=entry, dataVersion=1,
@@ -537,18 +786,27 @@ def read_plugin(repo, commit, plugin_id):
     else:
         entry = "main.js"
         required.update(runtime="js", entry=entry)
+    settings_info_supported = entry in {"main.js", WIRELESS_ENTRY}
+    api = manifest.get("api")
+    if type(api) is not int or api not in ((1, 2) if settings_info_supported else (1,)):
+        raise ValueError(f"清单 api 与 {entry} 对应的插件格式不符")
+    if "settingsInfo" in manifest and not settings_info_supported:
+        raise ValueError("settingsInfo 只适用于脚本插件和无线设备兼容包")
     if entry != "main.js":
         if "navigationIcon" in manifest:
             raise ValueError("navigationIcon 只适用于声明了 status.page 的独立状态页插件")
         if not is_material:
             required["permissions"] = {}
-        if {"statusLayout", "titleAccent", "network", "data", "timezones", "minRefreshSeconds", "attribution", "events"} & manifest.keys():
+        if {"statusLayout", "titleAccent", "network", "data", "timezones", "minRefreshSeconds", "attribution",
+            "events", "keyboardKeys", "loopbackDefaultUrl", "writeSources", "loopbackBearer"} & manifest.keys():
             raise ValueError("资源包不能声明脚本清单字段")
     for key, value in required.items():
         if type(manifest.get(key)) is not type(value) or manifest[key] != value:
             raise ValueError(f"清单 {key} 与 {entry} 对应的插件格式不符")
     if entry == MAIL_VIEW_ENTRY:
         files[entry] = read(entry, 4 * 1024)
+    elif entry in APPEARANCE:
+        files[entry] = read(entry, 8 * 1024)
     else:
         files[entry] = read(entry, MATERIAL_LIMIT if is_material else PACKAGE_FILES[entry])
     allowed = set(files) | OPTIONAL_FILES
@@ -558,6 +816,11 @@ def read_plugin(repo, commit, plugin_id):
         check_wireless(files[entry], manifest)
     elif entry == MAIL_VIEW_ENTRY:
         check_mail_view(files[entry], manifest)
+    elif entry == "body.json":
+        check_pet_body(files[entry], read, files)
+        allowed.update(files)
+    elif entry == "lyrics.json":
+        check_lyrics(files[entry])
     elif is_material:
         check_material(manifest, files[entry])
     else:
@@ -575,7 +838,7 @@ def read_plugin(repo, commit, plugin_id):
             load_json(contents, name)
             files[name] = contents
         allowed.update(data)
-        if "status.canvas" in manifest["capabilities"]:
+        if "status.canvas" in manifest["capabilities"] or manifest["owner"] == "pages":
             images = [name for name in entries if name != "cover.png" and not is_dev_file(name)
                       and name.lower().endswith((".png", ".svg"))]
             if any(not valid_package_path(name) for name in images):
@@ -585,6 +848,7 @@ def read_plugin(repo, commit, plugin_id):
             for name in images:
                 files[name] = read(name, IMAGE_TOTAL_LIMIT)
             allowed.update(images)
+    check_settings_info(manifest, files)
     for name, (_, size) in entries.items():
         if is_dev_file(name):
             continue

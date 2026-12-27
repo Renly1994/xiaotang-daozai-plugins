@@ -1,0 +1,22 @@
+{
+  "settings": {
+    "com1": "yuantong",
+    "nu1": "YT9012345678901",
+    "note1": "吹风机",
+    "com2": "yuantong",
+    "nu2": "输入运单号",
+    "note2": "备注（可选）",
+    "com3": "yuantong",
+    "nu3": "输入运单号",
+    "note3": "备注（可选）"
+  },
+  "sources": {
+    "p1": {
+      "status": "ready",
+      "text": "{\"message\":\"ok\",\"nu\":\"YT9012345678901\",\"ischeck\":\"1\",\"com\":\"yuantong\",\"status\":\"200\",\"condition\":\"F00\",\"state\":\"5\",\"data\":[{\"time\":\"2026-12-14 09:20:11\",\"context\":\"派送中，快递员正在为您派送\",\"ftime\":\"2026-12-14 09:20:11\"},{\"time\":\"2026-12-13 18:02:40\",\"context\":\"到达【南京转运中心】\",\"ftime\":\"2026-12-13 18:02:40\"},{\"time\":\"2026-12-13 08:15:02\",\"context\":\"已从【杭州转运中心】发出\",\"ftime\":\"2026-12-13 08:15:02\"}]}"
+    },
+    "p2": { "status": "unconfigured" },
+    "p3": { "status": "unconfigured" }
+  },
+  "storage": null
+}

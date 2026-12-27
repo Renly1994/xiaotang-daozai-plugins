@@ -1,0 +1,124 @@
+{
+  "id": "sciall.paibanrili",
+  "name": "排班日历",
+  "titleAccent": "日历",
+  "author": "scial",
+  "version": "1.0.0",
+  "api": 1,
+  "runtime": "js",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "status",
+  "capabilities": [
+    "settings",
+    "status.page",
+    "storage",
+    "timer"
+  ],
+  "dataVersion": 1,
+  "permissions": {},
+  "refreshSeconds": 300,
+  "navigationIcon": {
+    "path": "M5 6.5 H19 Q20.5 6.5 20.5 8 V19 Q20.5 20.5 19 20.5 H5 Q3.5 20.5 3.5 19 V8 Q3.5 6.5 5 6.5 Z M7.5 4 V8 M16.5 4 V8 M3.5 10.5 H20.5 M8 14 H10.5 M13.5 14 H16 M8 17 H10.5",
+    "background": "#4C7DF0"
+  },
+  "statusLayout": {
+    "components": [
+      { "type": "state" },
+      { "type": "summary" },
+      { "type": "metrics", "columns": 1 },
+      { "type": "list" },
+      { "type": "text" },
+      { "type": "badge" }
+    ],
+    "style": {
+      "accent": "#4C7DF0",
+      "density": "comfortable",
+      "surface": "card",
+      "emphasis": "strong",
+      "icon": "calendar"
+    }
+  },
+  "settings": [
+    {
+      "key": "start_date",
+      "label": "循环起始日期（从这一天开始第 1 个班次；之前显示尚未开始）",
+      "type": "date",
+      "default": "2026-12-01"
+    },
+    {
+      "key": "shifts",
+      "label": "循环班次（名称须互不相同；名称、连续天数、起止时间、颜色）",
+      "type": "list",
+      "default": "[{\"name\":\"白班\",\"days\":\"2\",\"start\":\"08:00\",\"end\":\"20:00\",\"color\":\"blue\"},{\"name\":\"夜班\",\"days\":\"2\",\"start\":\"20:00\",\"end\":\"08:00\",\"color\":\"purple\"},{\"name\":\"休息\",\"days\":\"2\",\"start\":\"00:00\",\"end\":\"00:00\",\"color\":\"green\"}]",
+      "maxItems": 20,
+      "item": [
+        {
+          "key": "name",
+          "label": "班次名称（须互不相同）",
+          "type": "text",
+          "default": "白班"
+        },
+        {
+          "key": "days",
+          "label": "连续天数",
+          "type": "number",
+          "default": "2",
+          "min": 1,
+          "max": 60,
+          "step": 1,
+          "unit": "天"
+        },
+        {
+          "key": "start",
+          "label": "开始时间",
+          "type": "time",
+          "default": "08:00"
+        },
+        {
+          "key": "end",
+          "label": "结束时间（早于开始时间算次日）",
+          "type": "time",
+          "default": "20:00"
+        },
+        {
+          "key": "color",
+          "label": "标识颜色",
+          "type": "color",
+          "default": "blue"
+        }
+      ]
+    },
+    {
+      "key": "overrides",
+      "label": "临时调班（指定某天的班次名称；同日多条以最后一条为准）",
+      "type": "list",
+      "default": "[]",
+      "maxItems": 20,
+      "item": [
+        {
+          "key": "date",
+          "label": "日期",
+          "type": "date",
+          "default": "2026-12-25"
+        },
+        {
+          "key": "name",
+          "label": "当天班次名称",
+          "type": "text",
+          "default": "主班"
+        }
+      ]
+    },
+    {
+      "key": "show_days",
+      "label": "近期排班显示天数",
+      "type": "number",
+      "default": "7",
+      "min": 3,
+      "max": 8,
+      "step": 1,
+      "unit": "天"
+    }
+  ]
+}

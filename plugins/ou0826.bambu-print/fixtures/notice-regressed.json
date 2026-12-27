@@ -1,0 +1,21 @@
+{
+  "now": 1795501205000,
+  "sources": {
+    "bridge": {
+      "status": "ready",
+      "text": "{\"api\": 1, \"source\": \"bambumon\", \"updated\": 1795501190, \"age\": 10, \"printer\": {\"name\": \"A1 mini\", \"model\": \"A1 mini\"}, \"status\": {\"online\": true, \"gcode_state\": \"FINISH\", \"state_text\": \"已完成\", \"stage_text\": \"\", \"percent\": 100, \"remaining\": 0, \"layer\": 320, \"total_layer\": 320, \"file\": \"old.3mf\", \"nozzle\": 45.0, \"nozzle_target\": 0, \"bed\": 35.0, \"bed_target\": 0, \"hms\": [], \"print_error\": 0, \"ams_text\": \"空闲\"}}"
+    }
+  },
+  "storage": {
+    "last": {
+      "label": "打印中 · new.3mf",
+      "detail": "2/640 层",
+      "layer": "2/640 层",
+      "temps": "喷嘴 215 °C · 热床 60 °C",
+      "percent": 5,
+      "model": "A1 mini",
+      "state": "running",
+      "at": 1795501200
+    }
+  }
+}
