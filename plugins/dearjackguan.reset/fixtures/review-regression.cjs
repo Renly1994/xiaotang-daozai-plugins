@@ -149,5 +149,26 @@ test("legacy stored prose removed on offline historical view",()=>{
   legacy.records.codex.event.presentation.audienceZh="THIRD_PARTY_SENTINEL_LEGACY_SCOPE";
   const r=refresh({codex:{status:"offline"}},legacy);noCurrent(r);assert.ok(!txt(r).includes("THIRD_PARTY_SENTINEL"));
 });
+for(const background of ["transparent","black"]){
+  test(background+" theme survives navigation, refresh and first-load failure",()=>{
+    const check=out=>{
+      const {nodes}=out.canvas;
+      const boxes=nodes.filter(n=>n.rect&&!n.hit);
+      assert.ok(boxes.length>=3);
+      for(const n of boxes)assert.equal(n.fill,background==="black"?"#000000":"#00000000");
+      for(const n of nodes.filter(n=>n.text))assert.equal(n.fill==="#000000",background==="transparent");
+      for(const n of nodes.filter(n=>n.hit))assert.equal(n.fill,"#FFFFFF00");
+    };
+    const input={now,settings:{background},sources:initialSources};
+    let out=context.refresh({...input,storage:good.storage});
+    check(out);
+    for(const key of ["claude","antigravity","codex"]){
+      out=context.action({...input,storage:out.storage,action:{id:"tab_"+key}});
+      assert.equal(out.storage.selected,key);
+      check(out);
+    }
+    check(context.refresh({...input,sources:{codex:{status:"offline"}}}));
+  });
+}
 console.log(count+" review regression cases passed");
 if(process.argv.includes("--cover-json"))fs.writeFileSync(path.join(__dirname,"cover-canvas.json"),JSON.stringify(good.canvas));

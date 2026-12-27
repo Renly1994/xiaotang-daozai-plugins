@@ -2,13 +2,14 @@
   "id": "dearjackguan.reset",
   "name": "重置预告",
   "author": "dearjackguan",
-  "version": "1.1.3",
+  "version": "1.2.2",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",
   "cover": "cover.png",
   "owner": "status",
   "capabilities": [
+    "settings",
     "status.page",
     "status.canvas",
     "action",
@@ -30,7 +31,18 @@
     "minRefreshSeconds": 600
   },
   "refreshSeconds": 600,
-  "settings": [],
+  "settings": [
+    {
+      "key": "background",
+      "label": "背景（选好后点击下方「保存设置」）",
+      "type": "choice",
+      "default": "black",
+      "choices": [
+        { "value": "transparent", "label": "透明 · 黑字" },
+        { "value": "black", "label": "黑色 · 浅字" }
+      ]
+    }
+  ],
   "statusLayout": {
     "components": [
       {

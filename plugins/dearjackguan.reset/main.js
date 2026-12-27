@@ -10,8 +10,17 @@ const AUTHORS = {
   lydiahallie: "Lydia"
 };
 const COLORS = {
-  bg:"#1B2326", edge:"#374346", subtle:"#334043", ink:"#EFF4F3", text:"#C5D1D4",
-  muted:"#ABBBC0", sea:"#7ED4B4", amber:"#E8C16C", orange:"#F58061", link:"#1CDEDF"
+  ink:"#EFF4F3", text:"#C5D1D4",
+  muted:"#ABBBC0", sea:"#7ED4B4", amber:"#E8C16C", orange:"#F58061"
+};
+const BLACK = "#000000";
+const BLACK_THEME = {
+  background:BLACK, edge:"#FFFFFF38", rule:"#FFFFFF2B",
+  hover:"#FFFFFF12", active:COLORS.sea, link:"#1CDEDF"
+};
+const TRANSPARENT_THEME = {
+  background:"#00000000", edge:"#00000052", rule:"#0000003D",
+  hover:"#00000012", active:BLACK, link:BLACK
 };
 const W = 387, H = 349, TOP = 39, BOTTOM = 277, STATS = 283;
 const DAY = 86400000;
@@ -64,35 +73,6 @@ function monitoring(view, now) {
   const ok=age<MAX_AGE && view.monitor==="healthy";
   const label=age>=MAX_AGE?"数据较旧":ok?"监控正常":view.monitor==="delayed"?"更新延迟":"监控待确认";
   return {ok,label,checked,when:stamp(checked)};
-}
-function text(nodes, value, x, y, size, width, color=COLORS.text, weight=400, lines=1, align="left") {
-  if (value) nodes.push({text:String(value),at:[x,y],size,fill:color,max_width:width,weight,lines,align});
-}
-function box(nodes, rect, r, fill, edge) {
-  nodes.push({rect,r,fill,...(edge ? {stroke:edge,width:0.65} : {})});
-}
-function rule(nodes, x1,y1,x2,y2,stroke=COLORS.subtle) {
-  nodes.push({line:[x1,y1,x2,y2],width:0.65,stroke});
-}
-function touch(nodes, rect, hit, hint) {
-  nodes.push({rect,r:5,fill:"#FFFFFF00",hit,hover:{fill:"#FFFFFF12",hint}});
-}
-function tabBar(nodes, selected, issues) {
-  box(nodes,[0.5,0.5,386,32],16,COLORS.bg,COLORS.edge);
-  let x=3;
-  for (const p of PRODUCTS) {
-    const active=p===selected;
-    if(active) box(nodes,[x,3,p.width,27],13.5,"#2D3C40","#425256");
-    text(nodes,p.name,x+p.width/2,22,14.2,p.width-3,active?COLORS.ink:"#BAC6C9",active?700:500,1,"center");
-    const issue=issues[p.key];
-    if(issue)nodes.push({circle:[x+p.width-10,16.5,3],fill:COLORS.orange});
-    if(!active) nodes.push({rect:[x,2,p.width,29],r:14,fill:"#FFFFFF00",hit:{action:"tab_"+p.key},hover:{fill:"#FFFFFF12",hint:issue?p.name+" · "+issue:"查看 "+p.name}});
-    x+=p.width;
-  }
-}
-function statusDot(nodes,value,y,tone) {
-  nodes.push({circle:[14,y-4,6],fill:tone+"25"},{circle:[14,y-4,2.7],fill:tone});
-  text(nodes,value,24,y,11.9,164,tone,500);
 }
 const isPending = e => e.status==="announced" && e.presentation?.status!=="likely_completed";
 const cardEvent = e => e.type==="reset_credit";
@@ -269,114 +249,147 @@ function eventDate(e,historical=false) {
   const label=historical&&/^\d{4}-\d\d-\d\d/.test(date)?date.slice(0,10):md(date);
   return label+(inferred?" 推算":e.confirmationBasis==="receipt_review"?" 已核实":" 确认");
 }
-function scopeBlock(nodes,e,y,rows) {
-  text(nodes,"适用条件见原帖或 AIHOT",11,y,11.8,176,COLORS.text,400,rows);
-}
-function announcement(nodes,v,p,now,historyLabel) {
-  const e=v.event, x=11, w=176;
-  if(!e) {
-    statusDot(nodes,historyLabel||"暂无新的待生效预告",119,historyLabel?COLORS.orange:COLORS.sea);
-    text(nodes,"暂无重置记录",x,151,17,w,COLORS.ink,700);
-    text(nodes,"按北京时间显示公告。",x,182,12,w,COLORS.muted);
-    return;
+function render(input,actionId) {
+  const blackBackground=input.settings?.background!=="transparent";
+  const theme=blackBackground?BLACK_THEME:TRANSPARENT_THEME;
+
+  function text(nodes, value, x, y, size, width, color=COLORS.text, weight=400, lines=1, align="left") {
+    if (value) nodes.push({text:String(value),at:[x,y],size,fill:blackBackground?color:BLACK,max_width:width,weight,lines,align});
   }
-  if(isPending(e)) {
-    const handle=e.posts?.[0]?.author;
-    const person=Object.hasOwn(AUTHORS,handle)?AUTHORS[handle]:"";
-    const tone=COLORS.orange;
-    statusDot(nodes,historyLabel||(cardEvent(e)?"重置卡":"额度重置")+(person?" · "+person+" 已宣布":" · 已宣布"),63,tone);
-    text(nodes,eventTitle(e,!!historyLabel),x,87,15.8,w,COLORS.ink,700);
-    const window=windowLabel(e.estimate,now,!!historyLabel);
-    const estimate=window ? (historyLabel?"原预计 ":"预计 ")+window : "暂未公布具体时间";
-    const multiline=estimate.length>20;
-    text(nodes,estimate,x,110,multiline?13.5:15.5,w,COLORS.amber,700,multiline?2:1);
-    const through=Date.parse(e.estimate?.through);
-    const late=Number.isFinite(through) && now>through;
-    const mins=late?Math.floor((now-through)/60000):0;
-    const note=historyLabel ? "这是上次公告的北京时间。最新进度请查看原站。" :
-      late ? "已超过预计时间 "+Math.floor(mins/60)+" 小时 "+mins%60+" 分，仍在等待确认。" :
-      e.presentation?.status==="in_progress" ? "已开始分批下发，实际到账时间因账号而异。" :
-      "预计时间为北京时间，实际到账以账号用量为准。";
-    text(nodes,note,x,multiline?148:134,11.8,w,COLORS.text,400,3);
-    rule(nodes,x,189,x+w,189);
-    scopeBlock(nodes,e,207,2);
-    const next=!historyLabel && v.nextDate ? md(v.nextDate) : "";
-    text(nodes,next ? "下一次预计  "+next : "以 "+p.name+" 中的实际用量为准。",x,248,11.8,w,next?COLORS.amber:COLORS.muted,500,2);
-  } else {
-    const est=e.presentation?.status==="likely_completed";
-    const y=86;
-    statusDot(nodes,historyLabel||(est?"按公告时间推算":"暂无新的待生效预告"),y,historyLabel?COLORS.orange:est?COLORS.amber:COLORS.sea);
-    text(nodes,eventTitle(e),x,y+29,17,w,COLORS.ink,700);
-    text(nodes,eventDate(e,!!historyLabel),x,y+54,historyLabel?14.5:17.2,w,COLORS.ink,700);
-    scopeBlock(nodes,e,y+79,3);
-    rule(nodes,x,205,x+w,205);
-    const note=est ? "尚无确认帖，实际情况请查看账号用量。" :
-      cardEvent(e)?"发卡与直接重置分开统计。使用条件及有效期见原帖。" :
-      e.confirmationBasis==="receipt_review"?"已核实部分账户到账。请以你账户里的用量为准。" :
-      "确认帖时间不代表精确到账时间。下一次重置尚未公布。";
-    text(nodes,note,x,225,11.6,w,COLORS.muted,400,3);
+  function box(nodes, rect, r, edge=theme.edge) {
+    nodes.push({rect,r,fill:theme.background,stroke:edge,width:0.65});
   }
-}
-function article(nodes,e,p) {
-  const post=e?.posts?.[0];
-  box(nodes,[194.5,46.5,185,223],6,COLORS.bg,COLORS.edge);
-  if(!post) {
-    text(nodes,e?"暂无对应原帖":"暂无公开公告",206,123,14.5,162,COLORS.ink,700);
-    text(nodes,e?.confirmationBasis==="receipt_review"?"这条记录来自账户到账核实。":"可在 AIHOT 查看重置监控。",206,150,12,162,COLORS.text,400,3);
-  } else {
-    const x=204,author=Object.hasOwn(AUTHORS,post.author)?AUTHORS[post.author]:limit(post.author,24);
-    // 自制文字头像，不随包分发第三方人物照片或商标。
-    const letter=(author||"X").slice(0,1).toUpperCase();
-    box(nodes,[x,54,24,24],12,"#40575A",COLORS.edge);
-    text(nodes,letter,x+12,70.5,14,22,COLORS.ink,700,1,"center");
-    text(nodes,author||"原帖作者",x+29,64,12.3,141,COLORS.ink,700);
-    if(post.author)text(nodes,"@"+limit(post.author,20),x+29,77,10.9,141,COLORS.muted);
-    text(nodes,"公告原帖",x,113,16,167,COLORS.ink,700);
-    text(nodes,"仅显示公告的来源、时间与事实数据。完整内容和适用条件请查看原帖。",x,140,12.8,167,COLORS.text,400,4);
-    const posted=stamp(post.publishedAt);
-    if(posted)text(nodes,"发布 "+posted,x,204,11.3,167,COLORS.muted);
-    if(validLink(post.url)) {
-      text(nodes,"在 X 查看原帖 ↗",x,235,12.5,167,COLORS.link,500);
-      touch(nodes,[200,217,175,25],{open:post.url},"查看 X 原帖");
+  function rule(nodes, x1,y1,x2,y2,stroke=theme.rule) {
+    nodes.push({line:[x1,y1,x2,y2],width:0.65,stroke});
+  }
+  function touch(nodes, rect, hit, hint) {
+    nodes.push({rect,r:5,fill:"#FFFFFF00",hit,hover:{fill:theme.hover,hint}});
+  }
+  function tabBar(nodes, selected, issues) {
+    box(nodes,[0.5,0.5,386,32],16);
+    let x=3;
+    for (const p of PRODUCTS) {
+      const active=p===selected;
+      if(active) box(nodes,[x,3,p.width,27],13.5,theme.active);
+      text(nodes,p.name,x+p.width/2,22,14.2,p.width-3,active?theme.active:"#BAC6C9",active?700:500,1,"center");
+      const issue=issues[p.key];
+      if(issue)nodes.push({circle:[x+p.width-10,16.5,3],fill:COLORS.orange});
+      if(!active) nodes.push({rect:[x,2,p.width,29],r:14,fill:"#FFFFFF00",hit:{action:"tab_"+p.key},hover:{fill:theme.hover,hint:issue?p.name+" · "+issue:"查看 "+p.name}});
+      x+=p.width;
     }
   }
-  text(nodes,"查看 AIHOT 记录 ↗",204,260,11.8,167,COLORS.link,500);
-  touch(nodes,[200,243,175,24],{open:linkFor(p)},"查看重置监控");
-}
+  function statusDot(nodes,value,y,tone) {
+    nodes.push({circle:[14,y-4,6],fill:tone+"25"},{circle:[14,y-4,2.7],fill:tone});
+    text(nodes,value,24,y,11.9,164,tone,500);
+  }
+  function scopeBlock(nodes,e,y,rows) {
+    text(nodes,"适用条件见原帖或 AIHOT",11,y,11.8,176,COLORS.text,400,rows);
+  }
+  function announcement(nodes,v,p,now,historyLabel) {
+    const e=v.event, x=11, w=176;
+    if(!e) {
+      statusDot(nodes,historyLabel||"暂无新的待生效预告",119,historyLabel?COLORS.orange:COLORS.sea);
+      text(nodes,"暂无重置记录",x,151,17,w,COLORS.ink,700);
+      text(nodes,"按北京时间显示公告。",x,182,12,w,COLORS.muted);
+      return;
+    }
+    if(isPending(e)) {
+      const handle=e.posts?.[0]?.author;
+      const person=Object.hasOwn(AUTHORS,handle)?AUTHORS[handle]:"";
+      const tone=COLORS.orange;
+      statusDot(nodes,historyLabel||(cardEvent(e)?"重置卡":"额度重置")+(person?" · "+person+" 已宣布":" · 已宣布"),63,tone);
+      text(nodes,eventTitle(e,!!historyLabel),x,87,15.8,w,COLORS.ink,700);
+      const window=windowLabel(e.estimate,now,!!historyLabel);
+      const estimate=window ? (historyLabel?"原预计 ":"预计 ")+window : "暂未公布具体时间";
+      const multiline=estimate.length>20;
+      text(nodes,estimate,x,110,multiline?13.5:15.5,w,COLORS.amber,700,multiline?2:1);
+      const through=Date.parse(e.estimate?.through);
+      const late=Number.isFinite(through) && now>through;
+      const mins=late?Math.floor((now-through)/60000):0;
+      const note=historyLabel ? "这是上次公告的北京时间。最新进度请查看原站。" :
+        late ? "已超过预计时间 "+Math.floor(mins/60)+" 小时 "+mins%60+" 分，仍在等待确认。" :
+        e.presentation?.status==="in_progress" ? "已开始分批下发，实际到账时间因账号而异。" :
+        "预计时间为北京时间，实际到账以账号用量为准。";
+      text(nodes,note,x,multiline?148:134,11.8,w,COLORS.text,400,3);
+      rule(nodes,x,189,x+w,189);
+      scopeBlock(nodes,e,207,2);
+      const next=!historyLabel && v.nextDate ? md(v.nextDate) : "";
+      text(nodes,next ? "下一次预计  "+next : "以 "+p.name+" 中的实际用量为准。",x,248,11.8,w,next?COLORS.amber:COLORS.muted,500,2);
+    } else {
+      const est=e.presentation?.status==="likely_completed";
+      const y=86;
+      statusDot(nodes,historyLabel||(est?"按公告时间推算":"暂无新的待生效预告"),y,historyLabel?COLORS.orange:est?COLORS.amber:COLORS.sea);
+      text(nodes,eventTitle(e),x,y+29,17,w,COLORS.ink,700);
+      text(nodes,eventDate(e,!!historyLabel),x,y+54,historyLabel?14.5:17.2,w,COLORS.ink,700);
+      scopeBlock(nodes,e,y+79,3);
+      rule(nodes,x,205,x+w,205);
+      const note=est ? "尚无确认帖，实际情况请查看账号用量。" :
+        cardEvent(e)?"发卡与直接重置分开统计。使用条件及有效期见原帖。" :
+        e.confirmationBasis==="receipt_review"?"已核实部分账户到账。请以你账户里的用量为准。" :
+        "确认帖时间不代表精确到账时间。下一次重置尚未公布。";
+      text(nodes,note,x,225,11.6,w,COLORS.muted,400,3);
+    }
+  }
+  function article(nodes,e,p) {
+    const post=e?.posts?.[0];
+    box(nodes,[194.5,46.5,185,223],6);
+    if(!post) {
+      text(nodes,e?"暂无对应原帖":"暂无公开公告",206,123,14.5,162,COLORS.ink,700);
+      text(nodes,e?.confirmationBasis==="receipt_review"?"这条记录来自账户到账核实。":"可在 AIHOT 查看重置监控。",206,150,12,162,COLORS.text,400,3);
+    } else {
+      const x=204,author=Object.hasOwn(AUTHORS,post.author)?AUTHORS[post.author]:limit(post.author,24);
+      // 自制文字头像，不随包分发第三方人物照片或商标。
+      const letter=(author||"X").slice(0,1).toUpperCase();
+      box(nodes,[x,54,24,24],12);
+      text(nodes,letter,x+12,70.5,14,22,COLORS.ink,700,1,"center");
+      text(nodes,author||"原帖作者",x+29,64,12.3,141,COLORS.ink,700);
+      if(post.author)text(nodes,"@"+limit(post.author,20),x+29,77,10.9,141,COLORS.muted);
+      text(nodes,"公告原帖",x,113,16,167,COLORS.ink,700);
+      text(nodes,"仅显示公告的来源、时间与事实数据。完整内容和适用条件请查看原帖。",x,140,12.8,167,COLORS.text,400,4);
+      const posted=stamp(post.publishedAt);
+      if(posted)text(nodes,"发布 "+posted,x,204,11.3,167,COLORS.muted);
+      if(validLink(post.url)) {
+        text(nodes,"在 X 查看原帖 ↗",x,235,12.5,167,theme.link,500);
+        touch(nodes,[200,217,175,25],{open:post.url},"查看 X 原帖");
+      }
+    }
+    text(nodes,"查看 AIHOT 记录 ↗",204,260,11.8,167,theme.link,500);
+    touch(nodes,[200,243,175,24],{open:linkFor(p)},"查看重置监控");
+  }
 
-function stats(nodes,view,product,monitor) {
-  const s=view.stats;
-  const period="近90天";
-  const metrics=[[period+"额度重置",s.resets+" 次"]];
-  if(product.credits || s.credits)metrics.push([period+"发重置卡",s.credits+" 次"]);
-  metrics.push(["通常间隔",s.interval==null?"—":s.interval===0?"同日":s.interval+" 天"],["上次额度重置",md(s.last)]);
-  box(nodes,[0.5,STATS,386,49],6,COLORS.bg,COLORS.edge);
-  const w=386/metrics.length;
-  metrics.forEach(([key,value],i)=>{
-    const x=0.5+i*w, pad=metrics.length===4?5:9;
-    if(i)rule(nodes,x,STATS+1,x,STATS+48);
-    text(nodes,key,x+pad,STATS+16,11.5,w-pad*2+1,COLORS.text);
-    text(nodes,value,x+pad,STATS+40,17.5,w-pad*2+1,COLORS.ink,700);
-  });
-  text(nodes,s.estimated?"AIHOT · 含推算记录 ↗":"AIHOT · 重置监控 ↗",2,345,10.7,169,COLORS.link);
-  text(nodes,monitor.label+(monitor.when?" · "+monitor.when:""),385,345,10.6,206,monitor.ok?COLORS.muted:COLORS.orange,400,1,"right");
-  touch(nodes,[0,332,387,17],{open:linkFor(product)},monitor.detail||"打开 "+product.name+" 重置监控");
-  return metrics.map(([label,value])=>({label,value}));
-}
-function problem(product,reason,detail,now,waiting,storage) {
-  const nodes=[];
-  tabBar(nodes,product,storage.issues);
-  box(nodes,[0.5,TOP,386,142],9,COLORS.bg,COLORS.edge);
-  text(nodes,product.name+" · "+reason,15,76,15,357,waiting?COLORS.amber:COLORS.orange,700);
-  text(nodes,detail,15,103,12.4,358,COLORS.text,400,3);
-  text(nodes,"在 AIHOT 查看来源 ↗",15,161,12.5,358,COLORS.link);
-  touch(nodes,[10,142,220,27],{open:linkFor(product)},"在 AIHOT 查看");
-  const checked=sourceTime(storage.checks?.[product.key]);
-  return {status:{state:waiting?"running":"error",label:product.name,alert:reason,
-    ...(checked<=now?{observed_at:Math.floor(checked/1000)}:{})},
-    canvas:{height:182,nodes},storage:{...storage,selected:product.key,mode:"side"}};
-}
-function render(input,actionId) {
+  function stats(nodes,view,product,monitor) {
+    const s=view.stats;
+    const period="近90天";
+    const metrics=[[period+"额度重置",s.resets+" 次"]];
+    if(product.credits || s.credits)metrics.push([period+"发重置卡",s.credits+" 次"]);
+    metrics.push(["通常间隔",s.interval==null?"—":s.interval===0?"同日":s.interval+" 天"],["上次额度重置",md(s.last)]);
+    box(nodes,[0.5,STATS,386,49],6);
+    const w=386/metrics.length;
+    metrics.forEach(([key,value],i)=>{
+      const x=0.5+i*w, pad=metrics.length===4?5:9;
+      if(i)rule(nodes,x,STATS+1,x,STATS+48);
+      text(nodes,key,x+pad,STATS+16,11.5,w-pad*2+1,COLORS.text);
+      text(nodes,value,x+pad,STATS+40,17.5,w-pad*2+1,COLORS.ink,700);
+    });
+    text(nodes,s.estimated?"AIHOT · 含推算记录 ↗":"AIHOT · 重置监控 ↗",2,345,10.7,169,theme.link);
+    text(nodes,monitor.label+(monitor.when?" · "+monitor.when:""),385,345,10.6,206,monitor.ok?COLORS.muted:COLORS.orange,400,1,"right");
+    touch(nodes,[0,332,387,17],{open:linkFor(product)},monitor.detail||"打开 "+product.name+" 重置监控");
+    return metrics.map(([label,value])=>({label,value}));
+  }
+  function problem(product,reason,detail,now,waiting,storage) {
+    const nodes=[];
+    tabBar(nodes,product,storage.issues);
+    box(nodes,[0.5,TOP,386,142],9);
+    text(nodes,product.name+" · "+reason,15,76,15,357,waiting?COLORS.amber:COLORS.orange,700);
+    text(nodes,detail,15,103,12.4,358,COLORS.text,400,3);
+    text(nodes,"在 AIHOT 查看来源 ↗",15,161,12.5,358,theme.link);
+    touch(nodes,[10,142,220,27],{open:linkFor(product)},"在 AIHOT 查看");
+    const checked=sourceTime(storage.checks?.[product.key]);
+    return {status:{state:waiting?"running":"error",label:product.name,alert:reason,
+      ...(checked<=now?{observed_at:Math.floor(checked/1000)}:{})},
+      canvas:{height:182,nodes},storage:{...storage,selected:product.key,mode:"side"}};
+  }
+
   const now=input.now??Date.now(), state=input.storage||{};
   const requested=PRODUCTS.find(p=>actionId==="tab_"+p.key);
   const p=requested||PRODUCTS.find(p=>p.key===state.selected)||PRODUCTS[0];
@@ -395,7 +408,7 @@ function render(input,actionId) {
   const nodes=[];
   tabBar(nodes,p,storage.issues);
   const pending=event && isPending(event);
-  box(nodes,[0.5,TOP,386,BOTTOM-TOP],8,{linear:[[0,TOP],[306,BOTTOM]],stops:[[0,pending?"#2D2726":"#203031"],[0.55,"#1D272A"],[1,COLORS.bg]]},COLORS.edge);
+  box(nodes,[0.5,TOP,386,BOTTOM-TOP],8);
   announcement(nodes,v,p,now,historyLabel);
   article(nodes,event,p);
   const metrics=stats(nodes,v,p,monitor);
