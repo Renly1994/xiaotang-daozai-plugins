@@ -1767,14 +1767,14 @@ function buildMainCanvas(storage, settings, calCtx, todayIso, nowMs, justLocked,
                 text: subLabel,
                 at: [cx, round1(cyTop + cellH * 0.83)],
                 size: isLunarSub ? round1(subSize - 0.5) : subSize,
-                weight: isLunarSub ? 500 : 700,
                 align: "center",
                 fill: item.inHighlight ? accent.sub : (monthTag ? COLOR_WARN : "$muted")
             };
+            if (!isLunarSub) subNode.weight = 700;
             if (!item.inMonth && !monthTag && !item.inHighlight) {
                 subNode.opacity = isLunarSub ? 0.34 : 0.42;
             } else if (isLunarSub && !item.inHighlight) {
-                subNode.opacity = 0.78;
+                subNode.opacity = 0.76;
             }
             cellStaticNodes.push(subNode);
             if (isToday) {
@@ -2031,7 +2031,7 @@ function buildMainCanvas(storage, settings, calCtx, todayIso, nowMs, justLocked,
         // 向下延伸渲染后续 4 个完整月（总计约 23~24 周，近半年连续上下滚轮自由浏览！）
         // 每月仅占 1 个点击区域（总 hits <= 11 + 49 + 4 = 64 严守宿主上限），点击即切换至该月排假
         const extStartDn = cells[cells.length - 1].dn + 1;
-        const maxExtWeeks = showLunar ? 9 : 13;
+        const maxExtWeeks = showLunar ? 6 : 13;
         const extMonths = [];
         const extMonthMap = {};
         let totalRows = rows;
