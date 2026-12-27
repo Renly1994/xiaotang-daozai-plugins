@@ -1,0 +1,79 @@
+{
+  "id": "pianai.wechat",
+  "name": "偏爱",
+  "author": "thinamhoang05-lang",
+  "version": "1.0.0",
+  "api": 1,
+  "runtime": "js",
+  "owner": "status",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "dataVersion": 1,
+  "refreshSeconds": 5,
+  "capabilities": [
+    "status.page",
+    "timer",
+    "action",
+    "settings",
+    "island.pinned",
+    "notice"
+  ],
+  "permissions": {
+    "source.read": "loopback",
+    "source.write": "loopback"
+  },
+  "loopbackDefaultUrl": "http://127.0.0.1:39782/pianai/status",
+  "writeSources": [
+    {
+      "key": "control",
+      "path": "/pianai/action"
+    }
+  ],
+  "settings": [
+    {
+      "key": "compact",
+      "label": "常驻位内容",
+      "type": "choice",
+      "default": "quiet",
+      "choices": [
+        {
+          "value": "quiet",
+          "label": "常驻状态与新消息"
+        },
+        {
+          "value": "new",
+          "label": "仅在有新消息时显示"
+        }
+      ]
+    }
+  ],
+  "navigationIcon": {
+    "path": "M12 20 C10 18 3 14 3 8 Q3 3 8 3 Q10 3 12 6 Q14 3 16 3 Q21 3 21 8 C21 14 14 18 12 20Z M6 11H9L11 8L13 14L15 11H18",
+    "background": "#9973CF"
+  },
+  "statusLayout": {
+    "components": [
+      {
+        "type": "state"
+      },
+      {
+        "type": "summary"
+      },
+      {
+        "type": "actions"
+      },
+      {
+        "type": "list"
+      },
+      {
+        "type": "alert"
+      }
+    ],
+    "style": {
+      "accent": "#B493ED",
+      "density": "compact",
+      "surface": "card",
+      "emphasis": "strong"
+    }
+  }
+}
