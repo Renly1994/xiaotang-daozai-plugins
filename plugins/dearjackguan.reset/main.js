@@ -5,9 +5,9 @@ const PRODUCTS = [
   { key: "claude", name: "Claude", width: 119, credits: true }
 ];
 const AUTHORS = {
-  thsottiaux: ["Tibo", "tibo"], ajambrosino: ["Andrew", "andrew"],
-  _mohansolo: ["Varun", "mohansolo"], claudedevs: ["ClaudeDevs", "claudedevs"],
-  lydiahallie: ["Lydia", "lydiahallie"]
+  thsottiaux: "Tibo", ajambrosino: "Andrew",
+  _mohansolo: "Varun", claudedevs: "ClaudeDevs",
+  lydiahallie: "Lydia"
 };
 const COLORS = {
   bg:"#1B2326", edge:"#374346", subtle:"#334043", ink:"#EFF4F3", text:"#C5D1D4",
@@ -17,6 +17,15 @@ const W = 387, H = 349, TOP = 39, BOTTOM = 277, STATS = 283;
 const DAY = 86400000;
 const BJ = 8 * 60 * 60 * 1000;
 const MAX_AGE = 30 * 60 * 1000;
+const MAX_REVISIONS = 32;
+// 来源检查必须是带时区的完整日期时间；不能用执行时间或解析宽松的短日期替代。
+function sourceTime(value) {
+  if(typeof value!=="string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/.test(value))return NaN;
+  const t=Date.parse(value);
+  if(!Number.isFinite(t))return NaN;
+  const date=value.slice(0,10), day=Date.parse(date+"T00:00:00Z");
+  return Number.isFinite(day) && new Date(day).toISOString().slice(0,10)===date ? t : NaN;
+}
 const limit = (text, n) => {
   const s = String(text || "").replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\ufe0e\ufe0f]/g, "").trim();
   if(s.length<=n)return s;
@@ -42,13 +51,13 @@ function windowLabel(estimate, now, historical=false) {
   const a=localISO(estimate.from), b=localISO(estimate.through);
   if (!a || !b) return "";
   const d=a.slice(0,10);
-  const date=historical?d.slice(5).replace("-","/"):d===localISO(now).slice(0,10)?"今天":d===localISO(now+86400000).slice(0,10)?"明天":md(d);
+  const date=historical?d:d===localISO(now).slice(0,10)?"今天":d===localISO(now+86400000).slice(0,10)?"明天":md(d);
   const t=a.slice(11,16), u=b.slice(11,16);
-  if (d!==b.slice(0,10)) return date+" "+t+" – 次日 "+u;
+  if (d!==b.slice(0,10)) return date+" "+t+" – "+(historical?b.slice(0,10):"次日")+" "+u;
   return date+" "+t+(t===u?"":" – "+u);
 }
 function monitoring(view, now) {
-  const checked=Date.parse(view.checkedAt);
+  const checked=sourceTime(view.checkedAt);
   const known=Number.isFinite(checked) && checked<=now;
   if (!known) return {ok:false,label:"检查时间未知"};
   const age=now-checked;
@@ -100,7 +109,7 @@ function readPage(html,key) {
   // 页面版本和生成时间均由来源给出，缺一时按新页面完整校验。
   if(typeof page.version==="string" && /^[0-9a-f]{16,64}$/i.test(page.version) &&
      Number.isSafeInteger(page.serverNow) && page.serverNow>0) {
-    view.revision={version:page.version,server:page.serverNow,offset:start,length:html.length};
+    view.revision={version:page.version,server:page.serverNow};
   }
   return view;
 }
@@ -150,14 +159,10 @@ function readPlatform(source,key) {
 // 只保留画布使用的公开字段。每个平台一条，不存网页、脚本或整个日历。
 function recordFor(view,key) {
   const s=view.stats,e=view.event;
-  function postFields(p,length) {
-    return {author:limit(p.author,40),text:limit(p.text,length),url:validLink(p.url)?p.url:""};
-  }
-  function articleFields(p) {
-    const quote=p.context?.[0];
-    return {...postFields(p,1100),id:limit(p.id,100),stage:limit(p.stage,6),publishedAt:limit(p.publishedAt,40),
-      fullText:limit(p.fullText,1100),originalText:limit(p.originalText,1100),fullOriginalText:limit(p.fullOriginalText,1100),
-      context:quote?[{...postFields(quote,400),relation:limit(quote.relation,20)}]:[]};
+  function postFields(p) {
+    return {author:/^[A-Za-z0-9_]{1,40}$/.test(p.author)?p.author:"",
+      id:limit(p.id,100),publishedAt:limit(p.publishedAt,40),
+      url:validLink(p.url)?p.url:""};
   }
   const info=e?.presentation;
   return {product:key,checkedAt:limit(view.checkedAt,40),monitor:limit(view.monitor,30),nextDate:limit(view.nextDate,10),
@@ -165,108 +170,107 @@ function recordFor(view,key) {
     event:!e?null:{id:limit(e.id,120),type:e.type,status:e.status,occurredOn:limit(e.occurredOn,10),
       confirmationBasis:limit(e.confirmationBasis,40),confirmedAt:limit(e.confirmedAt,40),
       estimate:e.estimate?{from:limit(e.estimate.from,40),through:limit(e.estimate.through,40)}:null,
-      presentation:{status:limit(info?.status,40),scopeLabel:limit(info?.scopeLabel,200),
-        audienceZh:limit(info?.audienceZh,500),productsZh:limit(info?.productsZh,200)},
-      posts:e.posts[0]?[articleFields(e.posts[0])]:[]}};
+      presentation:{status:limit(info?.status,40)},
+      posts:e.posts[0]?[postFields(e.posts[0])]:[]}};
 }
 function savedRecord(record,key,now) {
-  if(record?.product!==key || typeof record.checkedAt!=="string" || !(Date.parse(record.checkedAt)<=now) ||
+  if(record?.product!==key || record.monitor!=="healthy" || !(sourceTime(record.checkedAt)<=now) ||
      !validStats(record.stats) || !validEvent(record.event))return null;
+  // 同时清理旧版 storage 中的原文、译文、引用和适用范围文本。
   return recordFor(record,key);
 }
-// 导入的 storage 和新页面均用 recordFor 规范化，先后顺序不影响字段比较。
+// 比较所有实际保留的展示事实，而不是页面长度、字符串片段或对象插入顺序。
 function sameBulletin(a,b) {
   return a.nextDate===b.nextDate && JSON.stringify(a.stats)===JSON.stringify(b.stats) &&
     JSON.stringify(a.event)===JSON.stringify(b.event);
 }
-// 点击按钮时宿主通常交回同一个页面。只复用同一产品已经校验的版本；
-// 页面的版本、生成时间或检查时间变动都会走正常的同步流程。
-function sameResponse(source,key,r,checked) {
-  if(source?.status!=="ready" || !r || typeof checked!=="string" || !checked || typeof source.text!=="string")return false;
-  const h=source.text, i=r.offset;
-  if(!Number.isSafeInteger(i) || i<0 || h.length!==r.length || !h.startsWith(STREAM,i) ||
-     !Number.isSafeInteger(r.server) || typeof r.version!=="string" || !/^[0-9a-f]{16,64}$/i.test(r.version))return false;
-  const end=h.indexOf(");</script>",i);
-  if(end<0)return false;
-  for(const token of [key+"-reset",r.version,String(r.server),checked]) {
-    const at=h.indexOf(token,i);
-    if(at<0 || at>=end)return false;
-  }
-  return true;
+function validRevision(r,checked,now) {
+  return typeof r?.version==="string" && /^[0-9a-f]{16,64}$/i.test(r.version) &&
+    Number.isSafeInteger(r.server) && r.server>=checked && r.server<=now;
 }
-function syncPlatforms(sources,state,now,interactive) {
+function savedRevision(r,checked,now) {
+  if(!validRevision(r,checked,now))return null;
+  const version=r.version.toLowerCase();
+  const seen=Array.isArray(r.seen)?r.seen.filter(x=>typeof x==="string" && /^[0-9a-f]{16,64}$/i.test(x)).map(x=>x.toLowerCase()):[];
+  const unique=[...new Set([...seen,version])];
+  if(unique.length>MAX_REVISIONS)return null;
+  return {version,server:r.server,seen:unique};
+}
+function acceptRevision(input,checked,now) {
+  return savedRevision(input,checked,now);
+}
+// same checkedAt 的不同内容仅可通过不同且未见过的来源版本、严格递增的
+// serverNow 共同确认更正。记录本检查时刻已接受版本，拒绝旧版本重放。
+// 版本历史到达上限时保守等待更新的 checkedAt，而非遗忘旧版本。
+function correctionRevision(prior,next) {
+  if(!prior || !next || prior.seen.length>=MAX_REVISIONS || next.server<=prior.server ||
+     prior.seen.includes(next.version))return null;
+  return {...next,seen:[...prior.seen,next.version]};
+}
+function syncPlatforms(sources,state,now) {
   const records={},checks={},issues={},views={},revisions={};
   for(const {key} of PRODUCTS) {
-    const source=sources?.[key],prev=state.records?.[key];
-    const priorTime=prev?.product===key?Date.parse(prev.checkedAt):NaN;
-    const rev=state.revisions?.[key],lastCheck=state.checks?.[key];
-    if(interactive && priorTime<=now && sameResponse(source,key,rev,lastCheck)) {
-      const known=savedRecord(prev,key,now);
-      if(known) {
-        views[key]=records[key]=known;
-        checks[key]=lastCheck;
-        revisions[key]=rev;
-        if(state.issues?.[key]==="公告内容冲突")issues[key]=state.issues[key];
-        continue;
-      }
-    }
-    const input=readPlatform(source,key);
+    const input=readPlatform(sources?.[key],key);
+    const prev=savedRecord(state.records?.[key],key,now);
+    const prevTime=sourceTime(prev?.checkedAt);
+    const prevRev=prev?savedRevision(state.revisions?.[key],prevTime,now):null;
+    const carry=()=>{
+      if(!prev)return false;
+      records[key]=prev;
+      if(prevRev)revisions[key]=prevRev;
+      return true;
+    };
     if(input.error) {
       if(!input.waiting)issues[key]=input.error;
-      // 连接状态不推进公告时间。撤权、串台或格式错误时不展示旧内容。
-      const prior=input.offline && savedRecord(prev,key,now);
-      if(prior)records[key]=prior;
-      else views[key]=input;
+      // 撤权不显示或继续保留历史；其他同步错误只能显示上次可信记录。
+      if(input.waiting || !carry())views[key]=input;
     } else {
-      const current=input.record,checked=Date.parse(current.checkedAt);
-      if(current.checkedAt)checks[key]=current.checkedAt;
-      const prior=(!(checked<=now) || checked<priorTime) && savedRecord(prev,key,now);
-      if(!(checked<=now)) {
-        issues[key]="检查时间未知";
-        if(prior)records[key]=prior;
-        else views[key]=current;
+      const current=input.record,checked=sourceTime(current.checkedAt);
+      if(checked<=now)checks[key]=current.checkedAt;
+      const health=monitoring(current,now);
+      const revision=acceptRevision(input.revision,checked,now);
+      if(!health.ok) {
+        issues[key]=health.label;
+        if(!carry())views[key]={error:health.label,detail:"当前来源未确认正常，没有可展示的上次可信记录。请查看 AIHOT 原站。"};
+      } else if(prev && checked<prevTime) {
+        issues[key]=sameBulletin(prev,current)?"收到较早响应":"公告内容冲突";
+        carry();
+      } else if(prev && checked===prevTime) {
+        const corrected=correctionRevision(prevRev,revision);
+        if(!sameBulletin(prev,current) && !corrected) {
+          issues[key]="公告内容冲突"; carry();
+        } else if(corrected) {
+          records[key]=current; revisions[key]=corrected;
+        } else {
+          carry();
+          // 同一检查时刻已出现冲突，重复原样本并不是更新或恢复的证据。
+          if(state.issues?.[key]==="公告内容冲突")issues[key]="公告内容冲突";
+        }
       } else {
-        if(input.revision)revisions[key]=input.revision;
-        // 同一公告可能先后从不同缓存返回。旧样本不能重写公告，也不能延长有效期。
-        if(prior && !sameBulletin(prior,current))issues[key]="公告内容冲突";
-        records[key]=prior || current;
+        records[key]=current;
+        if(revision)revisions[key]=revision;
       }
     }
     if(records[key])views[key]=records[key];
   }
   return {views,storage:{records,checks,issues,revisions}};
 }
+
 function eventTitle(e,historical=false) {
   if(!e) return "暂无重置记录";
   if(historical && isPending(e))return cardEvent(e)?"上次预告 · 重置卡":"上次预告 · 额度重置";
   if(isPending(e)) return cardEvent(e)?"等待重置卡发放":"等待额度重置生效";
   return cardEvent(e)?"上次重置卡发放":"上次额度重置";
 }
-function eventDate(e) {
+function eventDate(e,historical=false) {
   if(!e) return "";
   const inferred=e.presentation?.status==="likely_completed";
-  return inferred ? md(localISO(e.estimate?.through))+" 推算" :
-    md(e.occurredOn || localISO(e.confirmedAt))+(e.confirmationBasis==="receipt_review"?" 已核实":" 确认");
+  const date=inferred?localISO(e.estimate?.through):e.occurredOn||localISO(e.confirmedAt);
+  const label=historical&&/^\d{4}-\d\d-\d\d/.test(date)?date.slice(0,10):md(date);
+  return label+(inferred?" 推算":e.confirmationBasis==="receipt_review"?" 已核实":" 确认");
 }
-function scopeOf(e) {
-  const info=e.presentation||{};
-  const audience=info.audienceZh || info.scopeLabel || "未说明适用范围";
-  const products=info.productsZh && !audience.toLowerCase().includes(info.productsZh.toLowerCase()) ? " · "+info.productsZh : "";
-  return lineText(audience+products);
-}
-function scopeBlock(nodes,e,scope,y,rows) {
-  const long=scope.length>(rows===2?22:34);
-  if(!long) {
-    text(nodes,"适用范围："+scope,11,y,11.8,176,COLORS.text,400,rows);
-    return;
-  }
-  const short=e.presentation?.scopeLabel;
-  if(rows>2 && short && short.length<=38) {
-    text(nodes,"适用范围："+short,11,y,11.8,176,COLORS.text,400,3);
-    y+=53;
-  }
-  text(nodes,"查看适用条件  ›",11,y,12.4,176,COLORS.link,500);
-  touch(nodes,[8,y-16,179,25],{action:"scope"},"查看适用条件");
+function scopeBlock(nodes,e,y,rows) {
+  text(nodes,"适用条件见原帖或 AIHOT",11,y,11.8,176,COLORS.text,400,rows);
 }
 function announcement(nodes,v,p,now,historyLabel) {
   const e=v.event, x=11, w=176;
@@ -276,9 +280,9 @@ function announcement(nodes,v,p,now,historyLabel) {
     text(nodes,"按北京时间显示公告。",x,182,12,w,COLORS.muted);
     return;
   }
-  const scope=limit(scopeOf(e),165);
   if(isPending(e)) {
-    const person=AUTHORS[e.posts?.[0]?.author]?.[0];
+    const handle=e.posts?.[0]?.author;
+    const person=Object.hasOwn(AUTHORS,handle)?AUTHORS[handle]:"";
     const tone=COLORS.orange;
     statusDot(nodes,historyLabel||(cardEvent(e)?"重置卡":"额度重置")+(person?" · "+person+" 已宣布":" · 已宣布"),63,tone);
     text(nodes,eventTitle(e,!!historyLabel),x,87,15.8,w,COLORS.ink,700);
@@ -295,114 +299,49 @@ function announcement(nodes,v,p,now,historyLabel) {
       "预计时间为北京时间，实际到账以账号用量为准。";
     text(nodes,note,x,multiline?148:134,11.8,w,COLORS.text,400,3);
     rule(nodes,x,189,x+w,189);
-    scopeBlock(nodes,e,scope,207,2);
+    scopeBlock(nodes,e,207,2);
     const next=!historyLabel && v.nextDate ? md(v.nextDate) : "";
     text(nodes,next ? "下一次预计  "+next : "以 "+p.name+" 中的实际用量为准。",x,248,11.8,w,next?COLORS.amber:COLORS.muted,500,2);
   } else {
     const est=e.presentation?.status==="likely_completed";
-    const long=scope.length>34;
-    const y=long?64:86;
+    const y=86;
     statusDot(nodes,historyLabel||(est?"按公告时间推算":"暂无新的待生效预告"),y,historyLabel?COLORS.orange:est?COLORS.amber:COLORS.sea);
     text(nodes,eventTitle(e),x,y+29,17,w,COLORS.ink,700);
-    text(nodes,eventDate(e),x,y+54,17.2,w,COLORS.ink,700);
-    scopeBlock(nodes,e,scope,y+79,long?5:3);
+    text(nodes,eventDate(e,!!historyLabel),x,y+54,historyLabel?14.5:17.2,w,COLORS.ink,700);
+    scopeBlock(nodes,e,y+79,3);
     rule(nodes,x,205,x+w,205);
     const note=est ? "尚无确认帖，实际情况请查看账号用量。" :
       cardEvent(e)?"发卡与直接重置分开统计。使用条件及有效期见原帖。" :
       e.confirmationBasis==="receipt_review"?"已核实部分账户到账。请以你账户里的用量为准。" :
       "确认帖时间不代表精确到账时间。下一次重置尚未公布。";
-    text(nodes,note,x,long?229:225,11.6,w,COLORS.muted,400,3);
+    text(nodes,note,x,225,11.6,w,COLORS.muted,400,3);
   }
 }
-function postHeader(nodes,post,full) {
-  const x=full?12:204;
-  const author=Object.hasOwn(AUTHORS,post.author)?AUTHORS[post.author]:null;
-  if(author) nodes.push({image:"images/"+author[1]+".png",rect:[x,54,24,24],fit:"cover"});
-  const left=x+(author?28:0);
-  text(nodes,author?.[0]||limit(post.author,24),left,64,12.3,full?168:85,COLORS.ink,700);
-  const handle="@"+limit(post.author,20);
-  text(nodes,handle,left,77,handle.length>12?10.2:10.9,full?168:85,COLORS.muted);
-  const stage=limit(post.stage,6);
-  if(stage) {
-    const badge=stage.length<=2?stage+"原帖":stage;
-    box(nodes,[316,57,57,18],9,"#111B1E");
-    text(nodes,badge,344.5,70.5,10.8,54,COLORS.text,500,1,"center");
-  }
-}
-function postFooter(nodes,post,full) {
-  const x=full?12:204;
-  text(nodes,stamp(post.publishedAt),x,241,11.3,98,COLORS.muted);
-  if(validLink(post.url)) {
-    text(nodes,"在 X 查看",359,241,11.7,62,COLORS.link,500,1,"right");
-    nodes.push({path:"M363 240 L370 233 M364 233 H370 V239",stroke:COLORS.link,width:1.15,cap:"round"});
-    touch(nodes,[296,227,78,21],{open:post.url},"查看 X 原帖");
-  }
-  rule(nodes,x,248,full?375:371,248);
-}
-function actionText(nodes,x,w,label,id) {
-  text(nodes,label,x+w/2,263,11.6,w-2,COLORS.text,500,1,"center");
-  touch(nodes,[x,249,w,21],{action:id},label);
-}
-function normalized(value) {
-  return String(value||"").replace(/\n\s*\n/g,"\n").replace(/🙂/g,"☺").trim();
-}
-function scrollText(nodes,body,x,top,width,height,size,color=COLORS.ink) {
-  // 大段中英文共用岛仔原生纵向滚动。为换行、标点和英文单词折行留空间。
-  const words=limit(normalized(body),1100);
-  const rows=words.split("\n").reduce((sum,paragraph)=>{
-    const ascii=paragraph.replace(/[^\x00-\x7F]/g,"").length;
-    const units=paragraph.length-ascii*0.46;
-    return sum+Math.max(1,Math.ceil(units*size/(width-size)));
-  },0);
-  const content=Math.max(height,Math.ceil(rows*size*1.42+6));
-  const group=[];
-  text(group,words,x,top+size+1,size,width,color,400,Math.min(200,rows+6));
-  nodes.push({group,clip:[x,top,width,height],...(content>height?{scroll:{axis:"y",content}}:{})});
-}
-function article(nodes,e,p,mode) {
-  if(mode==="scope" && e) {
-    text(nodes,p.name+" · 适用条件",12,69,16,362,COLORS.ink,700);
-    scrollText(nodes,scopeOf(e),12,82,362,148,13.6);
-    rule(nodes,12,248,375,248);
-    actionText(nodes,11,117,"‹ 返回公告","back");
-    return;
-  }
+function article(nodes,e,p) {
   const post=e?.posts?.[0];
-  const full=mode!=="side";
-  if (!full) box(nodes,[194.5,46.5,185,223],6,COLORS.bg,COLORS.edge);
+  box(nodes,[194.5,46.5,185,223],6,COLORS.bg,COLORS.edge);
   if(!post) {
     text(nodes,e?"暂无对应原帖":"暂无公开公告",206,123,14.5,162,COLORS.ink,700);
     text(nodes,e?.confirmationBasis==="receipt_review"?"这条记录来自账户到账核实。":"可在 AIHOT 查看重置监控。",206,150,12,162,COLORS.text,400,3);
-    text(nodes,"查看 "+p.name+" 记录 ↗",206,218,12.5,164,COLORS.link);
-    touch(nodes,[202,198,171,31],{open:linkFor(p)},"查看重置监控");
-    return;
-  }
-  postHeader(nodes,post,full);
-  const translated=normalized(post.fullText||post.text);
-  const english=normalized(post.fullOriginalText||post.originalText);
-  const quote=post.context?.[0];
-  if(full) {
-    scrollText(nodes,mode==="en"?english:translated,12,83,362,141,13.5);
-    postFooter(nodes,post,true);
-    actionText(nodes,11,117,"‹ 返回公告","back");
-    if(english)actionText(nodes,252,123,mode==="en"?"中文译文":post.fullOriginalText?"英文原文":"英文摘录",mode==="en"?"read":"english");
   } else {
-    if(quote?.text) {
-      scrollText(nodes,lineText(translated),204,82,167,79,14.2);
-      rule(nodes,204.5,163,204.5,224,"#54666A");
-      text(nodes,(quote.relation==="reply"?"回复 ":"引用 ")+"@"+limit(quote.author,20),211,173,11.2,160,COLORS.muted);
-      scrollText(nodes,lineText(quote.text),211,176,160,49,11.7,COLORS.text);
-      if(validLink(quote.url)) touch(nodes,[204,161,167,16],{open:quote.url},"查看上下文原帖");
-    } else {
-      scrollText(nodes,translated,204,83,167,141,13.7);
-    }
-    postFooter(nodes,post,false);
-    actionText(nodes,200,82,post.fullText?"展开全文":"查看摘录","read");
-    if(english) {
-      rule(nodes,283,252,283,266);
-      actionText(nodes,284,91,post.fullOriginalText?"英文原文":"英文摘录","english");
+    const x=204,author=Object.hasOwn(AUTHORS,post.author)?AUTHORS[post.author]:limit(post.author,24);
+    // 自制文字头像，不随包分发第三方人物照片或商标。
+    const letter=(author||"X").slice(0,1).toUpperCase();
+    box(nodes,[x,54,24,24],12,"#40575A",COLORS.edge);
+    text(nodes,letter,x+12,70.5,14,22,COLORS.ink,700,1,"center");
+    text(nodes,author||"原帖作者",x+29,64,12.3,141,COLORS.ink,700);
+    if(post.author)text(nodes,"@"+limit(post.author,20),x+29,77,10.9,141,COLORS.muted);
+    text(nodes,"公告原帖",x,113,16,167,COLORS.ink,700);
+    text(nodes,"仅显示公告的来源、时间与事实数据。完整内容和适用条件请查看原帖。",x,140,12.8,167,COLORS.text,400,4);
+    const posted=stamp(post.publishedAt);
+    if(posted)text(nodes,"发布 "+posted,x,204,11.3,167,COLORS.muted);
+    if(validLink(post.url)) {
+      text(nodes,"在 X 查看原帖 ↗",x,235,12.5,167,COLORS.link,500);
+      touch(nodes,[200,217,175,25],{open:post.url},"查看 X 原帖");
     }
   }
+  text(nodes,"查看 AIHOT 记录 ↗",204,260,11.8,167,COLORS.link,500);
+  touch(nodes,[200,243,175,24],{open:linkFor(p)},"查看重置监控");
 }
 
 function stats(nodes,view,product,monitor) {
@@ -432,45 +371,41 @@ function problem(product,reason,detail,now,waiting,storage) {
   text(nodes,detail,15,103,12.4,358,COLORS.text,400,3);
   text(nodes,"在 AIHOT 查看来源 ↗",15,161,12.5,358,COLORS.link);
   touch(nodes,[10,142,220,27],{open:linkFor(product)},"在 AIHOT 查看");
-  return {status:{state:waiting?"running":"error",label:product.name,alert:reason,observed_at:Math.floor(now/1000)},
+  const checked=sourceTime(storage.checks?.[product.key]);
+  return {status:{state:waiting?"running":"error",label:product.name,alert:reason,
+    ...(checked<=now?{observed_at:Math.floor(checked/1000)}:{})},
     canvas:{height:182,nodes},storage:{...storage,selected:product.key,mode:"side"}};
 }
 function render(input,actionId) {
   const now=input.now??Date.now(), state=input.storage||{};
   const requested=PRODUCTS.find(p=>actionId==="tab_"+p.key);
   const p=requested||PRODUCTS.find(p=>p.key===state.selected)||PRODUCTS[0];
-  const {views,storage}=syncPlatforms(input.sources,state,now,!!actionId);
+  const {views,storage}=syncPlatforms(input.sources,state,now);
   const v=views[p.key],issue=storage.issues[p.key];
   if(v.error)return problem(p,v.error,v.detail,now,v.waiting,storage);
-  const event=v.event, post=event?.posts?.[0];
-  const key={...storage,selected:p.key,postId:post?.id||"",mode:"side"};
-  if(!requested && state.selected===p.key && state.postId===key.postId && state.eventId===event?.id) {
-    const modes={read:"zh",english:"en",scope:"scope",back:"side"};
-    const mode=Object.hasOwn(modes,actionId)?modes[actionId]:state.mode;
-    if((mode==="scope" && event) || (post && (mode==="zh" || (mode==="en" && (post.fullOriginalText||post.originalText))))) key.mode=mode;
-  }
-  key.eventId=event?.id||"";
+  const event=v.event;
+  const key={...storage,selected:p.key,mode:"side"};
   const monitor=monitoring(v,now);
   if(issue){monitor.ok=false;monitor.label=issue}
-  const received=Date.parse(storage.checks[p.key]);
+  const received=sourceTime(storage.checks[p.key]);
   if(received<monitor.checked) {
     monitor.detail="收到 "+stamp(received)+(issue?"，内容有差异":"，内容相同")+"，保留 "+monitor.when;
   }
-  const historyLabel=issue || (monitor.label==="数据较旧"?monitor.label:"");
+  const historyLabel=monitor.ok?"":monitor.label;
   const nodes=[];
   tabBar(nodes,p,storage.issues);
   const pending=event && isPending(event);
   box(nodes,[0.5,TOP,386,BOTTOM-TOP],8,{linear:[[0,TOP],[306,BOTTOM]],stops:[[0,pending?"#2D2726":"#203031"],[0.55,"#1D272A"],[1,COLORS.bg]]},COLORS.edge);
-  if(key.mode==="side")announcement(nodes,v,p,now,historyLabel);
-  article(nodes,event,p,key.mode);
+  announcement(nodes,v,p,now,historyLabel);
+  article(nodes,event,p);
   const metrics=stats(nodes,v,p,monitor);
-  const description=pending?windowLabel(event.estimate,now,!!historyLabel):eventDate(event);
-  const observed_at=Math.floor((monitor.checked??now)/1000);
-  const expires_at=Math.floor(now/1000)+1200;
+  const description=pending?windowLabel(event.estimate,now,!!historyLabel):eventDate(event,!!historyLabel);
+  const observed_at=Number.isFinite(monitor.checked)?Math.floor(monitor.checked/1000):undefined;
+  const expires_at=monitor.ok?Math.floor(Math.min(now+1200000,monitor.checked+MAX_AGE)/1000):undefined;
   const status=issue==="同步失败"?"offline":monitor.ok?"succeeded":"running";
   return {status:{state:status,label:p.name,summary:lineText(eventTitle(event,!!historyLabel)+" "+description),
     metrics,alert:monitor.label,note:monitor.detail||"AIHOT · 北京时间"+(historyLabel && monitor.when?" · 上次记录 "+monitor.when:""),
-    observed_at,expires_at},canvas:{height:H,nodes},storage:key};
+    ...(observed_at===undefined?{}:{observed_at}),...(expires_at===undefined?{}:{expires_at})},canvas:{height:H,nodes},storage:key};
 }
 function refresh(input){return render(input,"")}
 function action(input){return render(input,input.action.id)}
