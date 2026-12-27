@@ -1,0 +1,29 @@
+{
+    "now":  1797422400000,
+    "settings":  {
+                     "display_name":  "Jerry 的顶栏",
+                     "target_date":  "2026-12-25",
+                     "bar_style":  "glass_dark",
+                     "bar_transparency":  "45",
+                     "bar_frost":  "20",
+                     "avatar_shape":  "rounded",
+                     "show_menus":  "true",
+                     "show_clock":  "true",
+                     "show_date":  "true",
+                     "show_battery":  "true",
+                     "show_radio_status":  "true",
+                     "show_control_center":  "true"
+                 },
+    "storage":  {
+                    "lastEnabled":  true,
+                    "lastVisible":  true,
+                    "lastHeight":  60,
+                    "lastSuccessAt":  1797380000
+                },
+    "sources":  {
+                    "default":  {
+                                    "status":  "ready",
+                                    "text":  "{\"ok\":true,\"version\":4,\"enabled\":true,\"visible\":true,\"height\":60,\"islandFound\":true,\"error\":\"\",\"show_menus\":true,\"show_clock\":true,\"show_date\":true,\"show_battery\":true,\"show_radio_status\":true,\"show_control_center\":true,\"bar_style\":\"translucent\",\"bar_transparency\":45,\"bar_frost\":20,\"avatar_shape\":\"rounded\"}"
+                                }
+                }
+}

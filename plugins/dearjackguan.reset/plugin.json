@@ -1,0 +1,64 @@
+{
+  "id": "dearjackguan.reset",
+  "name": "重置预告",
+  "author": "dearjackguan",
+  "version": "1.2.3",
+  "api": 1,
+  "runtime": "js",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "status",
+  "capabilities": [
+    "settings",
+    "status.page",
+    "status.canvas",
+    "action",
+    "browser.open",
+    "storage",
+    "timer"
+  ],
+  "dataVersion": 1,
+  "permissions": {
+    "source.read": "https"
+  },
+  "network": {
+    "hosts": ["aihot.news"],
+    "sources": [
+      { "key": "codex", "url": "https://aihot.news/codex-reset" },
+      { "key": "antigravity", "url": "https://aihot.news/antigravity-reset" },
+      { "key": "claude", "url": "https://aihot.news/claude-reset" }
+    ],
+    "minRefreshSeconds": 600
+  },
+  "refreshSeconds": 600,
+  "settings": [
+    {
+      "key": "background",
+      "label": "背景（选好后点击下方「保存设置」）",
+      "type": "choice",
+      "default": "black",
+      "choices": [
+        { "value": "transparent", "label": "透明 · 黑字" },
+        { "value": "black", "label": "黑色 · 浅字" }
+      ]
+    }
+  ],
+  "statusLayout": {
+    "components": [
+      {
+        "type": "canvas"
+      }
+    ],
+    "style": {
+      "accent": "#74CDB1",
+      "density": "compact",
+      "surface": "plain",
+      "emphasis": "normal",
+      "icon": "clock"
+    }
+  },
+  "navigationIcon": {
+    "path": "M20 9C18 4 11 2 6 6C2 10 3 16 7 19C12 22 18 20 20 15M20 4V9H15",
+    "background": "#267A69"
+  }
+}

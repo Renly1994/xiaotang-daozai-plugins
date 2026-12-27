@@ -1,0 +1,37 @@
+{
+  "version": 2,
+  "island": {
+    "base": "#FFFFFF",
+    "highlight": {
+      "mode": "segment",
+      "colors": [
+        "#38BDF8",
+        "#A78BFA",
+        "#F9A8D4"
+      ]
+    },
+    "offsetY": {
+      "from": 0,
+      "to": -1.5,
+      "driver": "segment",
+      "easing": "pulse"
+    }
+  },
+  "expanded": {
+    "base": "#FFFFFF",
+    "highlight": {
+      "mode": "segment",
+      "colors": [
+        "#38BDF8",
+        "#A78BFA",
+        "#F9A8D4"
+      ]
+    },
+    "offsetY": {
+      "from": 0,
+      "to": -1.0,
+      "driver": "segment",
+      "easing": "pulse"
+    }
+  }
+}

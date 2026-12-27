@@ -344,8 +344,35 @@
 
 - `3837:101D`：迈从 2.4G 鼠标接收器，[迈从 V7 Pro 反馈](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-7503088110)。按共用接收器命名，不判定鼠标型号；本次不增加电量或充电支持。
 
+## 1.5.10 新增电量协议支持
+
+- `391D:1A05`：VGN 蜻蜓 3 大师版+ 2.4G 接收器（产品字符串 `Dragonfly 3 Master+`），启用 `compx` 电量协议。实机 HID 描述符暴露 `UsagePage=0xFF02 / Usage=0x0002 / Input=17 / Output=17`，发送 CompX 17 字节只读查询帧 `08 04 ... 49` 返回校验通过的回包 `08 04 00 00 00 02 64 00 10 2c 00 00 00 00 00 00 a7`（电量 100%、未充电、电压 4140 mV）。
+
+## 1.5.11 新增接收器识别
+
+- `36A7:A860`：万灵花兽 G 原配 8K 2.4G 接收器，[公开接收器记录](https://github.com/maoleng/Wireless-Device-Battery-Monitor)。只补识别，不新增电量或充电支持；不包含有线 `36A7:A861`。
+
+## 1.5.22 新增接收器识别
+
+血手幽灵 Bloody R72 Pro Duo 鼠标支持识别 Nano 接收器（USB 1956:3031）和座充接收器（USB 1956:3079）。读取电量需启用电量增强组件 1.19.18 或更高版本。若电量未知，请完全退出 Wireless M-Esport Editor，唤醒鼠标后再试。
+
+## 1.5.23 新增接收器识别
+
+- [赛洛斯 SCYROX V12M Ultra](https://github.com/Renly1994/xiaotang-daozai/issues/537)（USB `395A:000A`）。
+- [雷蛇 Mouse Dock Pro](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-7667320788)（USB `1532:00A4`）。底座可以配对不同鼠标，按底座名称显示。
+
+这两条规则只补充设备识别，电量与充电状态待原机核对。
+
 ## 真机复测与反馈
 
 兼容包上线后，在岛仔中更新并启用，拔插一次接收器，再看「无线设备」页。重点复测狼途 M8 Max 的 `A8A5:2255`，以及 ATK A9 Ultra Max 2.0 所配接收器是否为 `373B:11FE`。
 
 如果仍未识别，欢迎在[岛仔 #267](https://github.com/Renly1994/xiaotang-daozai/issues/267) 留下完整型号、连接方式、岛仔/兼容包版本和接收器的 `VID_xxxx&PID_xxxx`，不需要设备实例路径、序列号或 MAC。若已识别但没电量，请单独注明。
+
+## 1.5.37 补充的接收器
+
+- `35BB:A22D` 漫步者 HECATE G4 Max 底座版 2.4G 耳机接收器，[用户反馈](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-8111341849)，[独立 USB 枚举](https://github.com/fuyue521/Wireless-Device-Battery-Monitor-CN/issues/21)。仅补识别；电量/充电状态待岛仔实机确认，不包含 A22C 或 G5 Max 的其他接收端。
+
+## 1.5.38 新增接收器
+
+- `373B:12DA` ATK 2.4G 磁吸充电鼠标接收器（[A9 大师无线磁吸版用户反馈](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-8114871749)；[共享磁吸充电接收器 ID 目录](https://manuals.plus/devices/usb/373b/device/12da)）。仅新增识别，不限定某一鼠标型号；电量和充电状态需原机验证。

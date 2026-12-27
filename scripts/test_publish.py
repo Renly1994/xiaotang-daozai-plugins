@@ -28,6 +28,16 @@ def catalog(*entries):
 
 
 class PublishPresentationTests(unittest.TestCase):
+    def test_pet_body_zip_fits_the_host_limit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / ZIP_NAME
+            data = bytes(616820)
+            path.write_bytes(data)
+            self.assertEqual(publish.read_mirror_file(path, publish.ZIP_LIMIT), data)
+            path.write_bytes(bytes(832 * 1024 + 1))
+            with self.assertRaises(ValueError):
+                publish.read_mirror_file(path, publish.ZIP_LIMIT)
+
     def test_community_override_preserves_badge_and_transport(self):
         original = entry()
         updated = json.loads(publish.apply_presentation(

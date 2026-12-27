@@ -1,0 +1,17 @@
+{
+  "id": "dax666888.prepre",
+  "name": "perper",
+  "author": "龘龘yu",
+  "version": "1.0.1",
+  "api": 1,
+  "runtime": "assets",
+  "entry": "body.json",
+  "cover": "cover.png",
+  "owner": "appearance",
+  "capabilities": [
+    "appearance.pet-body"
+  ],
+  "dataVersion": 1,
+  "permissions": {},
+  "settings": []
+}
