@@ -149,12 +149,13 @@ test("legacy stored prose removed on offline historical view",()=>{
   legacy.records.codex.event.presentation.audienceZh="THIRD_PARTY_SENTINEL_LEGACY_SCOPE";
   const r=refresh({codex:{status:"offline"}},legacy);noCurrent(r);assert.ok(!txt(r).includes("THIRD_PARTY_SENTINEL"));
 });
+const flatten=nodes=>nodes.flatMap(n=>n.group?flatten(n.group):[n]);
 for(const background of ["transparent","black"]){
   test(background+" theme survives navigation, refresh and first-load failure",()=>{
     const check=out=>{
-      const {nodes}=out.canvas;
-      const boxes=nodes.filter(n=>n.rect&&!n.hit);
-      assert.ok(boxes.length>=3);
+      const nodes=flatten(out.canvas.nodes);
+      const boxes=nodes.filter(n=>n.rect&&!n.hit&&n.id!=="platform-pill");
+      assert.ok(boxes.length>=2);
       for(const n of boxes)assert.equal(n.fill,background==="black"?"#000000":"#00000000");
       for(const n of nodes.filter(n=>n.text))assert.equal(n.fill==="#000000",background==="transparent");
       for(const n of nodes.filter(n=>n.hit))assert.equal(n.fill,"#FFFFFF00");
@@ -170,5 +171,38 @@ for(const background of ["transparent","black"]){
     check(context.refresh({...input,sources:{codex:{status:"offline"}}}));
   });
 }
+test("only active tab changes animate; selector, labels and page use stable ids",()=>{
+  const pill=r=>r.canvas.nodes.find(n=>n.id==="platform-pill");
+  const panes=r=>r.canvas.nodes.find(n=>n.group).group;
+  const geometry={codex:[3,3,112,27],antigravity:[115,3,150,27],claude:[265,3,119,27]};
+  let out=good;
+  assert.ok(!txt(out.canvas).includes('"animate"'));
+  for(const k of ["antigravity","claude","codex","claude","antigravity","codex"]){
+    const before=out;
+    out=refresh({},out.storage,now,"tab_"+k);
+    assert.deepEqual([...pill(out).rect],geometry[k]);
+    assert.equal(pill(out).animate.ease,"spring");
+    assert.equal(pill(out).animate.ms,270);
+    const tabs=out.canvas.nodes.filter(n=>n.hit?.action);
+    assert.equal(tabs.length,2);
+    assert.ok(!tabs.some(n=>n.hit.action==="tab_"+k));
+    const pane=panes(out).find(n=>n.id==="pane-"+k);
+    const start=panes(before).find(n=>n.id===pane.id);
+    assert.equal(start.translate[0],Math.sign(pill(out).rect[0]-pill(before).rect[0])*7);
+    assert.equal(pane.translate[0],0);
+    assert.equal(pane.animate.ms,210);
+    assert.equal(panes(out).filter(n=>n.group.length).length,1);
+    assert.ok(panes(out).filter(n=>n!==pane).every(n=>!n.group.length&&!n.animate));
+    assert.ok(!txt(refresh({},out.storage).canvas).includes('"animate"'));
+    assert.ok(!txt(refresh({},out.storage,now,"tab_"+k).canvas).includes('"animate"'));
+  }
+});
+test("switching into an offline tab animates without exposing prior links",()=>{
+  const bad=refresh({claude:{status:"offline"}},{selected:"codex"},now,"tab_claude");
+  assert.equal(bad.canvas.height,182);
+  assert.ok(bad.canvas.nodes.find(n=>n.id==="platform-pill").animate);
+  const links=flatten(bad.canvas.nodes).flatMap(n=>n.hit?.open?[n.hit.open]:[]);
+  assert.deepEqual([...links],["https://aihot.news/claude-reset"]);
+});
 console.log(count+" review regression cases passed");
 if(process.argv.includes("--cover-json"))fs.writeFileSync(path.join(__dirname,"cover-canvas.json"),JSON.stringify(good.canvas));

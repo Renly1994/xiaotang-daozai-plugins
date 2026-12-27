@@ -265,18 +265,44 @@ function render(input,actionId) {
   function touch(nodes, rect, hit, hint) {
     nodes.push({rect,r:5,fill:"#FFFFFF00",hit,hover:{fill:theme.hover,hint}});
   }
-  function tabBar(nodes, selected, issues) {
+  function page(selected, issues, hasData) {
+    const nodes=[],body=[];
+    const target=PRODUCTS.indexOf(selected);
+    const moving=actionId==="tab_"+selected.key && state.selected!==selected.key;
+    // 滑块始终位于全部标签下方。稳定的 id 让岛仔从当前帧接续位置和宽度。
     box(nodes,[0.5,0.5,386,32],16);
+    const left=PRODUCTS.slice(0,target).reduce((x,p)=>x+p.width,3);
+    nodes.push({
+      id:"platform-pill",rect:[left,3,selected.width,27],r:13.5,
+      fill:blackBackground?"#FFFFFF2B":"#FFFFFF99",
+      stroke:blackBackground?"#FFFFFF33":"#00000026",width:0.75,
+      ...(moving?{animate:{ms:270,ease:"spring"}}:{})
+    });
     let x=3;
-    for (const p of PRODUCTS) {
+    for(const p of PRODUCTS) {
       const active=p===selected;
-      if(active) box(nodes,[x,3,p.width,27],13.5,theme.active);
-      text(nodes,p.name,x+p.width/2,22,14.2,p.width-3,active?theme.active:"#BAC6C9",active?700:500,1,"center");
       const issue=issues[p.key];
-      if(issue)nodes.push({circle:[x+p.width-10,16.5,3],fill:COLORS.orange});
       if(!active) nodes.push({rect:[x,2,p.width,29],r:14,fill:"#FFFFFF00",hit:{action:"tab_"+p.key},hover:{fill:theme.hover,hint:issue?p.name+" · "+issue:"查看 "+p.name}});
+      nodes.push({
+        id:"label-"+p.key,text:p.name,at:[x+p.width/2,22],align:"center",
+        size:14.2,max_width:p.width-3,weight:600,
+        fill:active?theme.active:blackBackground?COLORS.ink:BLACK,opacity:active?1:0.73,
+        ...(moving?{animate:{ms:190,ease:"spring"}}:{})
+      });
+      if(issue)nodes.push({circle:[x+p.width-10,16.5,3],fill:COLORS.orange});
       x+=p.width;
     }
+    // 固定外框与统计，只有内部公告移动，避免滑动中边框或底部时间被裁断。
+    box(nodes,[0.5,TOP,386,hasData?BOTTOM-TOP:142],hasData?8:9);
+    if(hasData)box(nodes,[194.5,46.5,185,223],6);
+    // 非活动页只提供入场起点，既不保留旧公告，也不留下可点击的旧链接。
+    const panes=PRODUCTS.map((p,i)=>({
+      id:"pane-"+p.key,group:i===target?body:[],
+      translate:[Math.sign(i-target)*7,0],opacity:i===target?1:0.16,
+      ...(moving&&i===target?{animate:{ms:210,ease:"spring"}}:{})
+    }));
+    nodes.push({clip:[0,TOP,W,hasData?BOTTOM-TOP:142],group:panes});
+    return {canvas:{height:hasData?H:182,nodes},body};
   }
   function statusDot(nodes,value,y,tone) {
     nodes.push({circle:[14,y-4,6],fill:tone+"25"},{circle:[14,y-4,2.7],fill:tone});
@@ -332,7 +358,6 @@ function render(input,actionId) {
   }
   function article(nodes,e,p) {
     const post=e?.posts?.[0];
-    box(nodes,[194.5,46.5,185,223],6);
     if(!post) {
       text(nodes,e?"暂无对应原帖":"暂无公开公告",206,123,14.5,162,COLORS.ink,700);
       text(nodes,e?.confirmationBasis==="receipt_review"?"这条记录来自账户到账核实。":"可在 AIHOT 查看重置监控。",206,150,12,162,COLORS.text,400,3);
@@ -377,9 +402,7 @@ function render(input,actionId) {
     return metrics.map(([label,value])=>({label,value}));
   }
   function problem(product,reason,detail,now,waiting,storage) {
-    const nodes=[];
-    tabBar(nodes,product,storage.issues);
-    box(nodes,[0.5,TOP,386,142],9);
+    const {canvas,body:nodes}=page(product,storage.issues,false);
     text(nodes,product.name+" · "+reason,15,76,15,357,waiting?COLORS.amber:COLORS.orange,700);
     text(nodes,detail,15,103,12.4,358,COLORS.text,400,3);
     text(nodes,"在 AIHOT 查看来源 ↗",15,161,12.5,358,theme.link);
@@ -387,7 +410,7 @@ function render(input,actionId) {
     const checked=sourceTime(storage.checks?.[product.key]);
     return {status:{state:waiting?"running":"error",label:product.name,alert:reason,
       ...(checked<=now?{observed_at:Math.floor(checked/1000)}:{})},
-      canvas:{height:182,nodes},storage:{...storage,selected:product.key,mode:"side"}};
+      canvas,storage:{...storage,selected:product.key,mode:"side"}};
   }
 
   const now=input.now??Date.now(), state=input.storage||{};
@@ -405,20 +428,18 @@ function render(input,actionId) {
     monitor.detail="收到 "+stamp(received)+(issue?"，内容有差异":"，内容相同")+"，保留 "+monitor.when;
   }
   const historyLabel=monitor.ok?"":monitor.label;
-  const nodes=[];
-  tabBar(nodes,p,storage.issues);
+  const {canvas,body}=page(p,storage.issues,true);
   const pending=event && isPending(event);
-  box(nodes,[0.5,TOP,386,BOTTOM-TOP],8);
-  announcement(nodes,v,p,now,historyLabel);
-  article(nodes,event,p);
-  const metrics=stats(nodes,v,p,monitor);
+  announcement(body,v,p,now,historyLabel);
+  article(body,event,p);
+  const metrics=stats(canvas.nodes,v,p,monitor);
   const description=pending?windowLabel(event.estimate,now,!!historyLabel):eventDate(event,!!historyLabel);
   const observed_at=Number.isFinite(monitor.checked)?Math.floor(monitor.checked/1000):undefined;
   const expires_at=monitor.ok?Math.floor(Math.min(now+1200000,monitor.checked+MAX_AGE)/1000):undefined;
   const status=issue==="同步失败"?"offline":monitor.ok?"succeeded":"running";
   return {status:{state:status,label:p.name,summary:lineText(eventTitle(event,!!historyLabel)+" "+description),
     metrics,alert:monitor.label,note:monitor.detail||"AIHOT · 北京时间"+(historyLabel && monitor.when?" · 上次记录 "+monitor.when:""),
-    ...(observed_at===undefined?{}:{observed_at}),...(expires_at===undefined?{}:{expires_at})},canvas:{height:H,nodes},storage:key};
+    ...(observed_at===undefined?{}:{observed_at}),...(expires_at===undefined?{}:{expires_at})},canvas,storage:key};
 }
 function refresh(input){return render(input,"")}
 function action(input){return render(input,input.action.id)}
