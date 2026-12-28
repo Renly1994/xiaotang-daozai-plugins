@@ -2,16 +2,42 @@
   "id": "swidan123.karaoke-lyrics",
   "name": "逐字变色歌词",
   "author": "swidan123",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "api": 1,
   "runtime": "assets",
-  "entry": "lyrics.json",
+  "entry": "lyrics-style.json",
   "cover": "cover.png",
-  "owner": "appearance",
+  "owner": "music",
   "capabilities": [
-    "appearance.lyrics"
+    "lyrics.style",
+    "settings"
   ],
   "dataVersion": 1,
   "permissions": {},
-  "settings": []
+  "settings": [
+    {
+      "key": "island_enabled",
+      "label": "岛上歌词逐字变色",
+      "type": "switch",
+      "default": "true"
+    },
+    {
+      "key": "expanded_enabled",
+      "label": "展开歌词逐字变色",
+      "type": "switch",
+      "default": "true"
+    },
+    {
+      "key": "color",
+      "label": "已唱颜色",
+      "type": "text",
+      "default": "rainbow"
+    },
+    {
+      "key": "custom_color",
+      "label": "自定义色号",
+      "type": "text",
+      "default": "#38BDF8"
+    }
+  ]
 }
