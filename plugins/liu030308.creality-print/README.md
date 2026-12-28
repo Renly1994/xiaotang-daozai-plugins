@@ -195,30 +195,37 @@ function connect(printer) {
         if (payload?.ModeCode === "heart_beat") { socket.send("ok"); return; }
         const fields = payload?.params ?? payload;
         if (!fields || typeof fields !== "object" || Array.isArray(fields)) return;
-        if (![
-            "state", "printProgress", "dProgress", "printLeftTime", "printJobTime",
+        const otherKeys = [
             "nozzleTemp", "targetNozzleTemp", "nozzleTemp2",
             "bedTemp", "bedTemp0", "targetBedTemp0", "targetBedTemp", "temperature",
-            "printFileName", "layer", "TotalLayer", "err", "model", "hostname", "cfsConnect", "boxsInfo"
-        ].some(key => Object.hasOwn(fields, key))) return;
+            "err", "model", "hostname", "cfsConnect", "boxsInfo"
+        ];
         const printFields = validPrintFields(fields);
-        if (typeof printFields.printFileName === "string" && printFields.printFileName !== printer.telemetry.printFileName) {
+        const hasPrint = Object.keys(printFields).some(key => key !== "printFileName" || printFields[key].trim());
+        const receivedAt = now();
+        if (!hasPrint && !otherKeys.some(key => Object.hasOwn(fields, key))) return;
+        // 重连或超时后，第一帧只恢复本次确认过的打印数据，耗材可独立更新。
+        const restart = hasPrint && (!printer.connected || receivedAt - printer.seenAt > 30);
+        if (restart || (typeof printFields.printFileName === "string" && printFields.printFileName !== printer.telemetry.printFileName)) {
+            if (restart) {
+                delete printer.telemetry.state;
+                delete printer.telemetry.printFileName;
+            }
             for (const key of ["printProgress", "dProgress", "printLeftTime", "printJobTime", "layer", "TotalLayer"]) {
                 delete printer.telemetry[key];
             }
             printer.remainingAt = undefined;
         }
-        const otherFields = { ...fields };
-        for (const key of ["state", "printProgress", "dProgress", "printLeftTime",
-            "printJobTime", "printFileName", "layer", "TotalLayer"]) delete otherFields[key];
-        Object.assign(printer.telemetry, otherFields, printFields);
+        for (const key of otherKeys) {
+            if (Object.hasOwn(fields, key)) printer.telemetry[key] = fields[key];
+        }
+        Object.assign(printer.telemetry, printFields);
         const nozzleTarget = numeric(fields.targetNozzleTemp ?? fields.nozzleTemp2 ?? fields.temperature?.nozzle?.target);
         const bedTarget = numeric(fields.targetBedTemp0 ?? fields.targetBedTemp ?? fields.temperature?.bed?.target);
         if (nozzleTarget !== null) printer.telemetry.targetNozzleTemp = nozzleTarget;
         if (bedTarget !== null) printer.telemetry.targetBedTemp0 = bedTarget;
-        const receivedAt = now();
         printer.lastFrameAt = receivedAt;
-        if (Object.keys(printFields).some(key => key !== "printFileName" || printFields[key].trim())) {
+        if (hasPrint) {
             printer.connected = true;
             printer.disconnectedAt = undefined;
             printer.seenAt = receivedAt;

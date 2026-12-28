@@ -260,7 +260,10 @@ function refresh(input) {
         return { ...message("error", "讀不到印表機狀態", "請檢查狀態橋網址"), storage: storage };
     }
     if (!printers.length) return message("idle", "尚未新增印表機", "在插件設定中新增機型與 IP，再儲存");
-    printers = printers.slice(0, 20);
+    printers = printers.slice(0, 20).filter(function (printer) {
+        return printer && typeof printer.state === "string";
+    });
+    if (!printers.length) return { ...message("error", "讀不到印表機狀態", "請檢查狀態橋網址"), storage: storage };
     var priority = { running: 0, paused: 1, error: 2, offline: 3, succeeded: 4, idle: 5 };
     printers.sort(function (a, b) { return (priority[a.state] ?? 6) - (priority[b.state] ?? 6); });
     var selected = storage.selected;
