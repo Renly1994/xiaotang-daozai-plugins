@@ -190,6 +190,38 @@ function scoreText(value) {
     return value === null || value === undefined ? "–" : String(value);
 }
 
+// 直播中但任一方比分缺失时视为「比分待更新」：不当作有效直播比分展示或上岛。真正的 0–0 不受影响。
+function scorePending(event) {
+    if (!event || event.state !== "in") return false;
+    if (event.scoreMissing === true) return true;
+    var a = event.away ? event.away.score : null;
+    var h = event.home ? event.home.score : null;
+    return a === null || a === undefined || h === null || h === undefined;
+}
+
+// 用上一份缓存里同场次的有效比分补全 lastValid，避免缺失比分覆盖掉上次有效结果。
+function carryLastValidScores(events, oldCache) {
+    if (!oldCache || !Array.isArray(oldCache.events)) return;
+    var byId = {};
+    var i;
+    for (i = 0; i < oldCache.events.length; i += 1) {
+        var old = oldCache.events[i];
+        if (old && old.id !== undefined) byId[String(old.id)] = old;
+    }
+    for (i = 0; i < events.length; i += 1) {
+        var e = events[i];
+        if (!scorePending(e)) continue;
+        var prev = byId[String(e.id)];
+        if (!prev) continue;
+        if (prev.away && prev.home && prev.away.score !== null && prev.away.score !== undefined &&
+            prev.home.score !== null && prev.home.score !== undefined && !prev.scoreMissing) {
+            e.lastValid = { away: prev.away.score, home: prev.home.score, savedAt: oldCache.savedAt };
+        } else if (prev.lastValid) {
+            e.lastValid = prev.lastValid;
+        }
+    }
+}
+
 function safeLink(value) {
     var href = String(value || "");
     if (/^https:\/\//.test(href)) return href;
@@ -525,6 +557,7 @@ function parseScoreboard(payload, now, offsetMinutes) {
         var live = state === "in";
         var awayScore = (finalScored || live) ? scoreNumber(awayComp.score) : null;
         var homeScore = (finalScored || live) ? scoreNumber(homeComp.score) : null;
+        var scoreMissing = live && (awayScore === null || homeScore === null);
         var awayWinner = false;
         var homeWinner = false;
         if (finalScored) {
@@ -586,7 +619,8 @@ function parseScoreboard(payload, now, offsetMinutes) {
                 leaders: home.leaders
             },
             link: link,
-            venue: venue
+            venue: venue,
+            scoreMissing: scoreMissing
         });
     }
     if (payload.events.length > 0 && events.length === 0) {
@@ -925,7 +959,19 @@ function matchCardNodes(event, top, height, context, detail) {
         }
     }
 
-    if (pre || abnormal) {
+    if (scorePending(event)) {
+        nodes.push(textNode("VS", CENTER_X, scoreY - 12, 10.5, "$muted", {
+            align: "center", weight: 800, max_width: 48
+        }));
+        nodes.push(textNode("比分待更新", CENTER_X, scoreY + 5, 11.5, "#F5B041", {
+            align: "center", weight: 700, max_width: 96
+        }));
+        if (event.lastValid) {
+            nodes.push(textNode("上次 " + event.lastValid.away + " - " + event.lastValid.home, CENTER_X, nameY, 10, "$muted", {
+                align: "center", weight: 600, max_width: 96
+            }));
+        }
+    } else if (pre || abnormal) {
         var middleTop = pre ? clockHM(event.tip, context.offset) : "VS";
         var middleSub = pre ? longDateTime(event.tip, context.offset).split(" ")[0] : abnormalLabel(event.kind);
         nodes.push(textNode(middleTop, CENTER_X, scoreY - 4, pre ? 22 : 16, "$text", {
@@ -989,7 +1035,7 @@ function rowNodes(event, y, context) {
         if (context.showRecord && team.record) {
             nodes.push(textNode(team.record, 135, baseline, 10, "$muted", { max_width: 44 }));
         }
-        if (!pre && !abnormal) {
+        if (!pre && !abnormal && !scorePending(event)) {
             var scoreStyle = scoreTone(event, side);
             nodes.push(textNode(scoreText(team.score), 207, baseline, 16, scoreStyle.fill, {
                 align: "right", weight: scoreStyle.weight, max_width: 38,
@@ -1000,7 +1046,7 @@ function rowNodes(event, y, context) {
     }
 
     var secondary = shortDateTime(event.tip, context.offset);
-    if (live) secondary = liveClockText(event);
+    if (live) secondary = scorePending(event) ? "比分待更新" : liveClockText(event);
     else if (isFinished(event) && event.period > 4) secondary = "加时";
     if (live) nodes.push({ circle: [233, y + 21, 3], fill: context.cached ? "$muted" : LIVE_COLOR });
     nodes.push(textNode(rowStatusTop(event, context.cached), live ? 242 : 230, y + 25, 11.5, "$text", {
@@ -1445,7 +1491,7 @@ function detailNodes(event, context) {
 
 function pinnedEligible(event, context) {
     if (!event) return false;
-    if (event.state === "in") return true;
+    if (event.state === "in") return !scorePending(event);
     var now = context && isFinite(context.now) ? Number(context.now) : 0;
     if (event.state === "pre") {
         return event.tip > 0 && now > 0 && now >= event.tip - PIN_BEFORE_MS;
@@ -1507,6 +1553,10 @@ function pinnedPill(event, context) {
             weight: 800,
             max_width: 44
         }));
+    } else if (scorePending(event)) {
+        nodes.push(textNode("比分待更新", 63, 15.3, 9, "#FFFFFF", {
+            align: "center", weight: 700, max_width: 60
+        }));
     } else {
         nodes.push({ line: [61, 11.5, 65, 11.5], stroke: "#9A9EA9", width: 1, cap: "round" });
         nodes.push(textNode(scoreText(event.away.score), 42, 16.5, 14, "#FFFFFF", {
@@ -1528,6 +1578,8 @@ function buildPinned(events, context) {
     // 手动选择优先：用户明确点“常驻”的比赛（包括完场终场比分）直接上岛。
     // 未手动选择时，才沿用主队优先、赛前 10 分钟与比赛中、完场自动撤下的规则。
     if (context && context.manualEvent) {
+        // 手动常驻场次比分缺失时撤下常驻，不把占位符当作有效直播比分上岛。
+        if (scorePending(context.manualEvent)) return null;
         return { canvas: pinnedPill(context.manualEvent, context) };
     }
     var prefs = context && context.prefs ? context.prefs : null;
@@ -1572,6 +1624,11 @@ function buildPinned(events, context) {
 function summaryFor(events, counts, focus, context) {
     var prefix = context.cached ? "离线缓存 · " : "";
     if (!events.length) return prefix + "今日暂无 NBA 比赛";
+    if (focus.state === "in" && scorePending(focus)) {
+        var pendingText = prefix + focus.away.name + " vs " + focus.home.name + " · 比分待更新";
+        if (focus.lastValid) pendingText += "（上次 " + focus.lastValid.away + " - " + focus.lastValid.home + "）";
+        return cleanLine(pendingText, 120);
+    }
     if (focus.state === "in") {
         var liveLabel = context.cached ? "离线缓存：" : "直播：";
         var liveText = liveLabel + focus.away.name + " " + scoreText(focus.away.score) +
@@ -1893,6 +1950,7 @@ function compute(input) {
                 if (storage.detailTab) keepStorage.detailTab = storage.detailTab;
                 return incompletePinResult(base, keepStorage, parsed.day, Math.floor(now / 1000));
             }
+            carryLastValidScores(parsed.events, storage.cache);
             var cache = { savedAt: now, day: parsed.day, events: parsed.events };
             var context = {
                 now: now,
@@ -1921,7 +1979,12 @@ function compute(input) {
         // 如果之前已经进入离线缓存，或缓存距离现在已超过 5 分钟，
         // 即使是在 action() 回放（如点击详情/常驻/切标签）里也必须保持离线缓存标记，
         // 不能把旧的直播比分重新标成“直播中”。
-        var cacheIsOffline = !replay || oldCache.offline === true || (now - oldCache.savedAt > 5 * 60 * 1000);
+        // 区分两种回放：
+        // - action 未附 source：纯本地回放，缓存 5 分钟内仍可按原状态展示；
+        // - 宿主附带了 source，但明确离线或解析失败：保留旧缓存与原观测时间，但不再即时展示、不上岛。
+        var sourceProvided = !!source;
+        var cacheIsOffline = !replay || sourceProvided || oldCache.offline === true ||
+            (now - oldCache.savedAt > 5 * 60 * 1000);
         var nextCache = {
             savedAt: oldCache.savedAt,
             day: oldCache.day || localDay(oldCache.savedAt, offset),
