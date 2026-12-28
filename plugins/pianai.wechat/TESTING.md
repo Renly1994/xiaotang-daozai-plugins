@@ -14,7 +14,7 @@ $LASTEXITCODE
 
 两版基础校验退出码均为 0。按旧版、新版的顺序更新本地目录，同一 ID 最后只有一项 1.1.0。压缩包只含清单、入口和原封面。本次 1.1.0 测试包 SHA-256 为 `91a1f8a94b51354401069cb0441c4ec3e487886ccc7ab523221a3008aad40771`。
 
-1.0.0 的设置键、类型和已有选项均保留。旧值 `quiet` 和默认 `new` 均在微信已读后收起，`keep` 保留到下一条。为满足升级兼容性，保留原能力声明并增补 `status.canvas`。入口不发通知。旧接入端无法提供新版预览，请同时换用 [Windows 接入端 1.1.2 源码](https://github.com/thinamhoang05-lang/xiaotang-daozai-plugins/tree/baf848dd00c578624eab400dde5532b3561e9e0f/bridges/pianai.wechat)。
+1.0.0 的设置键、类型和已有选项均保留。旧值 `quiet` 和默认 `new` 均在微信已读后收起，`keep` 保留到下一条。为满足升级兼容性，保留原能力声明并增补 `status.canvas`。入口不发通知。旧接入端无法提供新版预览，请同时换用 [Windows 接入端 1.1.3 源码](https://github.com/thinamhoang05-lang/xiaotang-daozai-plugins/tree/291e7922c9ca5b4e7a96ce9b5a0d8cceff718938/bridges/pianai.wechat)。
 
 ## 复现显示与清除
 
@@ -31,8 +31,15 @@ $LASTEXITCODE
 - 按钮 ID 为 `dismiss-` 加 32 位小写十六进制，共 40 个字符。空标识、旧版无标识按钮、错误长度或非法字符都不能触发收起。返回的写入回执也不能清除更晚到达的消息。
 - 会话或系统通知带有新消息时，依次关掉、打开两处预览开关。接入端已丢弃正文时，即使两个开关都已开启，常驻位和侧边位也应显示「新消息」。检查上条正文没有重现、未读归零后文字消失。
 
+## 未读数先到，摘要后到
+
+1. 使用合成会话，先把未读数从 2 改为 3，只给出时间和计数。确认即时提示和常驻位均可显示「新消息」。
+2. 保持未读数为 3，等岛仔读到占位文字后再提供摘要。检查即时提示在原位显示正文，常驻位在下一次刷新后接手。标识保持不变，已读后两个位置都收起。
+3. 分别在已读、手动收起、关闭预览、下一条到达后补入旧摘要，确认旧文字没有重新出现。对调会话与通知的到达顺序，检查同一条消息只提醒一次。
+
 ## 已执行的检查
 
 - 通过 `--plugin-test --input` 覆盖三种设置各 19 项模拟输入，共 57 项。涵盖短消息、无未读、系统通知、暂停、不可用、重名、未绑定、预览关闭、缺失正文、空行、草稿、无效标识、替换及敏感内容。
-- [接入端测试](https://github.com/thinamhoang05-lang/xiaotang-daozai-plugins/tree/baf848dd00c578624eab400dde5532b3561e9e0f/bridges/pianai.wechat/work/tests)覆盖 419 项检查、4,352 种脚本状态组合和合成微信会话列表切换。构建命令见[接入端说明](https://github.com/thinamhoang05-lang/xiaotang-daozai-plugins/tree/baf848dd00c578624eab400dde5532b3561e9e0f/bridges/pianai.wechat#复核)。
-- 以隔离宿主、测试端口和合成会话验证。常规模式下，模拟来信在 324 毫秒后显示，常驻位接手后仍保留超过 32 秒，读完后收起。极简模式下，模拟来信在 316 毫秒后显示。计时从模拟会话更新到提示窗口出现，不包括微信网络送达时间。
+- [接入端测试](https://github.com/thinamhoang05-lang/xiaotang-daozai-plugins/tree/291e7922c9ca5b4e7a96ce9b5a0d8cceff718938/bridges/pianai.wechat/work/tests)覆盖 519 项检查、4,352 种脚本状态组合和合成微信会话列表切换。构建命令见[接入端说明](https://github.com/thinamhoang05-lang/xiaotang-daozai-plugins/tree/291e7922c9ca5b4e7a96ce9b5a0d8cceff718938/bridges/pianai.wechat#复核)。
+- 1.1.2 接入端以隔离宿主、测试端口和合成会话验证。常规模式下，模拟来信在 324 毫秒后显示，常驻位接手后仍保留超过 32 秒，读完后收起。极简模式下，模拟来信在 316 毫秒后显示。计时从模拟会话更新到提示窗口出现，不包括微信网络送达时间。
+- 1.1.3 接入端配合同一测试包和岛仔 0.6.81。在常规模式下，岛仔已经读取「新消息」后再送入模拟正文，即时提示在 348 毫秒后补字，常驻位随后接手，已读后收起。极简模式下，模拟正文到达后 399 毫秒补字。另一次连续测试中，24 条分步更新全部补齐，最长用时 447 毫秒。计时从模拟列表提供摘要开始。
