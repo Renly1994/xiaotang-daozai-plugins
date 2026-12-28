@@ -52,6 +52,13 @@ function textOnly(s) {
   if(/验证码|校验码|动态码|口令|登录码|取件码|verification code|one.time code|passcode|\bOTP\b/i.test(line)) return "含敏感信息的消息";
   return line.replace(/(^|[^0-9])([0-9]{4,8})(?![0-9])/g,"$1••••");
 }
+function validSerial(value) {
+  return typeof value==="string" && value.length===32 && /^[a-f0-9]{32}$/.test(value);
+}
+function incoming(data) {
+  return data.active===true && data.bound===true && data.host===true && data.recent===true &&
+         (data.phase==="ready" || data.phase==="toast");
+}
 function view(i, data, feedback) {
   if (!data) {
     var notYet = !i.source || i.source.status === "unconfigured";
@@ -60,14 +67,17 @@ function view(i, data, feedback) {
   }
   var p = phases[data.phase], active = data.active === true;
   var listening=active && data.bound===true && data.host===true;
-  var recent = listening && data.recent===true && (data.phase==="ready" || data.phase==="toast");
+  var recent = incoming(data);
   var preview = data.preview === true && data.hostPreview === true;
   var keep=!!(i.settings && i.settings.compact==="keep");
   var status = {state:p[0],label:recent?"有新消息":p[1],summary:recent?(keep?"新消息会替换当前内容，也可以手动收起。":"微信读完后自动收起，新消息会替换当前内容。"):p[2]};
   var actions = [{id:"setup",label:data.bound?"偏爱设置":"选联系人"}];
   if (data.bound) actions.push({id:active?"pause":"resume",label:active?"暂停":"恢复"});
-  if (recent && typeof data.serial==="string") actions.push({id:"dismiss",label:"收起消息"});
-  else if(listening) actions.push({id:"test",label:"测试显示"});
+  // The host reads the source again before an action. Bind the click to
+  // the displayed line, never to a replacement returned by that read.
+  if (recent) {
+    if (validSerial(data.serial)) actions.push({id:"dismiss-"+data.serial,label:"收起消息"});
+  } else if(listening) actions.push({id:"test",label:"测试显示"});
   status.actions=actions;
   status.items = [
     {label:"提醒方式", detail:preview?"只显示最新一条":"隐藏正文", state:preview?"running":"idle",action:"privacy"},
@@ -82,7 +92,7 @@ function view(i, data, feedback) {
   var result={status:status};
   if(active && data.bound===true) {
     var line=recent && preview ? textOnly(data.line) : "";
-    if(recent && !preview) line="新消息";
+    if(recent && !line) line="新消息";
     // The host renews this short lease on every visible refresh. If the
     // bridge stops, a stale private preview must not linger in its cache.
     if(line && typeof i.now==="number" && isFinite(i.now) && i.now>0) {
@@ -97,21 +107,22 @@ function refresh(i) { return view(i,read(i),""); }
 function action(i) {
   var data=read(i), a=i.action||{};
   if (!data) return view(i,null,"");
-  if (["setup","test","pause","resume","dismiss","privacy"].indexOf(a.id)===-1) return view(i,data,"");
+  var clicked=typeof a.id==="string" && a.id.slice(0,8)==="dismiss-" ? a.id.slice(8) : "";
+  var dismiss=validSerial(clicked);
+  if (!dismiss && ["setup","test","pause","resume","privacy"].indexOf(a.id)===-1) return view(i,data,"");
+  if (dismiss && (!incoming(data) || data.serial!==clicked)) return view(i,data,"");
+  var kind=dismiss ? "dismiss" : a.id;
   if (a.lastWrite) {
     var res=a.lastWrite, b=res.body;
     if (res.status!==200 || !b || b.v!==1 || !Object.prototype.hasOwnProperty.call(phases,b.phase)) return view(i,data,"未能连接本机接入端，请重试。");
     var msgs={privacy:"请在本机窗口调整预览。",setup:"请在本机窗口里完成设置。",test:"测试文字会自动收起。",dismiss:"这条消息已收起。",pause:"提醒已暂停。",resume:"已恢复，从现在起等新消息。"};
-    return view(i,b,b.accepted===true?msgs[a.id]:"操作未完成，请检查接入端的连接状态。");
+    return view(i,b,b.accepted===true?msgs[kind]:"操作未完成，请检查接入端的连接状态。");
   }
-  var id=a.id==="privacy"?"setup":a.id;
+  var id=kind==="privacy"?"setup":kind;
   if (["setup","test","pause","resume","dismiss"].indexOf(id)===-1) return view(i,data,"");
   if((id==="test" || id==="dismiss") && (!data.host || !data.active || !data.bound)) return view(i,data,"请先连接并开启偏爱。");
   var out=view(i,data,"");
   out.request={key:"control",method:"POST",body:{command:id}};
-  if(id==="dismiss") {
-    if(typeof data.serial!=="string" || !/^[a-f0-9]{32}$/.test(data.serial))return view(i,data,"这条消息已收起。");
-    out.request.body.serial=data.serial;
-  }
+  if(dismiss) out.request.body.serial=clicked;
   return out;
 }
