@@ -50,17 +50,38 @@ function loadState(input) {
   return st;
 }
 
+var STALE_MS = 150000;   // 快照超过 2.5 分钟算过期（正常每 60 秒刷新一次）
+
 function readSource(input) {
   var src = input.source;
   if (!src || src.status === "unconfigured") return { kind: "unconfigured" };
   if (src.status !== "ready") return { kind: "offline" };
+  var data;
   try {
-    var data = JSON.parse(src.text);
-    if (!data || !Array.isArray(data.procs) || !data.mem) return { kind: "bad" };
-    return { kind: "ready", data: data };
+    data = JSON.parse(src.text);
   } catch (error) {
     return { kind: "bad" };
   }
+  if (!data || !Array.isArray(data.procs) || !data.mem || typeof data.at !== "number") return { kind: "bad" };
+  var now = typeof input.now === "number" ? input.now : Date.now();
+  var age = now - data.at;
+  if (!isFinite(age) || age < -60000) return { kind: "bad" };
+  if (age > STALE_MS) return { kind: "stale", data: data, age: age };
+  return { kind: "ready", data: data, age: age };
+}
+
+function clockText(ms) {
+  var d = new Date(ms);
+  var h = d.getHours();
+  var m = d.getMinutes();
+  var sec = d.getSeconds();
+  return (h < 10 ? "0" : "") + h + ":" + (m < 10 ? "0" : "") + m + ":" + (sec < 10 ? "0" : "") + sec;
+}
+
+function ageText(ms) {
+  var mins = Math.round(ms / 60000);
+  if (mins >= 1) return mins + " 分钟前";
+  return Math.max(1, Math.round(ms / 1000)) + " 秒前";
 }
 
 // 沿父进程链找应用根进程；父进程是系统壳、系统服务或启动器时停下，避免把互不相关的应用并在一起。
@@ -207,7 +228,28 @@ function render(input, st) {
       status: {
         state: "idle",
         label: "未授权本机进程数据",
-        summary: "插件详情 → 授权数据源：地址填 http://127.0.0.1:39778/procs",
+        summary: "插件详情 → 授权数据源：填 node proc-bridge.mjs --url 给出的完整地址（含 ?token=）",
+      },
+      storage: st,
+    };
+  }
+  if (parsed.kind === "bad") {
+    return {
+      status: {
+        state: "offline",
+        label: "进程数据格式不对",
+        summary: "返回的内容不是预期的进程快照（缺少 at / procs / mem）",
+      },
+      storage: st,
+    };
+  }
+  if (parsed.kind === "stale") {
+    return {
+      status: {
+        state: "offline",
+        label: clip("快照已过期（" + ageText(parsed.age) + "）", 40),
+        summary: clip("最近快照 " + clockText(parsed.data.at) + " · 采集器没有返回新数据", 120),
+        alert: "先确认桥接器在运行：node proc-bridge.mjs --status",
       },
       storage: st,
     };
@@ -216,9 +258,9 @@ function render(input, st) {
     return {
       status: {
         state: "offline",
-        label: parsed.kind === "bad" ? "进程数据格式不对" : "进程数据暂不可用",
-        summary: "桥接器没启动，或者地址不对",
-        alert: "先按 README 启动本机进程桥接器（默认 127.0.0.1:39778）",
+        label: "进程数据暂不可用",
+        summary: "桥接器没启动、地址或令牌不对，或者采集器没有返回数据",
+        alert: "按 README 启动本机进程桥接器（默认 127.0.0.1:39778）",
       },
       storage: st,
     };
@@ -226,16 +268,21 @@ function render(input, st) {
 
   var data = parsed.data;
   var list = visibleGroups(data, st, hideProtected);
+  // 第一次采样还没有 CPU 差值（cpuReady=false）或内存无效时显示 —，不把 0 当成真实读数
+  var cpuOk = data.cpuReady !== false && typeof data.cpu === "number" && isFinite(data.cpu) && data.cpu >= 0;
+  var mem = data.mem || {};
+  var memOk = Number(mem.totalMB) > 0;
+  var memPct = memOk && typeof mem.usedPct === "number" ? mem.usedPct + "%" : "—";
 
   var actions = [{ id: "find", label: "筛选" }];
   if (st.q || st.f) actions.push({ id: "clear", label: "清除" });
 
   var status = {
     state: "running",
-    label: clip("CPU " + cpuText(data.cpu) + " · 内存 " + (data.mem.usedPct || 0) + "% · " +
-      list.length + " 个应用", 40),
-    summary: clip("内存 " + Math.round((data.mem.usedMB || 0) / 1024) + "/" + Math.round((data.mem.totalMB || 0) / 1024) +
-      " GB · " + data.count + " 个进程" + (st.f ? " · 筛选：" + clip(st.f, 16) : ""), 120),
+    label: clip("CPU " + (cpuOk ? cpuText(data.cpu) : "—") + " · 内存 " + memPct + " · " + list.length + " 个应用", 40),
+    summary: clip("更新 " + clockText(data.at) + " · " + (memOk
+      ? "内存 " + Math.round((mem.usedMB || 0) / 1024) + "/" + Math.round(mem.totalMB / 1024) + " GB"
+      : "内存 —") + " · " + data.count + " 个进程" + (st.f ? " · 筛选：" + clip(st.f, 16) : ""), 120),
     items: [],
     actions: actions,
     fields: [{ key: "q", label: "应用名", max: 40, value: clip(st.q, 40) }],
