@@ -1,6 +1,7 @@
 // 歌词配色自定义 · 岛仔独立状态页插件（api: 1 / runtime: js / owner: status）
-// 在岛内直接调色并预览「逐字变色歌词」的 version 2 组合样式；
-// 授权本机回环桥接后，可一键写入配色并重启岛仔生效。
+// 纯离线、零权限：只在岛内调色、预览并复制完整的 version 2 lyrics.json。
+// 不读取、不改写任何其他插件或本机文件，也不重启宿主。
+// 基础样式模板派生自 swidan123.karaoke-lyrics（MIT），保留描边、透明度与双页上浮等未编辑字段。
 
 const W = 387;
 const H = 356;
@@ -9,8 +10,27 @@ const CW = W - M * 2;
 const ACCENT = "#5BB584";
 const DARK = "#1C2331";
 
+// 完整的 version 2 模板：除颜色外保留 outline / opacity / offsetY（含展开页上浮）。
+const BASE_LYRICS = {
+    version: 2,
+    island: {
+        base: "#FFFFFF",
+        highlight: { mode: "segment", colors: ["#38BDF8", "#A78BFA", "#F9A8D4"] },
+        opacity: { from: 0.72, to: 1 },
+        offsetY: { from: 0, to: -1.5, driver: "segment", easing: "pulse" },
+        outline: { color: "#0F172A", width: 0.5 }
+    },
+    expanded: {
+        base: "#FFFFFF",
+        highlight: { mode: "segment", colors: ["#38BDF8", "#A78BFA", "#F9A8D4"] },
+        opacity: { from: 0.72, to: 1 },
+        offsetY: { from: 0, to: -1, driver: "segment", easing: "pulse" },
+        outline: { color: "#0F172A", width: 0.5 }
+    }
+};
+
 const PRESETS = [
-    ["森屿 · 当前", "#F5FAFF", ["#5BB584", "#B1AE29", "#FABF67"]],
+    ["森屿 · 推荐", "#F5FAFF", ["#5BB584", "#B1AE29", "#FABF67"]],
     ["蓝紫粉 · 原版", "#FFFFFF", ["#38BDF8", "#A78BFA", "#F9A8D4"]],
     ["落日珊瑚", "#FFF7F0", ["#FF5E7E", "#FF9A3D", "#FFC53D"]],
     ["薄荷极光", "#F2FFFA", ["#10B981", "#2DD4BF", "#38BDF8"]],
@@ -28,6 +48,10 @@ const PALETTE = [
 ];
 
 const HEX_RE = /^#[0-9A-F]{6}$/;
+
+function clone(obj) {
+    return JSON.parse(JSON.stringify(obj));
+}
 
 function normHex(raw) {
     if (typeof raw !== "string") return null;
@@ -97,48 +121,19 @@ function cloneSurface(cfg) {
     };
 }
 
-function defaultSurface(presetIndex) {
-    const p = PRESETS[presetIndex] || PRESETS[0];
-    return { base: p[1], colors: p[2].slice(), mode: "segment", offsetY: true };
-}
-
-function defaultState() {
-    const island = defaultSurface(0);
+function defaultState(origin) {
+    const island = { base: "#FFFFFF", colors: ["#38BDF8", "#A78BFA", "#F9A8D4"],
+        mode: "segment", offsetY: true };
     return {
         island: island,
         expanded: cloneSurface(island),
         sync: true,
         surface: "island",
         slot: 0,
-        msg: "",
-        online: false
+        origin: origin || "initial",
+        msg: origin === "restored" ? "已恢复上次草稿" : "",
+        baseDoc: clone(BASE_LYRICS)
     };
-}
-
-function readRemote(input) {
-    const source = input && input.source;
-    if (!source || source.status !== "ready" || typeof source.text !== "string") return null;
-    try {
-        const obj = JSON.parse(source.text);
-        return obj && obj.ok ? obj : null;
-    } catch (e) {
-        return null;
-    }
-}
-
-function parseSurfaceFromLyrics(node, fallback) {
-    if (!node || typeof node !== "object") return cloneSurface(fallback);
-    const base = normHex(node.base) || fallback.base;
-    let colors = fallback.colors.slice();
-    if (node.highlight && Array.isArray(node.highlight.colors)) {
-        const parsed = node.highlight.colors.map(normHex).filter(Boolean).slice(0, 5);
-        if (parsed.length) colors = parsed;
-    }
-    let mode = fallback.mode;
-    if (node.highlight && node.highlight.mode === "line") mode = "line";
-    if (node.highlight && node.highlight.mode === "segment") mode = "segment";
-    const offsetY = node.offsetY ? true : false;
-    return { base, colors, mode, offsetY };
 }
 
 function parseStoredSurface(raw, fallback) {
@@ -150,42 +145,28 @@ function parseStoredSurface(raw, fallback) {
         base,
         colors: colors.length ? colors : fallback.colors.slice(),
         mode: raw.mode === "line" || raw.mode === "none" ? raw.mode : "segment",
-        offsetY: !!raw.offsetY
+        offsetY: raw.offsetY !== false
     };
 }
 
-function stateFromRemote(remote) {
-    const st = defaultState();
-    if (!remote || !remote.current || typeof remote.current !== "object") return st;
-    const cur = remote.current;
-    const island = parseSurfaceFromLyrics(cur.island, st.island);
-    const expanded = parseSurfaceFromLyrics(cur.expanded, island);
-    st.island = island;
-    st.expanded = expanded;
-    st.sync = JSON.stringify(island) === JSON.stringify(expanded);
-    return st;
-}
-
 function initState(input) {
-    const remote = readRemote(input);
-    const base = defaultState();
     const saved = input && input.storage && typeof input.storage === "object" ? input.storage : null;
-    let st;
     if (!saved || !saved.island || !saved.expanded) {
-        st = remote ? stateFromRemote(remote) : base;
-    } else {
-        st = {
-            island: parseStoredSurface(saved.island, base.island),
-            expanded: parseStoredSurface(saved.expanded, base.expanded),
-            sync: saved.sync !== false,
-            surface: saved.surface === "expanded" ? "expanded" : "island",
-            slot: typeof saved.slot === "number" ? saved.slot : 0,
-            msg: "",
-            online: !!remote
-        };
+        return defaultState("initial");
     }
-    st.online = !!remote;
-    st.initialized = true;
+    const base = defaultState("restored");
+    const st = {
+        island: parseStoredSurface(saved.island, base.island),
+        expanded: parseStoredSurface(saved.expanded, base.expanded),
+        sync: saved.sync !== false,
+        surface: saved.surface === "expanded" ? "expanded" : "island",
+        slot: typeof saved.slot === "number" ? saved.slot : 0,
+        origin: saved.origin === "draft" || saved.origin === "preset" || saved.origin === "restored"
+            ? saved.origin : "restored",
+        msg: "已恢复上次草稿",
+        baseDoc: saved.baseDoc && typeof saved.baseDoc === "object" && saved.baseDoc.version === 2
+            ? clone(saved.baseDoc) : clone(BASE_LYRICS)
+    };
     return st;
 }
 
@@ -202,20 +183,33 @@ function writeSurface(st, cfg) {
     }
 }
 
+function markDirty(st, msg) {
+    st.origin = "draft";
+    st.msg = msg || "草稿已修改，复制后生效";
+}
+
+// 从完整的 version 2 模板出发，只覆盖颜色相关字段；保留描边、透明度、展开页上浮等未编辑字段。
 function buildLyrics(st) {
-    const out = { version: 2 };
+    const out = clone(st.baseDoc || BASE_LYRICS);
+    out.version = 2;
     for (const key of ["island", "expanded"]) {
         const cfg = st[key];
-        const node = { base: cfg.base };
-        if (cfg.mode !== "none" && cfg.colors.length) {
-            node.highlight = { mode: cfg.mode, colors: cfg.colors.slice() };
+        if (!out[key] || typeof out[key] !== "object") out[key] = {};
+        out[key].base = cfg.base;
+        if (cfg.mode === "none") {
+            delete out[key].highlight;
+        } else {
+            out[key].highlight = { mode: cfg.mode, colors: cfg.colors.slice() };
         }
-        if (key === "island" && cfg.offsetY && cfg.mode !== "none") {
-            node.offsetY = { from: 0, to: -2, driver: cfg.mode, easing: "pulse" };
-        }
-        out[key] = node;
+        if (!cfg.offsetY) delete out[key].offsetY;
     }
     return out;
+}
+
+function originBadge(origin) {
+    if (origin === "draft") return "自定义草稿";
+    if (origin === "preset" || origin === "restored") return "已载入方案";
+    return "初始预设";
 }
 
 function gradient(colors, x1, y1, x2, y2) {
@@ -248,24 +242,25 @@ function render(st) {
         { key: "c1", label: "起始色", value: cfg.colors[0] || cfg.base, max: 7 },
         { key: "c2", label: "结束色", value: cfg.colors[cfg.colors.length - 1] || cfg.base, max: 7 }
     ];
+    const badge = originBadge(st.origin);
 
-    // Header
+    // Header + state badge
     nodes.push({ text: "歌词配色自定义", at: [10, 19], size: 15, weight: 600, fill: "$text" });
     nodes.push({
-        id: "link-pill",
-        translate: [284, 5],
+        id: "origin-pill",
+        translate: [274, 5],
         group: [
-            { rect: [0, 0, 95, 20], r: 10, fill: "$card", stroke: "$track", width: 0.8 },
-            { circle: [11, 10, 3.4], fill: st.online ? "#5BB584" : "#E26663" },
-            { text: st.online ? "桥接在线" : "桥接未连", at: [20, 13.5], size: 10,
-              fill: st.online ? "#5BB584" : "$muted" }
+            { rect: [0, 0, 105, 20], r: 10, fill: "$card", stroke: "$track", width: 0.8 },
+            { circle: [11, 10, 3.4], fill: st.origin === "draft" ? "#F59E0B" : ACCENT },
+            { text: badge, at: [20, 13.5], size: 10,
+              fill: st.origin === "draft" ? "#F59E0B" : "$muted" }
         ],
         hit: { action: "status" },
-        hover: { details: st.online
-            ? ["本机桥接已连接，可一键应用配色并重启岛仔。"]
-            : ["未连接到本机桥接服务（127.0.0.1:39779）。",
-               "启动「歌词配色桥接.pyw」并在插件授权数据源中确认回环地址。",
-               "未连接时仍可预览、调色并复制 lyrics.json。"] }
+        hover: { details: [
+            "纯离线插件，零权限：不读取或改写本机其他插件、不重启岛仔。",
+            "调好后点「复制配色 JSON」，粘贴到「逐字变色歌词」的 lyrics.json 即可生效。",
+            "输出保留描边、透明度与展开页上浮等未编辑字段。"
+        ] }
     });
 
     // Preview capsule
@@ -282,8 +277,7 @@ function render(st) {
     nodes.push({ text: st.surface === "island" ? "岛上预览" : "展开页预览",
         at: [366, 45], size: 9, align: "right", fill: "$muted" });
     if (st.msg) {
-        nodes.push({ text: st.msg, at: [366, 74], size: 9, align: "right",
-            fill: st.online ? "#5BB584" : "#E8704A" });
+        nodes.push({ text: st.msg, at: [366, 74], size: 9, align: "right", fill: "$muted" });
     }
 
     // Tabs / mode / offset
@@ -336,7 +330,7 @@ function render(st) {
     nodes.push(pill("add", 296, 186, 42, 22, "+色", cfg.colors.length < 5, "add"));
     nodes.push(pill("del", 342, 186, 37, 22, "-色", cfg.colors.length > 1, "del"));
 
-    // Palette 3 rows x 8 (32 colors)
+    // Palette 3 rows x 8 (24 colors)
     const currentColor = st.slot === 0 ? cfg.base : cfg.colors[st.slot - 1];
     for (let i = 0; i < PALETTE.length; i++) {
         const col = i % 8, row = Math.floor(i / 8);
@@ -364,40 +358,30 @@ function render(st) {
     nodes.push(pill("lit-up", 230, 300, 70, 22, "亮度 +", false, "lit-up"));
     nodes.push(pill("sync", 304, 300, 75, 22, "同步双页", st.sync, "sync"));
 
-    // Bottom actions
-    nodes.push({
-        id: "apply",
-        translate: [8, 326],
-        group: [
-            { rect: [0, 0, 152, 28], r: 8, fill: ACCENT, hit: { action: "apply" } },
-            { text: "应用并重启", at: [76, 18], size: 12, weight: 600, align: "center", fill: "#102A20" }
-        ]
-    });
+    // Bottom actions: offline copy + reset
     nodes.push({
         id: "copy",
-        translate: [166, 326],
+        translate: [8, 326],
         group: [
-            { rect: [0, 0, 110, 28], r: 8, fill: "$card", stroke: "$track", width: 0.8,
+            { rect: [0, 0, 220, 28], r: 8, fill: ACCENT,
               hit: { copy: JSON.stringify(buildLyrics(st)) } },
-            { text: "复制配色", at: [55, 18], size: 11, weight: 500, align: "center", fill: "$text" }
+            { text: "复制配色 JSON", at: [110, 18], size: 12, weight: 600, align: "center", fill: "#102A20" }
         ],
-        hover: { hint: "复制 version 2 的 lyrics.json" }
+        hover: { hint: "复制完整 version 2 lyrics.json，保留未编辑字段" }
     });
-    nodes.push(pill("reset", 282, 326, 97, 28, "恢复原版", false, "reset", { size: 11 }));
+    nodes.push(pill("reset", 236, 326, 143, 28, "恢复官方原版", false, "reset", { size: 11 }));
 
     return {
         canvas: { height: H, nodes },
-        status: {
-            state: st.online ? "running" : "idle",
-            label: st.online ? "桥接已连接" : "未连接本机桥接",
-            fields
-        },
+        status: { state: "idle", label: badge, fields },
         storage: {
             island: st.island,
             expanded: st.expanded,
             sync: st.sync,
             surface: st.surface,
-            slot: st.slot
+            slot: st.slot,
+            origin: st.origin,
+            baseDoc: st.baseDoc
         }
     };
 }
@@ -407,6 +391,7 @@ function setSlotColor(st, hex) {
     if (st.slot === 0) cfg.base = hex;
     else cfg.colors[st.slot - 1] = hex;
     writeSurface(st, cfg);
+    markDirty(st);
 }
 
 function shiftSurface(st, dh, dl) {
@@ -414,6 +399,7 @@ function shiftSurface(st, dh, dl) {
     cfg.base = shiftHex(cfg.base, dh, dl);
     cfg.colors = cfg.colors.map(c => shiftHex(c, dh, dl));
     writeSurface(st, cfg);
+    markDirty(st);
 }
 
 function applyHexForm(st, form) {
@@ -422,21 +408,24 @@ function applyHexForm(st, form) {
     const c1 = normHex(form.c1 || "");
     const c2 = normHex(form.c2 || "");
     const cfg = activeSurface(st);
-    if (base) cfg.base = base;
+    let changed = false;
+    if (base) { cfg.base = base; changed = true; }
     if (c1) {
         if (cfg.colors.length) cfg.colors[0] = c1;
         else cfg.colors.push(c1);
+        changed = true;
     }
     if (c2) {
         if (cfg.colors.length > 1) cfg.colors[cfg.colors.length - 1] = c2;
         else cfg.colors.push(c2);
+        changed = true;
     }
     writeSurface(st, cfg);
+    if (changed) markDirty(st, "HEX 已填入草稿");
 }
 
 function refresh(input) {
-    const st = initState(input);
-    return render(st);
+    return render(initState(input));
 }
 
 function action(input) {
@@ -444,17 +433,8 @@ function action(input) {
     const act = input && input.action ? input.action : {};
     const id = typeof act.id === "string" ? act.id : "";
 
-    // Receipt for a previous POST
-    if (act.lastWrite) {
-        const lw = act.lastWrite;
-        if (lw.error) st.msg = "写入失败：" + String(lw.error).slice(0, 12);
-        else if (lw.status >= 200 && lw.status < 300) st.msg = "已应用，重启中";
-        else st.msg = "写入返回 " + String(lw.status || "未知");
-        return render(st);
-    }
-
     if (id === "status") {
-        st.msg = st.online ? "桥接在线，可点应用" : "请先启动桥接服务";
+        st.msg = "离线模式：复制配色 JSON 后粘贴到歌词样式";
         return render(st);
     }
     if (id === "tab-island" || id === "tab-expanded") {
@@ -464,10 +444,12 @@ function action(input) {
         const cfg = activeSurface(st);
         cfg.mode = id.slice(5);
         writeSurface(st, cfg);
+        markDirty(st);
     } else if (id === "offset") {
         const cfg = activeSurface(st);
         cfg.offsetY = !cfg.offsetY;
         writeSurface(st, cfg);
+        markDirty(st);
     } else if (id.indexOf("preset-") === 0) {
         const idx = parseInt(id.slice(7), 10);
         if (idx >= 0 && idx < PRESETS.length) {
@@ -475,7 +457,8 @@ function action(input) {
                 mode: activeSurface(st).mode, offsetY: activeSurface(st).offsetY };
             writeSurface(st, cfg);
             st.slot = 0;
-            st.msg = "已选「" + PRESETS[idx][0] + "」";
+            st.origin = "preset";
+            st.msg = "已载入「" + PRESETS[idx][0] + "」";
         }
     } else if (id.indexOf("slot-") === 0) {
         const idx = parseInt(id.slice(5), 10);
@@ -485,7 +468,6 @@ function action(input) {
         if (idx >= 0 && idx < PALETTE.length) setSlotColor(st, PALETTE[idx]);
     } else if (id === "hex") {
         applyHexForm(st, act.form);
-        st.msg = "HEX 已填入";
     } else if (id === "add") {
         const cfg = activeSurface(st);
         if (cfg.colors.length < 5) {
@@ -493,6 +475,7 @@ function action(input) {
             cfg.colors.push(shiftHex(last, 0.02, 0.05));
             writeSurface(st, cfg);
             st.slot = cfg.colors.length;
+            markDirty(st);
         }
     } else if (id === "del") {
         const cfg = activeSurface(st);
@@ -500,6 +483,7 @@ function action(input) {
             cfg.colors.pop();
             writeSurface(st, cfg);
             st.slot = Math.min(st.slot, cfg.colors.length);
+            markDirty(st);
         }
     } else if (id === "hue-down" || id === "hue-up") {
         shiftSurface(st, id === "hue-up" ? 0.025 : -0.025, 0);
@@ -514,16 +498,11 @@ function action(input) {
             st.expanded = cloneSurface(st[st.surface]);
             st.sync = true;
         }
-    } else if (id === "apply" || id === "reset") {
-        if (!st.online) {
-            st.msg = "未连接桥接，可先复制配色";
-            return render(st);
-        }
-        const body = id === "apply" ? buildLyrics(st) : {};
-        st.msg = "正在应用并重启…";
-        const out = render(st);
-        out.request = { key: id, method: "POST", body };
-        return out;
+        markDirty(st);
+    } else if (id === "reset") {
+        const fresh = defaultState("preset");
+        Object.keys(fresh).forEach(k => { st[k] = fresh[k]; });
+        st.msg = "已恢复官方原版，可复制配色";
     }
     return render(st);
 }
