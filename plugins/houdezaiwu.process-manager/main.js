@@ -147,6 +147,10 @@ function groupProcs(data) {
       if (!parent) break;
       if (parent.pid === cur.pid) break;
       if (SHELL_NAMES[normName(parent.name)]) break;
+      // Windows 上原父进程退出后 PPID 可能指向被重用的 PID：只有父进程的创建时间有效、且不晚于子进程，
+      // 才确认这是同一个应用的父子关系。任一方缺创建时间、或父比子新 → 不合并（保守：无法确认归属的进程
+      // 不会被并进这组的待结束目标）。
+      if (!(parent.startedAt > 0) || !(cur.startedAt > 0) || parent.startedAt > cur.startedAt) break;
       cur = parent;
       depth += 1;
     }
