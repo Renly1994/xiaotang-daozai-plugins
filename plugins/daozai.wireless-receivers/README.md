@@ -380,3 +380,24 @@
 ## 1.5.39 新增接收器
 
 - `373B:11D8` ATK 2.4G 8K 鼠标接收器（[鸭嘴兽 Ultra 用户反馈](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-8135645789)，[共享接收器 ID 目录](https://manuals.plus/devices/usb/373b/device/11d8)）。只补充识别，避免绑定可能共用的鼠标型号；电量和充电状态待原机确认。
+
+## 1.5.40 补充的接收器
+
+| USB VID:PID | 接收器与证据 |
+| --- | --- |
+| 373B:10F0 | ATK 2.4G 1K 鼠标接收器，[A9 Pro 反馈](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-8148980599)，[交叉核实](https://github.com/ferloom/Wireless-Device-Battery-Monitor/blob/main/RELEASE_NOTES.md)。按共享接收器名称显示，不限定具体型号。 |
+| 32C2:0066 | OnMicro 2.4G 鼠标接收器，[狼蛛 SC330 反馈](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-8169115434)，[独立枚举记录](https://github.com/ksanjeev284/acer-popgo-companion/blob/main/docs/HARDWARE.md)。按共享接收器名称显示。 |
+| 1532:00C5 | 雷蛇 DeathAdder V3 HyperSpeed 2.4G 接收器，[反馈](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-8173252336)，[无线 ID 交叉核实](https://github.com/openrazer/openrazer/issues/2294)，不包含有线 1532:00C4。 |
+
+仅补充识别，不新增或宣称电量、充电状态读取，原机待复测。
+
+## 1.5.41 补充的接收器
+
+| USB VID:PID | 接收器与证据 |
+| --- | --- |
+| 20BC:5195 | 北通鲲鹏40精英 BTP-KP40E，[接收器单独连接报告](https://github.com/Renly1994/xiaotang-daozai/issues/667)、[上游反馈](https://github.com/HeyOkay/HaloBattery/issues/945)；不收录未在线的 5194。 |
+| 1532:101B | 雷蛇 BlackShark V3 Pro PlayStation，[用户反馈](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-8177478872)、[接收器与有线 ID 区分](https://github.com/A1mAssist/OpenSynapse/blob/main/docs/SUPPORTED_DEVICES.md)；不收录有线 101C。 |
+| 09DA:0025 | 双飞燕 A4Tech 2.4G 鼠标接收器，[G3-760N 反馈](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-8177786029)、[同 ID 与 HID 集合](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/issues/4788)，使用通用接收器名称。 |
+| 062A:4101 | MosArt 共用 2.4G 键鼠接收器，[摩天手 X210 反馈](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-8179935265)、[USB ID](https://usb-ids.gowdy.us/read/UD/062a/4101)、[X210 官方页面](https://mofii.com/lang_en/index.php?c=show&id=47)。共用 ID 不绑定单一设备，不能独立区分所连接键盘和鼠标。 |
+
+本次仅新增接收器识别；不添加电量协议、不宣称电量或充电已验证，须原机复测。
