@@ -17,21 +17,7 @@
   ],
   "dataVersion": 1,
   "settings": [],
-  "permissions": {
-    "source.read": "loopback",
-    "source.write": "loopback"
-  },
-  "loopbackDefaultUrl": "http://127.0.0.1:39779/state",
-  "writeSources": [
-    {
-      "key": "apply",
-      "path": "/apply"
-    },
-    {
-      "key": "reset",
-      "path": "/reset"
-    }
-  ],
+  "permissions": {},
   "statusLayout": {
     "components": [
       {
