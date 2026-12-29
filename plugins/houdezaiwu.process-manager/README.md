@@ -17,7 +17,7 @@ http://127.0.0.1:39778/procs?token=<令牌>
 本插件需要先在本机运行配套的**进程桥接器**（只读，仅监听 `127.0.0.1`，默认要求配对令牌，源码见下方）：
 
 1. 安装 Node.js 18 或更高版本。
-2. 下载桥接器源码（v1.0.1），解压到任意目录。
+2. 下载桥接器源码（v1.0.2），解压到任意目录。
 3. 在该目录打开 PowerShell 运行 `node proc-bridge.mjs`（首次启动会生成 `token.txt`）；想后台运行可双击 `install-autostart.vbs`（登录自启），再运行 `wscript start-bridge.vbs`。
 4. 停止：`node proc-bridge.mjs --stop`。查看状态：`node proc-bridge.mjs --status`。
 
@@ -27,7 +27,8 @@ http://127.0.0.1:39778/procs?token=<令牌>
 
 - 数据来源：本机桥接器 `GET http://127.0.0.1:39778/procs`，读取 `at`、`cpuReady`、`cpu`、`mem`、`count`，以及每个进程的 `pid`、`ppid`、`name`、`memMB`、`cpuPct`、`protected`。权限只有 `source.read: loopback`，不联网，不上传。
 - 配对令牌：桥接器默认要求令牌。宿主 0.6.81 的清单里 `loopbackBearer` 只能和 `source.write` 一起声明，只读插件用不了宿主注入的 `Authorization` 头，所以令牌放在授权地址的 `?token=` 查询参数里（只允许这唯一的查询参数）。桥接器校验 `Host` 必须为本机回环地址加本端口，只接受固定的 `GET /procs` 与 `GET /health`，拒绝带 `Origin` / `Sec-Fetch-Site` 的浏览器请求。
-- 桥接器源码与启停方法（固定版本 v1.0.1）：<https://github.com/wings-of-liberty-zdy/daozai-process-bridge/releases/tag/v1.0.1>（Windows 10/11，需要 Node.js 18+，不需要管理员权限，也不改动执行策略）。
+- **隐私提醒**：岛仔会把这条授权地址（含 `?token=`）保存在授权记录里，设置弹窗和悬停提示会完整显示它，它不是宿主的加密凭据栏位。令牌只在本机使用，**请不要截图、录屏或把授权地址分享给他人**。要更换令牌：停止桥接器 → 删除桥接器目录的 `token.txt` → 重新启动（生成新令牌）→ 用 `node proc-bridge.mjs --url` 取新地址，回到岛仔「授权数据源」重新粘贴保存，旧地址随即失效。
+- 桥接器源码与启停方法（固定版本 v1.0.2）：<https://github.com/wings-of-liberty-zdy/daozai-process-bridge/releases/tag/v1.0.2>（Windows 10/11，需要 Node.js 18+，不需要管理员权限，也不改动执行策略）。
 - 刷新：状态页可见时每 60 秒刷新一次。
 - 支持范围：Windows 10/11。受保护的系统进程默认隐藏；CPU 读取不到的内核进程显示 `—`。
 - 许可：MIT，见 `LICENSE`。
