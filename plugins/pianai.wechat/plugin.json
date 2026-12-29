@@ -2,7 +2,7 @@
   "id": "pianai.wechat",
   "name": "偏爱",
   "author": "thinamhoang05-lang",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "api": 1,
   "runtime": "js",
   "owner": "status",
@@ -16,7 +16,8 @@
     "action",
     "settings",
     "island.pinned",
-    "notice"
+    "notice",
+    "status.canvas"
   ],
   "permissions": {
     "source.read": "loopback",
@@ -32,17 +33,21 @@
   "settings": [
     {
       "key": "compact",
-      "label": "常驻位内容",
+      "label": "消息保留",
       "type": "choice",
-      "default": "quiet",
+      "default": "new",
       "choices": [
         {
-          "value": "quiet",
-          "label": "常驻状态与新消息"
+          "value": "new",
+          "label": "微信已读后隐藏"
         },
         {
-          "value": "new",
-          "label": "仅在有新消息时显示"
+          "value": "keep",
+          "label": "保留到下一条"
+        },
+        {
+          "value": "quiet",
+          "label": "微信已读后隐藏（旧版设置）"
         }
       ]
     }
