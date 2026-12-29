@@ -1,7 +1,7 @@
 {
   "id": "daozai.wireless-receivers",
   "api_version": 2,
-  "version": "1.5.40",
+  "version": "1.5.41",
   "receivers": [
     {
       "vid": "1956",
@@ -1733,6 +1733,26 @@
       "vid": "1532",
       "pid": "00C5",
       "name": "雷蛇 DeathAdder V3 HyperSpeed 2.4G 接收器"
+    },
+    {
+      "vid": "20BC",
+      "pid": "5195",
+      "name": "北通鲲鹏40精英版 BTP-KP40E 2.4G 手柄接收器"
+    },
+    {
+      "vid": "1532",
+      "pid": "101B",
+      "name": "雷蛇 BlackShark V3 Pro PlayStation 2.4G 耳机接收器"
+    },
+    {
+      "vid": "09DA",
+      "pid": "0025",
+      "name": "双飞燕 A4Tech 2.4G 鼠标接收器"
+    },
+    {
+      "vid": "062A",
+      "pid": "4101",
+      "name": "MosArt 2.4G 键鼠接收器"
     }
   ]
 }
