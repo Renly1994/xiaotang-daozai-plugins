@@ -1,0 +1,18 @@
+{
+  "id": "senyu.wanxiang-lyrics",
+  "name": "万象歌词",
+  "author": "heshenyo",
+  "version": "1.0.0",
+  "api": 1,
+  "runtime": "assets",
+  "entry": "lyrics.json",
+  "cover": "cover.png",
+  "owner": "appearance",
+  "capabilities": [
+    "appearance.lyrics"
+  ],
+  "dataVersion": 1,
+  "permissions": {},
+  "settings": []
+}
+
