@@ -57,12 +57,6 @@
       "label": "隐藏受保护的系统进程",
       "type": "switch",
       "default": "true"
-    },
-    {
-      "key": "confirm",
-      "label": "结束前需要确认",
-      "type": "switch",
-      "default": "true"
     }
   ],
   "statusLayout": {

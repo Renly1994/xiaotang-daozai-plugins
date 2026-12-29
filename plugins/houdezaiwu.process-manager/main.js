@@ -38,6 +38,28 @@ function dotColor(cpu) {
   return "#7A8296";
 }
 
+function sanitizeLocked(v) {
+  if (!v || typeof v !== "object") return null;
+  if (!Array.isArray(v.targets) || !v.targets.length || v.targets.length > 64) return null;
+  if (typeof v.at !== "number" || typeof v.sourceAt !== "number") return null;
+  var targets = [];
+  for (var i = 0; i < v.targets.length; i += 1) {
+    var t = v.targets[i];
+    if (!t || typeof t.pid !== "number" || typeof t.name !== "string" || typeof t.startedAt !== "number" || !(t.startedAt > 0)) return null;
+    targets.push({ pid: t.pid, name: t.name, startedAt: t.startedAt });
+  }
+  return {
+    key: String(v.key || ""),
+    name: String(v.name || ""),
+    rootPid: Number(v.rootPid) || 0,
+    count: targets.length,
+    targets: targets,
+    sourceAt: v.sourceAt,
+    instance: typeof v.instance === "string" ? v.instance : "",
+    at: v.at,
+  };
+}
+
 function loadState(input) {
   var raw = input.storage || {};
   var settings = input.settings || {};
@@ -47,7 +69,9 @@ function loadState(input) {
     sortSetting: typeof raw.sortSetting === "string" ? raw.sortSetting : "",
     q: typeof raw.q === "string" ? raw.q : "",
     f: typeof raw.f === "string" ? raw.f : "",
-    pending: raw.pending && Array.isArray(raw.pending.pids) ? raw.pending : null,
+    sel: sanitizeLocked(raw.sel),
+    pending: sanitizeLocked(raw.pending),
+    submitting: sanitizeLocked(raw.submitting),
     result: raw.result && typeof raw.result.at === "number" ? raw.result : null,
   };
   var want = settings.sort === "cpu" || settings.sort === "name" ? settings.sort : "mem";
@@ -164,9 +188,15 @@ function groupProcs(data) {
     if (p.protected && p.pid === root.pid) g.rootProtected = true;
   }
   for (var j = 0; j < groups.length; j += 1) {
-    if (groups[j].killPids.indexOf(groups[j].rootPid) < 0) groups[j].rootProtected = true;
-    // 根进程受保护（岛仔自身、系统关键进程）→ 整组不可结束，避免只杀掉 helper 误导用户
-    groups[j].protected = groups[j].killPids.length === 0 || Boolean(groups[j].rootProtected);
+    var g = groups[j];
+    var anyProtected = false;
+    for (var k = 0; k < g.pids.length; k += 1) {
+      var member = byPid[g.pids[k]];
+      if (member && member.protected) anyProtected = true;
+    }
+    if (g.killPids.indexOf(g.rootPid) < 0) g.rootProtected = true;
+    // 根进程或组里任何一个成员受保护（岛仔自身、系统关键进程）→ 整组不可结束，不会只杀掉一部分
+    g.protected = g.killPids.length === 0 || Boolean(g.rootProtected) || anyProtected;
   }
   return groups;
 }
@@ -216,7 +246,7 @@ function visibleGroups(data, st, hideProtected) {
 function resolveTarget(list, text) {
   var q = String(text == null ? "" : text).trim();
   if (!q) {
-    return list.length ? { group: list[0] } : { error: "没有可结束的应用" };
+    return { error: "先点一行选中应用，或输入序号 / 应用名" };
   }
   if (/^[0-9]{1,4}$/.test(q)) {
     var index = Number(q);
@@ -238,16 +268,18 @@ function resolveTarget(list, text) {
   return { error: "没找到「" + clip(q, 12) + "」" };
 }
 
-// 用画布画可滚动的应用列表：分组带 clip + scroll；每行一个透明热区，点一下即选中该应用。
-function buildCanvas(list, pending, st) {
+// 用画布画可滚动的应用列表：分组带 clip + scroll；点一行 = 只选中（不会直接结束）。
+function buildCanvas(list, st) {
   var rows = list.length > MAX_ROWS ? list.slice(0, MAX_ROWS) : list;
   var nodes = [];
-  var pendingName = pending ? String(pending.name).toLowerCase() : "";
+  var active = st.pending || st.sel || null;
+  var activeKey = active ? active.key : "";
+  var locked = Boolean(st.pending || st.submitting);
   for (var i = 0; i < rows.length; i += 1) {
     var g = rows[i];
     var top = i * ROW;
     var mid = top + ROW / 2;
-    var selected = pendingName && String(g.name).toLowerCase() === pendingName;
+    var selected = activeKey && g.key === activeKey;
     var label = (i + 1) + ". " + clip(g.name, 15) + (g.count > 1 ? " ×" + g.count : "");
     var hitPid = g.killPids.indexOf(g.rootPid) >= 0 ? g.rootPid : (g.killPids[0] || 0);
     var row = {
@@ -255,7 +287,7 @@ function buildCanvas(list, pending, st) {
       r: 5,
       fill: selected ? "#E2666326" : "#FFFFFF00",
     };
-    if (!selected && hitPid) {
+    if (!selected && !locked && hitPid) {
       row.hit = { action: "k" + hitPid };
       row.hover = { fill: "#FFFFFF14", hint: "选中 " + clip(g.name, 18) };
     }
@@ -293,31 +325,88 @@ function buildCanvas(list, pending, st) {
   };
 }
 
-function pendingOf(group, at) {
-  var tree = !group.rootProtected && group.killPids.indexOf(group.rootPid) >= 0;
+// 待结束/已提交记录：把「当时看到的那一组实例」逐个锁定为 {pid, name, startedAt}
+function killTargets(group, data) {
+  var byPid = {};
+  var procs = data.procs || [];
+  for (var i = 0; i < procs.length; i += 1) {
+    if (procs[i] && typeof procs[i].pid === "number") byPid[procs[i].pid] = procs[i];
+  }
+  var list = [];
+  for (var j = 0; j < group.killPids.length; j += 1) {
+    var pid = group.killPids[j];
+    var p = byPid[pid];
+    if (!p || typeof p.startedAt !== "number" || !(p.startedAt > 0)) return null;
+    list.push({ pid: pid, name: String(p.name), startedAt: p.startedAt });
+  }
+  return list.length ? list : null;
+}
+
+function targetRecord(group, data, now) {
+  if (!group || group.protected) return null;
+  if (typeof data.instance !== "string" || !data.instance) return null;   // 旧桥接器没有实例 ID
+  var targets = killTargets(group, data);
+  if (!targets) return null;
   return {
-    name: group.name,
-    pids: group.killPids.slice(0, 64),
+    key: group.key,
+    name: String(group.name),
     rootPid: group.rootPid,
-    tree: tree,
-    count: group.killPids.length,
-    memMB: group.memMB,
-    cpuPct: group.cpuKnown ? group.cpuPct : -1,
-    at: at,
+    count: targets.length,
+    targets: targets,
+    sourceAt: data.at,
+    instance: data.instance,
+    at: now,
   };
 }
 
-// 结束请求：能树杀就只发根 PID（/T 带走子进程），否则逐个发
-function killBody(pending) {
-  var pids = pending.tree && pending.rootPid ? [pending.rootPid] : pending.pids.slice(0, 64);
-  return { name: pending.name, pids: pids, group: pending.pids.slice(0, 64) };
+function sameTargets(a, b) {
+  if (!a || !b || a.length !== b.length) return false;
+  var x = a.slice().sort(function (p, q) { return p.pid - q.pid; });
+  var y = b.slice().sort(function (p, q) { return p.pid - q.pid; });
+  for (var i = 0; i < x.length; i += 1) {
+    if (x[i].pid !== y[i].pid) return false;
+    if (String(x[i].name).toLowerCase() !== String(y[i].name).toLowerCase()) return false;
+    if (x[i].startedAt !== y[i].startedAt) return false;
+  }
+  return true;
 }
+
+function groupByKey(data, key) {
+  var all = groupProcs(data);
+  for (var i = 0; i < all.length; i += 1) if (all[i].key === key) return all[i];
+  return null;
+}
+
+// 提交/确认前核对：桥接器实例、快照时间、组成员（每个 PID 的名字与创建时间）都必须和锁定的一致
+function verifyLocked(record, data) {
+  if (!record || typeof data.instance !== "string" || data.instance !== record.instance) return "restart";
+  if (data.at !== record.sourceAt) return "data";
+  var group = groupByKey(data, record.key);
+  if (!group || group.protected) return "target";
+  var nowTargets = killTargets(group, data);
+  if (!nowTargets || !sameTargets(nowTargets, record.targets)) return "target";
+  return "";
+}
+
+function countRemaining(targets, data) {
+  var byPid = {};
+  var procs = data.procs || [];
+  for (var i = 0; i < procs.length; i += 1) if (procs[i] && typeof procs[i].pid === "number") byPid[procs[i].pid] = procs[i];
+  var alive = 0;
+  for (var j = 0; j < targets.length; j += 1) {
+    var t = targets[j];
+    var p = byPid[t.pid];
+    if (p && p.startedAt === t.startedAt) alive += 1;
+  }
+  return alive;
+}
+
+var PENDING_TTL = 30000;   // 待确认的有效期：30 秒；到点或在提交时检查
 
 function render(input, st) {
   var settings = input.settings || {};
   var hideProtected = String(settings.hide_protected) !== "false";
   var now = nowOf(input);
-  var result = st.result && now - st.result.at < RESULT_TTL ? st.result : null;
   var parsed = readSource(input);
 
   if (parsed.kind === "unconfigured") {
@@ -364,6 +453,17 @@ function render(input, st) {
   }
 
   var data = parsed.data;
+  if (typeof data.instance !== "string" || !data.instance) {
+    return {
+      status: {
+        state: "offline",
+        label: "桥接器版本过旧",
+        summary: "请把桥接器升级到 v2.1.0 或更高版本（需要实例 ID 与进程创建时间）",
+      },
+      storage: st,
+    };
+  }
+
   var list = visibleGroups(data, st, hideProtected);
   // 第一次采样还没有 CPU 差值（cpuReady=false）或内存无效时显示 —，不把 0 当成真实读数
   var cpuOk = data.cpuReady !== false && typeof data.cpu === "number" && isFinite(data.cpu) && data.cpu >= 0;
@@ -371,23 +471,33 @@ function render(input, st) {
   var memOk = Number(mem.totalMB) > 0;
   var memPct = memOk && typeof mem.usedPct === "number" ? mem.usedPct + "%" : "—";
 
+  // 选中 / 待确认必须仍属于当前这份快照（新快照或桥接器重启 → 作废，请重新选择）
+  if (st.sel && (st.sel.sourceAt !== data.at || st.sel.instance !== data.instance)) st.sel = null;
+  if (st.pending && (st.pending.sourceAt !== data.at || st.pending.instance !== data.instance)) {
+    st.pending = null;
+    st.result = { at: now, ok: false, kind: "info", message: "进程数据已更新，已取消待确认的结束，请重新选择" };
+  }
+  var result = st.result && now - st.result.at < RESULT_TTL ? st.result : null;
+
   var actions = [];
   var fields = [];
   var alert = null;
-
   if (st.pending) {
-    var target = st.pending;
-    actions.push({ id: "kill", label: "确认" });
+    actions.push({ id: "kill_confirm", label: "确认" });
     actions.push({ id: "cancel", label: "取消" });
-    alert = "待结束：" + clip(target.name, 14) + "（" + target.count + " 个进程）· 点「确认」";
+    alert = "待结束：" + clip(st.pending.name, 14) + "（" + st.pending.count + " 个进程）· 30 秒内点「确认」";
   } else {
-    actions.push({ id: "arm", label: "结束" });
+    actions.push({ id: "end_selected", label: "结束所选" });
     actions.push({ id: "find", label: "筛选" });
     if (st.q || st.f) actions.push({ id: "clear", label: "清除" });
     fields.push({ key: "q", label: "序号 / 应用名", max: 40, value: clip(st.q, 40) });
   }
 
-  if (result && !st.pending) alert = clip(result.message, 110);
+  if (!alert) {
+    if (result) alert = clip(result.message, 110);
+    else if (st.submitting) alert = "已提交结束请求，等待回执…（结果未知时不会自动重发）";
+    else if (st.sel) alert = clip("已选中：" + st.sel.name + "（" + st.sel.count + " 个进程）· 点「结束所选」", 110);
+  }
 
   var status = {
     state: "running",
@@ -400,48 +510,69 @@ function render(input, st) {
     fields: fields,
   };
   if (alert) status.alert = alert;
-  return { status: status, canvas: buildCanvas(list, st.pending, st), storage: st };
+  return { status: status, canvas: buildCanvas(list, st), storage: st };
 }
 
 function refresh(input) {
   var st = loadState(input);
-  // 收尾：待结束的进程全都消失就清掉状态；30 秒后还有活着的就提示没成功。
+  var now = nowOf(input);
+  var parsed = readSource(input);
+
   if (st.pending) {
-    var parsed = readSource(input);
-    if (parsed.kind === "ready") {
-      var alive = 0;
-      var procs = parsed.data.procs;
-      for (var i = 0; i < procs.length; i += 1) {
-        if (procs[i] && st.pending.pids.indexOf(procs[i].pid) >= 0) alive += 1;
-      }
-      var now = nowOf(input);
-      var age = st.pending.at ? now - st.pending.at : 0;
-      if (!alive) {
-        st.result = { at: now, ok: true, message: "已结束 " + st.pending.name + "（" + st.pending.count + " 个进程）" };
+    if (now - st.pending.at > PENDING_TTL) {
+      st.pending = null;
+      st.result = { at: now, ok: false, kind: "info", message: "已取消：30 秒内没有点「确认」" };
+    } else if (parsed.kind === "ready" && typeof parsed.data.instance === "string" && parsed.data.instance) {
+      if (verifyLocked(st.pending, parsed.data)) {
         st.pending = null;
-      } else if (age > 30000) {
-        st.result = { at: now, ok: false, message: "已取消：" + st.pending.name + "（30 秒内没点确认）" };
-        st.pending = null;
+        st.result = { at: now, ok: false, kind: "info", message: "已取消：进程数据或实例有变化，请重新选择" };
       }
+    } else {
+      st.pending = null;
+      st.result = { at: now, ok: false, kind: "info", message: "已取消：进程数据暂不可用" };
+    }
+  }
+  if (st.sel) {
+    if (parsed.kind !== "ready" || typeof parsed.data.instance !== "string" || st.sel.sourceAt !== parsed.data.at || st.sel.instance !== parsed.data.instance) st.sel = null;
+  }
+  // 已经提交、但回执还没来：刷新时按进程是否还在核实；只有这一种情况会由刷新显示“已结束”
+  if (st.submitting && parsed.kind === "ready" && typeof parsed.data.instance === "string" && parsed.data.instance) {
+    var remaining = countRemaining(st.submitting.targets, parsed.data);
+    if (remaining === 0) {
+      st.result = { at: now, ok: true, kind: "ok", message: "已结束 " + st.submitting.name + "（" + st.submitting.count + " 个进程）" };
+      st.submitting = null;
+    } else if (now - st.submitting.at >= 8000) {
+      st.result = { at: now, ok: false, kind: "unknown", message: "已提交结束请求，但仍有 " + remaining + " 个进程在运行；结果未知，不会自动重发" };
+      st.submitting = null;
     }
   }
   return render(input, st);
 }
 
-// 把某个应用组置为待结束（受保护组直接报错）。
-function armGroup(input, st, group, direct) {
-  if (group.protected) {
-    st.pending = null;
-    st.result = { at: nowOf(input), ok: false, message: clip(group.name, 18) + " 受保护，不能结束" };
+// 宿主带回 POST /kill 的回执（或 error）。回执到了就清掉 pending / submitting；未知结果不保留可再次提交的状态。
+function handleLastWrite(input, st, lastWrite, now) {
+  var reply = (lastWrite && lastWrite.body) || null;
+  var sub = st.submitting;
+  st.submitting = null;
+  st.pending = null;
+  st.sel = null;
+  if (lastWrite && lastWrite.error) {
+    st.result = { at: now, ok: false, kind: "unknown", message: "已提交结束请求，但没有收到桥接器回执（可能超时）。结果未知，不会自动重发；请稍后刷新查看" };
     return render(input, st);
   }
-  var pending = pendingOf(group, nowOf(input));
-  st.pending = pending;
-  st.result = null;
-  if (direct) {
-    var out = render(input, st);
-    out.request = { key: "kill", method: "POST", body: killBody(pending) };
-    return out;
+  if (!reply || typeof reply !== "object") {
+    st.result = { at: now, ok: false, kind: "unknown", message: "收到无法识别的回执，结果未知；不会自动重发" };
+    return render(input, st);
+  }
+  if (reply.verified === false || reply.state === "unknown") {
+    st.result = { at: now, ok: false, kind: "unknown", message: clip(reply.message || "结果未知，不会自动重发", 110) };
+    return render(input, st);
+  }
+  if (reply.ok === true) {
+    st.result = { at: now, ok: true, kind: "ok", message: clip(reply.message || ("已结束 " + (sub ? sub.name : "进程")), 110) };
+  } else {
+    var kind = reply.state === "partial" ? "partial" : "failed";
+    st.result = { at: now, ok: false, kind: kind, message: clip(reply.message || "结束失败", 110) };
   }
   return render(input, st);
 }
@@ -452,66 +583,135 @@ function action(input) {
   var form = act.form || {};
   var settings = input.settings || {};
   var st = loadState(input);
+  var now = nowOf(input);
+  var parsed = readSource(input);
 
-  // 宿主刚把 POST /kill 的结果带回来：失败就把桥接器的原因显示出来，成功仍靠 refresh 自愈
-  if (act.lastWrite) {
-    var reply = act.lastWrite.body || {};
-    var last = act.lastWrite;
-    if (last.error) {
-      // 只是没等到回执（桥接器可能已经在杀，只是超过宿主的 3 秒）：保留 pending，刷新时按进程是否还在判定
-      return render(input, st);
-    } else if (reply && reply.ok === false && reply.message) {
-      st.result = { at: nowOf(input), ok: false, message: clip(reply.message, 100) };
-    } else if (reply && reply.ok === true) {
-      st.result = { at: nowOf(input), ok: true, message: clip(reply.message || ("已结束 " + (st.pending ? st.pending.name : "进程")), 100) };
-    }
-    st.pending = null;
-    return render(input, st);
-  }
+  // 宿主把 POST /kill 的回执带回来
+  if (act.lastWrite) return handleLastWrite(input, st, act.lastWrite, now);
 
-  // 画布行点击：k<pid> → 选中该 PID 所属的应用
+  // 已经提交、还在等回执：不接受新的动作，防止重复提交
+  if (st.submitting) return render(input, st);
+
+  // 点画布行：只选中（永远不直接结束）
   if (/^k[0-9]+$/.test(id)) {
-    var parsed = readSource(input);
+    if (st.pending) return render(input, st);
     if (parsed.kind !== "ready") {
-      st.result = { at: nowOf(input), ok: false, message: "进程数据暂不可用" };
+      st.result = { at: now, ok: false, kind: "info", message: "进程数据暂不可用" };
       return render(input, st);
     }
     var picked = groupByPid(parsed.data, Number(id.slice(1)));
     if (!picked) {
-      st.pending = null;
-      st.result = { at: nowOf(input), ok: false, message: "这个应用已经退出了" };
+      st.sel = null;
+      st.result = { at: now, ok: false, kind: "info", message: "这个应用已经退出了" };
       return render(input, st);
     }
-    return armGroup(input, st, picked, String(settings.confirm) === "false");
-  }
-
-  if (id === "arm") {
-    var parsed = readSource(input);
-    if (parsed.kind !== "ready") {
-      st.result = { at: nowOf(input), ok: false, message: "进程数据暂不可用" };
+    if (picked.protected) {
+      st.sel = null;
+      st.result = { at: now, ok: false, kind: "info", message: clip(picked.name, 18) + " 受保护，不能结束" };
       return render(input, st);
     }
-    if (typeof form.q === "string") st.q = clip(form.q.trim(), 40);
-    var list = visibleGroups(parsed.data, st, String(settings.hide_protected) !== "false");
-    var found = resolveTarget(list, st.q);
-    if (found.error) {
-      st.result = { at: nowOf(input), ok: false, message: found.error };
+    var rec = targetRecord(picked, parsed.data, now);
+    if (!rec) {
+      st.sel = null;
+      st.result = { at: now, ok: false, kind: "info", message: "这个应用缺少进程创建时间或实例 ID，无法安全结束（桥接器需 v2.1.0+）" };
       return render(input, st);
     }
-    return armGroup(input, st, found.group, String(settings.confirm) === "false");
-  }
-
-  if (id === "kill") {
-    var outcome = act.interaction || {};
-    var confirmed = outcome.outcome === undefined || outcome.outcome === "confirm";
-    if (confirmed && st.pending) {
-      var pending = st.pending;
-      var out = render(input, st);
-      out.request = { key: "kill", method: "POST", body: killBody(pending) };
-      return out;
-    }
+    st.sel = rec;
+    st.q = "";        // 点行选中后清掉输入框，避免旧输入和选中项混淆
+    st.result = null;
     st.pending = null;
     return render(input, st);
+  }
+
+  // 「结束所选」：选好才进入待确认（显示并锁定目标），本身不提交任何请求
+  if (id === "end_selected") {
+    if (parsed.kind !== "ready") {
+      st.result = { at: now, ok: false, kind: "info", message: "进程数据暂不可用" };
+      return render(input, st);
+    }
+    if (typeof parsed.data.instance !== "string" || !parsed.data.instance) {
+      st.result = { at: now, ok: false, kind: "info", message: "桥接器版本过旧，请升级到 v2.1.0+" };
+      return render(input, st);
+    }
+    var hide = String(settings.hide_protected) !== "false";
+    var list = visibleGroups(parsed.data, st, hide);
+    var typed = String(form.q == null ? "" : form.q).trim();
+    var group = null;
+    if (typed) {
+      st.q = clip(typed, 40);
+      var found = resolveTarget(list, typed);
+      if (found.error) {
+        st.sel = null;
+        st.result = { at: now, ok: false, kind: "info", message: found.error };
+        return render(input, st);
+      }
+      group = found.group;
+    } else if (st.sel) {
+      if (verifyLocked(st.sel, parsed.data)) {
+        st.sel = null;
+        st.result = { at: now, ok: false, kind: "info", message: "刚才选中的应用已变化，请重新选择" };
+        return render(input, st);
+      }
+      group = groupByKey(parsed.data, st.sel.key);
+      if (!group) {
+        st.sel = null;
+        st.result = { at: now, ok: false, kind: "info", message: "刚才选中的应用已变化，请重新选择" };
+        return render(input, st);
+      }
+    } else {
+      st.result = { at: now, ok: false, kind: "info", message: "先点一行选中应用，或输入序号 / 应用名" };
+      return render(input, st);
+    }
+    if (group.protected) {
+      st.sel = null;
+      st.result = { at: now, ok: false, kind: "info", message: clip(group.name, 18) + " 受保护，不能结束" };
+      return render(input, st);
+    }
+    var rec2 = targetRecord(group, parsed.data, now);
+    if (!rec2) {
+      st.sel = null;
+      st.result = { at: now, ok: false, kind: "info", message: "这个应用缺少进程创建时间或实例 ID，无法安全结束（桥接器需 v2.1.0+）" };
+      return render(input, st);
+    }
+    st.pending = rec2;
+    st.sel = null;
+    st.result = null;
+    return render(input, st);
+  }
+
+  // 「确认」：提交前再核对效期、数据源、实例、目标；然后产生唯一的 POST /kill 请求
+  if (id === "kill_confirm") {
+    if (!st.pending) {
+      st.result = { at: now, ok: false, kind: "info", message: "没有待确认的结束操作" };
+      return render(input, st);
+    }
+    if (now - st.pending.at > PENDING_TTL) {
+      st.pending = null;
+      st.result = { at: now, ok: false, kind: "info", message: "确认已过期（30 秒），已取消；请重新选择" };
+      return render(input, st);
+    }
+    if (parsed.kind !== "ready") {
+      st.pending = null;
+      st.result = { at: now, ok: false, kind: "info", message: "进程数据不可用或授权已撤销，已取消这次结束操作；没有提交结束请求" };
+      return render(input, st);
+    }
+    var why = verifyLocked(st.pending, parsed.data);
+    if (why) {
+      st.pending = null;
+      st.result = { at: now, ok: false, kind: "info", message: "目标已变化或桥接器已重启，已取消；没有提交结束请求，请重新选择" };
+      return render(input, st);
+    }
+    var pend = st.pending;
+    st.pending = null;
+    st.sel = null;
+    st.result = null;
+    st.submitting = {
+      key: pend.key, name: pend.name, rootPid: pend.rootPid, count: pend.count,
+      targets: pend.targets, sourceAt: pend.sourceAt, instance: pend.instance, at: now,
+    };
+    var out = render(input, st);
+    out.request = { key: "kill", method: "POST", body: { name: pend.name, targets: pend.targets } };
+    return out;
   }
 
   if (id === "cancel") {
@@ -522,12 +722,14 @@ function action(input) {
     st.q = clip(String(form.q || "").trim(), 40);
     st.f = st.q;
     st.pending = null;
+    st.sel = null;
     return render(input, st);
   }
   if (id === "clear") {
     st.q = "";
     st.f = "";
     st.pending = null;
+    st.sel = null;
     return render(input, st);
   }
   return render(input, st);
