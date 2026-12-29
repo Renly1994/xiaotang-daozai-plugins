@@ -377,10 +377,10 @@ function groupByKey(data, key) {
   return null;
 }
 
-// 提交/确认前核对：桥接器实例、快照时间、组成员（每个 PID 的名字与创建时间）都必须和锁定的一致
+// 提交/确认前核对：桥接器实例、组成员（每个 PID 的名字与创建时间）都必须和锁定的一致。
+// 允许只有采样时间 / CPU / 内存数字变化：身份是稳定实例（instance + 组成员与创建时间），不是快照时间 at。
 function verifyLocked(record, data) {
   if (!record || typeof data.instance !== "string" || data.instance !== record.instance) return "restart";
-  if (data.at !== record.sourceAt) return "data";
   var group = groupByKey(data, record.key);
   if (!group || group.protected) return "target";
   var nowTargets = killTargets(group, data);
@@ -388,20 +388,8 @@ function verifyLocked(record, data) {
   return "";
 }
 
-function countRemaining(targets, data) {
-  var byPid = {};
-  var procs = data.procs || [];
-  for (var i = 0; i < procs.length; i += 1) if (procs[i] && typeof procs[i].pid === "number") byPid[procs[i].pid] = procs[i];
-  var alive = 0;
-  for (var j = 0; j < targets.length; j += 1) {
-    var t = targets[j];
-    var p = byPid[t.pid];
-    if (p && p.startedAt === t.startedAt) alive += 1;
-  }
-  return alive;
-}
-
 var PENDING_TTL = 30000;   // 待确认的有效期：30 秒；到点或在提交时检查
+var SUBMIT_WAIT_MS = 8000;  // 提交后等回执的最长时间（含离线等待）；超过就报结果未知，不推断成功
 
 function render(input, st) {
   var settings = input.settings || {};
@@ -471,11 +459,12 @@ function render(input, st) {
   var memOk = Number(mem.totalMB) > 0;
   var memPct = memOk && typeof mem.usedPct === "number" ? mem.usedPct + "%" : "—";
 
-  // 选中 / 待确认必须仍属于当前这份快照（新快照或桥接器重启 → 作废，请重新选择）
-  if (st.sel && (st.sel.sourceAt !== data.at || st.sel.instance !== data.instance)) st.sel = null;
-  if (st.pending && (st.pending.sourceAt !== data.at || st.pending.instance !== data.instance)) {
+  // 选中 / 待确认：只按稳定的实例身份与成员核对（桥接器重启、成员或实例变化才作废）；
+  // 仅采样时间 / CPU / 内存数字更新不算变化。
+  if (st.sel && verifyLocked(st.sel, data)) st.sel = null;
+  if (st.pending && verifyLocked(st.pending, data)) {
     st.pending = null;
-    st.result = { at: now, ok: false, kind: "info", message: "进程数据已更新，已取消待确认的结束，请重新选择" };
+    st.result = { at: now, ok: false, kind: "info", message: "目标或实例有变化，已取消待确认的结束，请重新选择" };
   }
   var result = st.result && now - st.result.at < RESULT_TTL ? st.result : null;
 
@@ -525,7 +514,7 @@ function refresh(input) {
     } else if (parsed.kind === "ready" && typeof parsed.data.instance === "string" && parsed.data.instance) {
       if (verifyLocked(st.pending, parsed.data)) {
         st.pending = null;
-        st.result = { at: now, ok: false, kind: "info", message: "已取消：进程数据或实例有变化，请重新选择" };
+        st.result = { at: now, ok: false, kind: "info", message: "已取消：目标或实例有变化，请重新选择" };
       }
     } else {
       st.pending = null;
@@ -533,23 +522,35 @@ function refresh(input) {
     }
   }
   if (st.sel) {
-    if (parsed.kind !== "ready" || typeof parsed.data.instance !== "string" || st.sel.sourceAt !== parsed.data.at || st.sel.instance !== parsed.data.instance) st.sel = null;
+    if (parsed.kind !== "ready" || typeof parsed.data.instance !== "string" || !parsed.data.instance || verifyLocked(st.sel, parsed.data)) st.sel = null;
   }
-  // 已经提交、但回执还没来：刷新时按进程是否还在核实；只有这一种情况会由刷新显示“已结束”
-  if (st.submitting && parsed.kind === "ready" && typeof parsed.data.instance === "string" && parsed.data.instance) {
-    var remaining = countRemaining(st.submitting.targets, parsed.data);
-    if (remaining === 0) {
-      st.result = { at: now, ok: true, kind: "ok", message: "已结束 " + st.submitting.name + "（" + st.submitting.count + " 个进程）" };
-      st.submitting = null;
-    } else if (now - st.submitting.at >= 8000) {
-      st.result = { at: now, ok: false, kind: "unknown", message: "已提交结束请求，但仍有 " + remaining + " 个进程在运行；结果未知，不会自动重发" };
-      st.submitting = null;
-    }
+  // 只等回执，不再从 /procs 快照推断“已结束”：列表可能被 maxProcs 截断，目标不在清单不等于进程已退出。
+  // 过期没收到任何回执（包括期间离线/授权撤销）→ 结果未知并清掉 submitting；不会重发，也没有可再次确认的旧状态。
+  if (st.submitting && now - st.submitting.at >= SUBMIT_WAIT_MS) {
+    st.result = { at: now, ok: false, kind: "unknown", message: "已提交结束请求，但没有收到确认回执；结果未知，不会自动重发，请刷新查看" };
+    st.submitting = null;
   }
   return render(input, st);
 }
 
-// 宿主带回 POST /kill 的回执（或 error）。回执到了就清掉 pending / submitting；未知结果不保留可再次提交的状态。
+// 回执里的 results 必须正好是本次提交的那批 PID（执行器逐目标结果）
+function receiptMatches(sub, reply) {
+  if (!sub) return true;
+  if (!Array.isArray(reply.results)) return false;
+  var want = [];
+  var got = [];
+  var i;
+  for (i = 0; i < sub.targets.length; i += 1) want.push(sub.targets[i].pid);
+  for (i = 0; i < reply.results.length; i += 1) got.push(reply.results[i] && reply.results[i].pid);
+  want.sort(function (a, b) { return a - b; });
+  got.sort(function (a, b) { return a - b; });
+  if (want.length !== got.length) return false;
+  for (i = 0; i < want.length; i += 1) if (want[i] !== got[i]) return false;
+  return true;
+}
+
+// 宿主带回 POST /kill 的回执（或 error）。只有执行器确认过（verified===true）且与本批目标一致的回执才会被当作成功/部分/失败；
+// 其余（超时、未知、无法核实、不匹配）一律“结果未知”，并且清掉 pending / submitting / sel，不保留可再次提交的状态。
 function handleLastWrite(input, st, lastWrite, now) {
   var reply = (lastWrite && lastWrite.body) || null;
   var sub = st.submitting;
@@ -564,12 +565,23 @@ function handleLastWrite(input, st, lastWrite, now) {
     st.result = { at: now, ok: false, kind: "unknown", message: "收到无法识别的回执，结果未知；不会自动重发" };
     return render(input, st);
   }
-  if (reply.verified === false || reply.state === "unknown") {
+  if (reply.state === "unknown" || reply.verified === false) {
     st.result = { at: now, ok: false, kind: "unknown", message: clip(reply.message || "结果未知，不会自动重发", 110) };
     return render(input, st);
   }
+  if (reply.verified !== true) {
+    st.result = { at: now, ok: false, kind: "unknown", message: "回执没有经过执行器确认，结果未知；不会自动重发" };
+    return render(input, st);
+  }
+  // 声称成功/部分成功，或结果已确认（failed）时，回执的逐目标结果必须正好对应本次提交的那批 PID；
+  // rejected 是整体拒绝（没有执行任何目标、killed 只能为 0），直接显示原因，不算成功。
+  var claimsDone = reply.ok === true || reply.state === "partial" || reply.state === "failed";
+  if (claimsDone && !receiptMatches(sub, reply)) {
+    st.result = { at: now, ok: false, kind: "unknown", message: "回执与本次请求的目标不一致，结果未知；不会自动重发" };
+    return render(input, st);
+  }
   if (reply.ok === true) {
-    st.result = { at: now, ok: true, kind: "ok", message: clip(reply.message || ("已结束 " + (sub ? sub.name : "进程")), 110) };
+    st.result = { at: now, ok: true, kind: "ok", message: clip(reply.message || "已结束", 110) };
   } else {
     var kind = reply.state === "partial" ? "partial" : "failed";
     st.result = { at: now, ok: false, kind: kind, message: clip(reply.message || "结束失败", 110) };
