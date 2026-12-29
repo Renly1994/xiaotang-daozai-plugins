@@ -1,0 +1,88 @@
+{
+  "id": "hulkyang.deepseek-cost",
+  "name": "DeepSeek余额",
+  "titleAccent": "余额",
+  "author": "Hulk.Yang",
+  "version": "1.0.2",
+  "api": 1,
+  "runtime": "js",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "status",
+  "capabilities": [
+    "status.page",
+    "quota.source",
+    "island.pinned",
+    "timer",
+    "storage",
+    "settings",
+    "status.canvas"
+  ],
+  "dataVersion": 1,
+  "permissions": {
+    "source.read": "https"
+  },
+  "network": {
+    "hosts": [
+      "api.deepseek.com"
+    ],
+    "sources": [
+      {
+        "key": "balance",
+        "url": "https://api.deepseek.com/user/balance"
+      }
+    ],
+    "credential": {
+      "label": "DeepSeek API Key",
+      "header": "Authorization",
+      "prefix": "Bearer "
+    }
+  },
+  "attribution": {
+    "label": "api.deepseek.com · 每分钟刷新",
+    "url": "https://api.deepseek.com"
+  },
+  "refreshSeconds": 60,
+  "navigationIcon": {
+    "path": "M4 8 L20 8 L20 19 L4 19 Z M4 11 L20 11 M16 15 L18 15",
+    "background": "#1B4DD8"
+  },
+  "settings": [
+    {
+      "key": "low",
+      "label": "余额提醒（0 为关闭）",
+      "type": "number",
+      "default": "0",
+      "min": 0,
+      "max": 1000000,
+      "step": 1,
+      "unit": "元",
+      "precision": 2
+    },
+    {
+      "key": "sessions",
+      "label": "常驻位显示今日消耗",
+      "type": "switch",
+      "default": "true"
+    }
+  ],
+  "statusLayout": {
+    "components": [
+      {
+        "type": "state"
+      },
+      {
+        "type": "canvas"
+      },
+      {
+        "type": "metrics",
+        "columns": 2
+      }
+    ],
+    "style": {
+      "accent": "#1B4DD8",
+      "icon": "chart",
+      "density": "compact"
+    }
+  }
+}
