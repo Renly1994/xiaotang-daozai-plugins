@@ -1,0 +1,58 @@
+{
+  "id": "lulize25.translator",
+  "name": "AI翻译",
+  "titleAccent": "翻译",
+  "author": "Lulize25",
+  "version": "1.3.1",
+  "api": 1,
+  "runtime": "js",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "navigationIcon": {
+    "path": "M14.4 14.2H20 Q21.8 14.2 21.8 12.4V4.8 Q21.8 3 20 3H12.4 Q10.6 3 10.6 4.8V8.8 M4 9.4H11.8 Q13.6 9.4 13.6 11.2V19 Q13.6 20.8 11.8 20.8H4 Q2.2 20.8 2.2 19V11.2 Q2.2 9.4 4 9.4Z M5.5 18.6L7.9 12L10.3 18.6 M6.33 16.5H9.47 M16.8 4.6V5.8 M14 6.6H19.8 M16.8 6.6C16.8 9.2 15.9 10.3 14.3 10.9 M16.8 6.6C16.8 9.2 17.8 10.4 19.4 11.2",
+    "background": "#2B8FE0"
+  },
+  "owner": "status",
+  "capabilities": [
+    "status.page",
+    "status.canvas",
+    "action",
+    "settings",
+    "storage",
+    "timer"
+  ],
+  "dataVersion": 1,
+  "permissions": {
+    "source.read": "loopback",
+    "source.write": "loopback"
+  },
+  "writeSources": [
+    {
+      "key": "translate",
+      "path": "/translate"
+    }
+  ],
+  "loopbackBearer": true,
+  "loopbackDefaultUrl": "http://127.0.0.1:18990/poll",
+  "refreshSeconds": 5,
+  "settings": [
+    {
+      "key": "model",
+      "label": "模型名称",
+      "type": "text",
+      "default": "gpt-4o-mini"
+    }
+  ],
+  "statusLayout": {
+    "components": [
+      { "type": "canvas" },
+      { "type": "fields" },
+      { "type": "actions" }
+    ],
+    "style": {
+      "accent": "#3E8E7E",
+      "density": "compact",
+      "surface": "plain"
+    }
+  }
+}
