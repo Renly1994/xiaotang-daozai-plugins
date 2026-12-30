@@ -8,15 +8,22 @@ const CAT_COLOR = {
   code: "#8B7CF6",
   comm: "#2FBF8F",
   browser: "#F0A93B",
+  design: "#E879B9",
+  study: "#3FB8C4",
+  ai: "#A78BFA",
   fun: "#F0676B",
   tool: "#94A3B8",
+  life: "#F59E7A",
   other: "#CBD5E1",
 };
 const CAT_LABEL = {
   work: "工作", code: "开发", comm: "沟通", browser: "浏览",
-  fun: "娱乐", tool: "工具", other: "其他",
+  design: "设计", study: "学习", ai: "AI 助手", fun: "娱乐",
+  tool: "工具", life: "生活", other: "其他",
 };
-const CAT_ORDER = ["work", "code", "comm", "browser", "fun", "tool", "other"];
+const CAT_ORDER = ["work", "code", "comm", "browser", "design", "study", "ai", "fun", "tool", "life", "other"];
+// 用户新增的自定义分类用稳定哈希从这组配色里取色，不依赖类别顺序，重启后颜色不变。
+const CUSTOM_CAT_PALETTE = ["#F08A65", "#5EC8E5", "#B6D96A", "#D5A6F6", "#F59FC4", "#55D6BE", "#FBC26B", "#9FB3F7"];
 const ACCENT = "#5B9DFF";
 const WARN = "#F0676B";
 
@@ -30,7 +37,11 @@ const SNAP_MAX_AGE_MS = 3 * 60 * 1000;
 const SNAP_MAX_FUTURE_MS = 5 * 60 * 1000;
 
 function catColor(id) {
-  return CAT_COLOR[id] || CAT_COLOR.other;
+  const key = String(id == null ? "" : id);
+  if (Object.prototype.hasOwnProperty.call(CAT_COLOR, key)) return CAT_COLOR[key];
+  let h = 0;
+  for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) >>> 0;
+  return CUSTOM_CAT_PALETTE[h % CUSTOM_CAT_PALETTE.length];
 }
 
 function pad2(n) {
@@ -818,13 +829,15 @@ function buildDayView(view, d, settings, input) {
   if (maxTotal < 60) {
     nodes.push({ text: "暂无小时分布数据", x: 193.5, y: 262, size: 10.5, fill: "$muted", align: "center" });
   } else {
+    const catOrder = CAT_ORDER.filter((id) => catMap[id]);
+    for (const c of d.categories) if (!catOrder.includes(c.id)) catOrder.push(c.id);
     for (let h = 0; h < 24; h++) {
       if (hourlyTotal[h] <= 0) continue;
       const x = SX + h * slot + (slot - bw) / 2;
       const totalH = Math.max(2.5, (hourlyTotal[h] / maxTotal) * chartH);
       const topY = baseY - totalH;
       let yCursor = baseY;
-      for (const catId of CAT_ORDER) {
+      for (const catId of catOrder) {
         const hs = catMap[catId];
         if (!hs) continue;
         const val = hs[h] || 0;
