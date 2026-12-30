@@ -426,3 +426,7 @@
 
 仅补充 3 个接收器识别，原有 350 条记录保持不变，不新增电量或充电协议，不宣称岛仔真机实测。
 
+
+## 1.5.46 补充的接收器
+
+- 19F5:8F0B：RK 共用 2.4G 键盘接收器（[RK K99 反馈](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-8223593423)、[独立 USB 枚举](https://github.com/wushuai0802/myfinder-device-battery/issues/401)显示 K99 2.4G；[相同 ID 涉及其他 RK 型号](https://letmedrive.cn/en/k/rk-r99)）。仅补识别，使用通用名称，不推断具体型号，不新增电量或充电协议。
