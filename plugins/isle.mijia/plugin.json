@@ -1,8 +1,8 @@
 {
   "id": "isle.mijia",
-  "name": "米家",
+  "name": "米家岛仔插件",
   "author": "Isle",
-  "version": "1.4.2",
+  "version": "1.4.3",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",

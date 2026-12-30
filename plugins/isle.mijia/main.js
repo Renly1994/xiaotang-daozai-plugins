@@ -120,14 +120,14 @@ function run(input, event) {
   try {
     if (source.status === "ready") data = JSON.parse(source.text)
   } catch (_) {}
-  const out = { canvas: { height: 312, nodes: c.nodes }, storage: s, status: { state: "running", label: "米家" } }
+  const out = { canvas: { height: 312, nodes: c.nodes }, storage: s, status: { state: "running", label: "米家岛仔插件" } }
   if (!data || data.state !== "ready" || !Array.isArray(data.devices)) {
     const initial = source.status === "unconfigured" || !source.status
     const title = data?.message || (initial ? "连接米家桥接程序" : "暂时无法连接")
     out.status = { state: initial ? "idle" : "offline", label: title }
     icon("home", 193, 54, MINT, 1.7)
     text(title, 193, 107, 19, FG, 700, "center", 345)
-    text("1    启动 MijiaBridge.exe，选择扫码或演示", 30, 153, 14, MUTED)
+    text("1    启动本机桥接，选择扫码或演示", 30, 153, 14, MUTED)
     text("2    复制配对码，在岛仔插件详情授权数据源", 30, 185, 14, MUTED)
     text("3    保持桥接程序运行，等待自动同步", 30, 217, 14, MUTED)
     box(26, 246, 335, 40, 12, CARD)
@@ -216,8 +216,7 @@ function run(input, event) {
   const scenes = data.scenes.filter((a) => a.home === home.id)
   const props = (d) => (d ? data.schemas[d.schema] || [] : [])
   const prop = (d, key) => props(d).find((p) => p.id === key)
-  const get = (d, p) =>
-    s.pending?.id === d.id && s.pending.prop === p?.id ? s.pending.value : d.values[props(d).indexOf(p)]
+  const get = (d, p) => d && p && Array.isArray(d.values) ? d.values[props(d).indexOf(p)] : null
   const name = (d) => s.alias[d.id] || d.name
   const power = (d) => props(d).find((p) => p.key === "on" && p.write && p.type === "bool")
   const active = (d) => d.online === true
@@ -225,9 +224,10 @@ function run(input, event) {
     offline = devices.filter((d) => d.online === false)
   const hasPower = online.filter((d) => d.watts != null),
     meters = devices.filter((d) => d.day != null)
-  const sum = (ds, k) => round(ds.reduce((n, d) => n + (d[k] || 0), 0))
-  const watts = hasPower.length ? sum(hasPower, "watts") + " W" : "—"
-  const day = meters.length ? sum(meters, "day").toFixed(2) + " 度" : "—"
+  const sum = (ds, k) => ds.length && ds.every(d => Number.isFinite(d[k])) ? round(ds.reduce((n, d) => n + d[k], 0)) : null
+  const wattsTotal = sum(hasPower, "watts"), dayTotal = sum(meters, "day"), monthTotal = sum(meters, "month")
+  const watts = wattsTotal == null ? "—" : wattsTotal + " W"
+  const day = dayTotal == null ? "—" : dayTotal.toFixed(2) + " 度"
   function findReading(keys) {
     for (const d of online) {
       const p = props(d).find((p) => keys.includes(p.key) && get(d, p) != null)
@@ -240,7 +240,34 @@ function run(input, event) {
   const climate = temp + "   " + humidity
   const stale = !data.demo && Math.abs(now / 1000 - data.at) > 75
   const receipt = data.receipt
-  const busy = receipt?.state === "pending"
+  const complete = data.complete === true
+  // Acceptance and device readback arrive independently through the host.
+  function finish(message) {
+    delete s.pending
+    msg(message)
+  }
+  const pending = s.pending
+  if (pending) {
+    const write = event?.lastWrite
+    if (write && !pending.ref) {
+      if (write.status === 202 && write.body?.ref) pending.ref = write.body.ref
+      else finish(write.body?.message || "提交失败，请核对设备状态")
+    }
+    if (s.pending && pending.ref && receipt?.ref === pending.ref) {
+      if (["error", "failed", "unconfirmed"].includes(receipt.state)) {
+        finish(receipt.message || "设备未确认，显示最近读数")
+      } else if (!pending.read && ["ok", "confirmed"].includes(receipt.state)) {
+        finish("米家已接收指令")
+      } else if (pending.read && receipt.state === "confirmed" && data.snapshotId &&
+                 data.snapshotId !== pending.snapshotId) {
+        const device = all.find(d => d.id === pending.id)
+        const property = prop(device, pending.prop)
+        if (property && get(device, property) === pending.value) finish("设备已确认目标状态")
+      }
+    }
+    if (s.pending && (now >= pending.expires || stale)) finish("未收到确认，显示最近读数")
+  }
+  let busy = receipt?.state === "pending" || !!s.pending
   const tabs = [
     ["list", "设备"],
     ["fav", "收藏"],
@@ -267,6 +294,7 @@ function run(input, event) {
   const choices = { homes: homes.map((h) => h.name), room: ["全部房间", ...rooms], kind: ["全部类型", ...kinds] }
   const allowed = (d) => active(d) && !stale && !busy
   function summary(d) {
+    if (s.pending?.id === d.id) return "等待确认"
     if (!active(d)) return d.online === false ? "已离线" : "状态未知"
     const a = prop(d, s.metric[d.id])
     if (a && get(d, a) != null) return a.label + " " + show(a, get(d, a))
@@ -275,13 +303,17 @@ function run(input, event) {
     const readings = props(d).filter((q) => q.key !== "on" && q.read && get(d, q) != null)
     if (d.watts != null) return d.watts + " W"
     if (!readings.length) return on && get(d, on) === true ? "已开启" : "在线"
-    return readings
+    const value = readings
       .slice(0, 2)
       .map((q) => show(q, get(d, q)))
       .join(" · ")
+    return value
   }
   const custom = cfg.free_mix == null ? (!cfg.pin || cfg.pin === "custom") : String(cfg.free_mix) === "true"
-  const cost = (key) => meters.length ? "¥" + (sum(meters, key) * Number(cfg.price ?? 0.58)).toFixed(2) : "—"
+  function cost(key) {
+    const value = sum(meters, key)
+    return value == null ? "—" : "约¥" + (value * Number(cfg.price ?? 0.58)).toFixed(2)
+  }
   const batteryLevels = online.map(d => {
     const q = props(d).find(q => q.key === "battery-level")
     return q && get(d, q)
@@ -295,10 +327,13 @@ function run(input, event) {
     total: ["设备总数", devices.length + "台"], running: ["已开启", switches.length ? switches.filter(Boolean).length + "台" : "—"],
     temp: ["温度", temp], humidity: ["湿度", humidity],
     watts: ["功率", watts], battery: ["最低电量", batteryLevels.length ? Math.min(...batteryLevels) + "%" : "—"],
-    day: ["今日用电", day], month: ["本月用电", meters.length ? sum(meters, "month").toFixed(2) + "度" : "—"],
+    day: ["今日用电", day], month: ["本月用电", monthTotal == null ? "—" : monthTotal.toFixed(2) + "度"],
     todaycost: ["今日电费", cost("day")], monthcost: ["本月电费", cost("month")],
   }
   const statKeys = Object.keys(stats), maxItems = 24
+  if (!complete) for (const key of statKeys) {
+    if (stats[key][1] !== "—") stats[key][1] += " · 部分数据"
+  }
   s.boards = s.boards || {}
   const defaults = ["online", "offline", "temp", "humidity", "watts", "day"]
     .filter(key => stats[key][1] !== "—").map(key => ({key}))
@@ -312,8 +347,9 @@ function run(input, event) {
     if (item.device) {
       const d = byId(item.device), q = prop(d, item.key)
       const title = d ? name(d) + " " + (q?.label || "在线状态") : "设备不可用"
-      const value = !d ? "—" : !active(d) ? (d.online === false ? "离线" : "未知")
+      const raw = !d ? "—" : !active(d) ? (d.online === false ? "离线" : "未知")
         : item.key === "status" ? "在线" : q ? show(q, get(d, q)) : "—"
+      const value = complete || raw === "—" ? raw : raw + " · 部分数据"
       return [item.label || title, value, title]
     }
     const [title, value] = stats[item.key] || ["不可用", "—"]
@@ -344,14 +380,16 @@ function run(input, event) {
     s.until = now + 6500
   }
   function send(body) {
-    if (stale || busy) {
+    if (stale || busy || out.request) {
       msg(stale ? "状态过期，等待同步" : "上一条指令尚未完成")
       return
     }
     out.request = { key: "control", method: "POST", body: { account: data.account, ...body } }
-    if (body.op === "set" && body.value != null && prop(byId(body.id), body.prop)?.read)
-      s.pending = { id: body.id, prop: body.prop, value: body.value, expires: now + 15000 }
-    else delete s.pending
+    const q = body.op === "set" ? prop(byId(body.id), body.prop) : null
+    s.pending = { op: body.op, id: body.id, prop: body.prop, value: body.value,
+      read: !!q?.read, snapshotId: data.snapshotId,
+      expires: now + 15000, ref: null }
+    busy = true
     msg("正在提交…")
   }
   function openDevice(device) {
@@ -398,21 +436,15 @@ function run(input, event) {
       move(s.back || "list")
       s.page = s.returnPage || 0
     } else if (s.view === "confirm") move("scenes")
-    else if (["kind", "room", "search"].includes(s.view)) move("filters")
+    else if (s.view === "writeconfirm") {
+      s.view = s.confirmFrom || "edit"
+      s.page = s.devicePage || 0
+      delete s.confirmFrom
+    } else if (["kind", "room", "search"].includes(s.view)) move("filters")
     else move("list")
   }
   // Identifiers on controls bind to the actual device, not a mutable list index.
-  if (event?.lastWrite) {
-    const w = event.lastWrite
-    if (w.status === 202) {
-      s.ref = w.body.ref
-      msg(s.pending ? "目标已提交，等待设备确认" : "指令已入队")
-    } else {
-      delete s.pending
-      delete s.ref
-      msg(w.body?.message || "发送失败，请检查配对或操作频率")
-    }
-  } else if (id) {
+  if (!event?.lastWrite && id) {
     const n = Number(id.split("_")[1])
     if (s.view === "sort") sortAction()
     else if (id === "sortstart" && s.view === "list") {
@@ -487,13 +519,26 @@ function run(input, event) {
       }
     } else if (id.startsWith("dev_") && byId(id.slice(4))) openDevice(byId(id.slice(4)))
     else if (id.startsWith("on_") || id.startsWith("off_")) {
-      const d = byId(id.split("_")[1]),
-        q = d && power(d)
-      if (q && active(d)) send({ op: "set", id: d.id, prop: q.id, value: id.startsWith("on_") })
+      const d = byId(id.slice(id.indexOf("_") + 1))
+      const q = d && power(d)
+      const target = id.startsWith("on_")
+      if (q && allowed(d) && get(d, q) === !target) {
+        if (q.requiresConfirm === false) {
+          send({ op: "set", id: d.id, prop: q.id, value: target })
+        } else {
+          s.selected = d.id
+          s.attr = q.id
+          s.confirmFrom = s.view
+          s.devicePage = s.page
+          move("writeconfirm")
+          s.draft = target
+          return run({ ...input, storage: s }, null)
+        }
+      }
     } else if (id.startsWith("scene_")) {
       s.scene = id.slice(6)
       move("confirm")
-    } else if (id === "run" && scene) {
+    } else if (id === "run" && s.view === "confirm" && scene) {
       send({ op: "scene", id: scene.id, confirm: true })
       move("scenes")
     } else if (id === "save") {
@@ -546,9 +591,20 @@ function run(input, event) {
         if (id.startsWith("opt_") && p.options?.[n]) s.draft = p.options[n][0]
         if (id === "yes" || id === "no") s.draft = id === "yes"
         if (id === "apply" && active(selected) && p.write && (s.draft != null || p.type === "action")) {
-          send({ op: "set", id: k, prop: p.id, value: s.draft ?? null, confirm: p.type === "action" })
-          back()
+          if (p.type === "action" || p.requiresConfirm !== false) {
+            s.confirmFrom = "edit"
+            s.view = "writeconfirm"
+          } else {
+            send({ op: "set", id: k, prop: p.id, value: s.draft ?? null, confirm: false })
+            move("device")
+            s.page = s.devicePage || 0
+          }
         }
+      } else if (p && s.view === "writeconfirm" && id === "confirmwrite" && active(selected) && p.write) {
+        send({ op: "set", id: k, prop: p.id, value: s.draft ?? null, confirm: true })
+        move(["list", "fav"].includes(s.confirmFrom) ? s.confirmFrom : "device")
+        delete s.confirmFrom
+        s.page = s.devicePage || 0
       }
     }
     if (s.home !== home.id) return run({ ...input, storage: s }, null)
@@ -561,8 +617,8 @@ function run(input, event) {
   ) {
     return run({ ...input, storage: s }, null)
   }
-  if (["device", "metric", "alias", "number", "edit"].includes(s.view) && !selected) move("list")
-  if (["number", "edit"].includes(s.view) && !p) move("device")
+  if (["device", "metric", "alias", "number", "edit", "writeconfirm"].includes(s.view) && !selected) move("list")
+  if (["number", "edit", "writeconfirm"].includes(s.view) && !p) move("device")
   if (s.view === "confirm" && !scene) move("scenes")
 
   function header(title, sub) {
@@ -586,21 +642,6 @@ function run(input, event) {
   }
   let foot = data.message || ""
   if (s.until > now && s.flash) foot = s.flash
-  if (!out.request && receipt && s.ref === receipt.ref) {
-    if (receipt.state === "pending") foot = receipt.message
-    else if (!event?.lastWrite) {
-      msg(receipt.state === "ok" ? "米家已接收指令" : receipt.message)
-      foot = s.flash
-      delete s.ref
-      delete s.pending
-    }
-  }
-  if (s.pending && !out.request) {
-    if (now >= s.pending.expires || stale) {
-      delete s.pending
-      foot = "未收到确认，显示最近读数"
-    } else foot = "目标已提交，等待设备确认"
-  }
   if (stale) foot = "状态过期，已暂停控制"
   const view = s.view
   if (tabs.some((t) => t[0] === view)) {
@@ -610,8 +651,13 @@ function run(input, event) {
     icon("down", 147, 24, MUTED, 0.65)
     if (view === "list") button(160, 10, 49, 28, "排序", "sortstart", false, MINT)
     dot(220, 24, 3.5, stale ? PINK : MINT)
-    text(online.length + " 在线", 230, 29, 12, FG, 600, "left", 58)
-    text(offline.length + " 离线", 290, 29, 12, MUTED, 400, "left", 48)
+    if (complete) {
+      text(online.length + " 在线", 230, 29, 12, FG, 600, "left", 58)
+      text(offline.length + " 离线", 290, 29, 12, MUTED, 400, "left", 48)
+    } else {
+      text("部分数据", 230, 22, 10, GOLD, 600, "left", 108)
+      text(online.length + " 在线 · " + offline.length + " 离线", 230, 36, 10, FG, 500, "left", 108)
+    }
     tool(342, 9, "filter", "filters", "筛选设备")
     tabs.forEach(([key, title], i) => {
       const x = 13 + i * 73
@@ -691,7 +737,7 @@ function run(input, event) {
     const picked = byId(edit.pick)
     if (!picked) delete edit.pick
     text("设备排序", 15, 31, 17, FG, 700)
-    text("全屋 " + devices.length + " 台", 100, 30, 12, MUTED)
+    text((complete ? "全屋 " : "部分 ") + devices.length + " 台", 100, 30, 12, MUTED)
     button(247, 9, 59, 31, "取消", "sortcancel")
     button(313, 9, 61, 31, "保存", "sortsave", true)
     if (picked) {
@@ -743,7 +789,8 @@ function run(input, event) {
       音箱: "volume",
     }[d.kind]
     const lead = props(d).find((q) => q.key === highlight) || props(d).find((q) => q.key !== "on" && q.read)
-    const focus = lead ? show(lead, get(d, lead)) : summary(d)
+    const focusValue = lead ? show(lead, get(d, lead)) : summary(d)
+    const focus = complete || focusValue === "—" ? focusValue : focusValue + " · 部分"
     box(13, 79, 361, 55, 13, SOFT, lead?.write && allowed(d) ? "attr_" + lead.id : null)
     icon(iconFor(d.kind), 37, 106, MINT, 1)
     text(active(d) ? focus : "—", 60, 114, 22, FG, 700, "left", 125)
@@ -767,7 +814,7 @@ function run(input, event) {
             ? "执行"
             : get(d, a) == null && a.write
               ? "设置"
-              : show(a, get(d, a)),
+              : (complete || get(d, a) == null ? show(a, get(d, a)) : show(a, get(d, a)) + " · 部分"),
         x + 12,
         y + 45,
         15,
@@ -823,7 +870,7 @@ function run(input, event) {
     } else if (p.type === "bool") {
       button(48, 134, 140, 43, "开启", "yes", s.draft === true)
       button(199, 134, 140, 43, "关闭", "no", s.draft === false)
-    } else text("将向设备发送「" + p.label + "」指令", 193, 156, 14, MUTED, 400, "center")
+    } else text("目标：" + name(selected) + " · " + p.label + " → " + show(p, s.draft), 193, 156, 14, MUTED, 400, "center", 350)
     if (allowed(selected) && (s.draft != null || p.type === "action"))
       button(15, 229, 357, 39, p.type === "action" ? "确认执行" : "应用设置", "apply", true)
     foot = foot || "返回可取消，本页只提交一次"
@@ -845,12 +892,20 @@ function run(input, event) {
     text("将执行米家中为此场景配置的所有操作", 193, 186, 13, MUTED, 400, "center")
     button(17, 223, 169, 40, "取消", "back")
     if (!stale && !busy) button(198, 223, 171, 40, "确认执行", "run", true)
+  } else if (view === "writeconfirm") {
+    header("确认设备操作", name(selected))
+    icon("bolt", 193, 91, GOLD, 1.5)
+    text(name(selected), 193, 132, 19, FG, 700, "center", 330)
+    text(p?.label || "设备指令", 193, 160, 15, MUTED, 500, "center", 330)
+    text(p?.type === "action" ? "将执行此设备动作" : "目标值：" + show(p, s.draft), 193, 187, 14, MINT, 600, "center", 340)
+    button(17, 223, 169, 40, "取消", "back")
+    if (allowed(selected) && p.write) button(198, 223, 171, 40, "确认并发送", "confirmwrite", true)
   } else if (view === "energy") {
-    const month = sum(meters, "month")
+    const month = monthTotal
     const stats = [
       ["当前功率", watts],
       ["今日估算", day],
-      ["本月估算", meters.length ? month.toFixed(2) + " 度" : "—"],
+      ["本月估算", month != null ? month.toFixed(2) + " 度" : "—"],
     ]
     stats.forEach(([l, v], i) => {
       const x = 13 + i * 122
@@ -870,7 +925,7 @@ function run(input, event) {
     })
     foot =
       foot ||
-      (meters.length ? "本月约 ¥" + (month * Number(cfg.price ?? 0.58)).toFixed(2) + " · 仅计采样时段" : "")
+      (month != null ? "本月约 ¥" + (month * Number(cfg.price ?? 0.58)).toFixed(2) + " · 仅计采样时段" : "")
   } else if (view === "settings" || view === "filters") {
     const list =
       view === "settings"
@@ -1051,6 +1106,8 @@ function run(input, event) {
     button(13, 206, 361, 43, "置于收藏首位", "first")
     foot = foot || "选择主页卡片显示的读数"
   }
+  if (s.pending) foot = "等待确认"
+  if (!complete) foot = foot ? "部分数据 · " + foot : "部分数据"
   if (data.demo) {
     text("演示", 17, 295, 12, GOLD, 600)
     text(foot, 56, 295, 12, MUTED, 400, "left", 195)
@@ -1068,7 +1125,7 @@ function run(input, event) {
         : ["米家", online.length + " 在线 · " + offline.length + " 离线"]
   out.pinned = {
     text: trim((data.demo ? "演示 " : "") + pin[0], 12),
-    value: stale ? "等待同步" : trim(pin[1], 24),
+    value: stale ? "等待同步" : trim(complete ? pin[1] : "部分数据 · " + pin[1], 24),
     icon: "chart",
   }
   if (custom && items.length && !stale) {
@@ -1103,14 +1160,17 @@ function run(input, event) {
     if (input.supports_pinned_side_canvas === true) {
       const [label, value] = reading(items[Math.floor(now / 8000) % items.length])
       out.pinned.side_canvas = {width: 32, nodes: [
-        {text: trim(label, 3), at: [16, 9], align: "center", size: 9, fill: MINT, max_width: 32},
+        {text: (complete ? trim(label, 3) : "部分"), at: [16, 9], align: "center", size: 9, fill: MINT, max_width: 32},
         {text: trim(value, 12), at: [16, 20], align: "center", size: 9, fill: "$text", max_width: 32}
       ]}
     }
   }
+  if (s.pending && !stale) {
+    out.pinned = { text: data.demo ? "演示 · 米家" : "米家", value: complete ? "等待确认" : "部分数据 · 等待确认", icon: "chart" }
+  }
   if (!isEnabled() || (custom && !items.length)) delete out.pinned
   else if (input.supports_pinned_primary === true) out.pinned.primary = {view:"mijia"}
-  if (!event && !s.pending && !data.demo && !stale && cfg.alerts !== "false")
+  if (!event && complete && !s.pending && !data.demo && !stale && cfg.alerts !== "false")
     alerts(out, all, props, get, cfg, now)
   return out
 }
