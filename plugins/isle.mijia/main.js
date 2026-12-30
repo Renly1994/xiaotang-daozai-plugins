@@ -801,7 +801,8 @@ function run(input, event) {
     if (source.status === "ready") data = JSON.parse(source.text)
   } catch (_) {}
   const out = { canvas: { height: 312, nodes: c.nodes }, storage: s, status: { state: "running", label: "米家岛仔插件" } }
-  if (!data || data.state !== "ready" || !Array.isArray(data.devices)) {
+  if (!data || data.state !== "ready" || !Array.isArray(data.devices) || !Array.isArray(data.homes) ||
+      !data.account || !Array.isArray(data.scenes) || !data.schemas) {
     const initial = source.status === "unconfigured" || !source.status
     const title = data?.message || (initial ? "连接米家桥接程序" : "暂时无法连接")
     out.status = { state: initial ? "idle" : "offline", label: title }
@@ -815,12 +816,18 @@ function run(input, event) {
     return out
   }
   if (s.account && s.account !== data.account) {
+    // An action captured on the old page must never target the new account.
+    id = ""
+    event = null
     // Trying the demo should leave an existing household's preferences intact.
     if (data.demo)
-      s = { saved: { account: s.account, fav: s.fav, alias: s.alias, metric: s.metric, pin: s.pin, boards: s.boards, layouts: s.layouts, orders: s.orders, home: s.home } }
+      s = { saved: { account: s.account, fav: s.fav, alias: s.alias, metric: s.metric, pin: s.pin, boards: s.boards, climateSources: s.climateSources, layouts: s.layouts, orders: s.orders, home: s.home } }
     else s = s.saved?.account === data.account ? s.saved : {}
   }
   out.storage = s
+  // Earlier local builds kept an optimistic value with a separate receipt.
+  if (s.pending && !s.pending.op) delete s.pending
+  delete s.ref
   s.account = data.account
   s.fav = s.fav || []
   s.alias = s.alias || {}
@@ -908,17 +915,35 @@ function run(input, event) {
   const wattsTotal = sum(hasPower, "watts"), dayTotal = sum(meters, "day"), monthTotal = sum(meters, "month")
   const watts = wattsTotal == null ? "—" : wattsTotal + " W"
   const day = dayTotal == null ? "—" : dayTotal.toFixed(2) + " 度"
-  function findReading(keys) {
+  const sensors = s.climateSources?.[home.id] || {}
+  const climateKeys = {temp: ["temperature"], humidity: ["relative-humidity", "humidity"]}
+  const supports = (d, k) => props(d).some(p => p.read && climateKeys[k].includes(p.key))
+  const eligible = (d, mode) => mode === "both" ? supports(d,"temp") && supports(d,"humidity") : supports(d,mode)
+  const sourceModes = [["both","温湿度同源"],["temp","温度"],["humidity","湿度"]]
+  const mode = sourceModes.find(([key]) => key === s.climateMode)?.[0] || "both"
+  if (s.view === "climate" && (id === "sensorauto" || id.startsWith("sensor_"))) {
+    const device = id === "sensorauto" ? null : byId(id.slice(7))
+    if (id === "sensorauto" || (device && eligible(device,mode))) {
+      for (const key of ["temp","humidity"]) {
+        if (mode === "both" || mode === key) sensors[key] = device?.id || null
+      }
+      s.climateSources = s.climateSources || {}
+      s.climateSources[home.id] = sensors
+    }
+    id = ""
+  }
+  function findReading(key, selected = sensors[key]) {
     for (const d of online) {
-      const p = props(d).find((p) => keys.includes(p.key) && get(d, p) != null)
+      if (selected && d.id !== selected) continue
+      const p = props(d).find((p) => p.read && climateKeys[key].includes(p.key) && get(d, p) != null)
       if (p) return show(p, get(d, p))
     }
     return "—"
   }
-  const temp = findReading(["temperature"]),
-    humidity = findReading(["relative-humidity", "humidity"])
+  const temp = findReading("temp"), humidity = findReading("humidity")
   const climate = temp + "   " + humidity
-  const stale = !data.demo && Math.abs(now / 1000 - data.at) > 75
+  const legacy = !data.snapshotId || typeof data.complete !== "boolean"
+  const stale = legacy || (!data.demo && (!Number.isFinite(data.at) || Math.abs(now / 1000 - data.at) > 75))
   const receipt = data.receipt
   const complete = data.complete === true
   // Acceptance and device readback arrive independently through the host.
@@ -1094,7 +1119,7 @@ function run(input, event) {
   }
   function back() {
     if (s.view === "pinhelp") return move("settings")
-    if (s.view === "pinorder") return move("pinhelp")
+    if (s.view === "pinorder" || s.view === "climate") return move("pinhelp")
     if (s.view === "pinprops") {
       move("pindev")
       s.page = s.pinDevicePage || 0
@@ -1143,6 +1168,10 @@ function run(input, event) {
     else if (id === "prev") s.page = Math.max(0, s.page - 1)
     else if (id === "next") s.page++
     else if (["filters", "room", "kind", "search", "homes", "help", "pinhelp"].includes(id)) move(id)
+    else if (id === "climate" || (s.view === "climate" && sourceModes.some(([k]) => id === "clim_" + k))) {
+      s.climateMode = id === "climate" ? "both" : id.slice(5)
+      move("climate")
+    }
     else if (id === "pinorder" || id === "pindev") {
       s.boardPage = s.page
       move(id)
@@ -1659,13 +1688,36 @@ function run(input, event) {
       else dot(x + 14, y + 14, 6.5, CARD)
       text(label, x + 28, y + 18.5, 12, on ? BG : FG, 600, "left", 56)
     })
-    button(13, 205, 176, 29, "＋ 设备属性", "pindev")
-    button(196, 205, 178, 29, "排序与改名", "pinorder")
+    button(13, 205, 117, 29, "温湿度来源", "climate")
+    button(135, 205, 117, 29, "＋ 设备属性", "pindev")
+    button(257, 205, 117, 29, "排序与改名", "pinorder")
     button(13, 241, 85, 27, "单项轮播", "boardsolo", !board.pair)
     button(104, 241, 85, 27, "两项并排", "boardpair", board.pair)
     button(196, 241, 178, 27, "恢复默认顺序", "boardreset")
     foot = foot || (!custom ? "请在岛仔米家设置启用自由搭配" : !isEnabled() ? "已暂停显示，保留选择" :
       !items.length ? "勾选指标后显示在岛上" : "数字为顺序 · 点预览切换下一组")
+  } else if (view === "climate") {
+    header("温湿度来源", climate)
+    const current = s.climateMode || "both"
+    sourceModes.forEach(([key,label],i) => button(13+i*122,46,117,29,label,"clim_"+key,current===key))
+    const split = current === "both" && (sensors.temp || null) !== (sensors.humidity || null)
+    const chosen = sensors[current === "both" ? "temp" : current]
+    const candidates = ordered(s.orders[home.id]).filter(d => eligible(d,current))
+    const selected = candidates.find(d => d.id === chosen)
+    const label = split ? "温度与湿度分别指定" : !chosen ? "自动选择" :
+      selected ? selected.room + " · " + name(selected) : "指定设备不可用"
+    text("当前  " + label,17,96,12,MUTED,500,"left",245)
+    button(267,80,107,24,"自动选择","sensorauto",!split && !chosen)
+    pages(candidates,4,(d,i) => {
+      const on = !split && d.id === chosen, y = 111 + 39*i
+      const value = !active(d) ? "离线" : ["temp","humidity"].filter(k => supports(d,k))
+        .map(k => findReading(k,d.id)).join("   ")
+      box(13,y,361,34,9,on ? MINT : CARD,"sensor_"+d.id,d.room+" · "+name(d)+"  "+value)
+      text(d.room+" · "+name(d),24,y+22,13,on ? BG : FG,600,"left",211)
+      text(value,362,y+22,12,on ? BG : MINT,600,"right",119)
+    })
+    if (!candidates.length) empty("暂无匹配设备","可分别选择温度和湿度来源")
+    foot = current === "both" ? "点选一台设备同时提供两项" : "点选即保存 · 离线时显示 —"
   } else if (view === "pinorder") {
     header("排序与改名", items.length + " / " + maxItems + " 项")
     text("点名称改标签 · 上移可跨页调整", 19, 70, 12, MUTED)
@@ -1788,6 +1840,7 @@ function run(input, event) {
   }
   if (s.pending) foot = "等待确认"
   if (!complete) foot = foot ? "部分数据 · " + foot : "部分数据"
+  if (legacy) foot = "请更新米家桥接至 1.5.1，当前只读"
   if (data.demo) {
     text("演示", 17, 295, 12, GOLD, 600)
     text(foot, 56, 295, 12, MUTED, 400, "left", 195)

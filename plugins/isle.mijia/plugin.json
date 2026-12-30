@@ -2,7 +2,7 @@
   "id": "isle.mijia",
   "name": "米家岛仔插件",
   "author": "Isle",
-  "version": "1.4.3",
+  "version": "1.5.1",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",
@@ -30,7 +30,7 @@
   },
   "statusLayout": {
     "components": [{ "type": "canvas" }],
-    "style": { "accent": "#46DDB2", "surface": "plain" },
+    "style": { "accent": "#46DDB2", "surface": "plain", "density": "comfortable", "emphasis": "normal" },
     "canvasFields": [{ "key": "query", "rect": [23, 100, 272, 32], "placeholder": "在这里输入", "action": "save" }]
   },
   "settings": [
