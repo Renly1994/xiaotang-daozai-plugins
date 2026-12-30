@@ -3,7 +3,7 @@
   "name": "冲泡计时",
   "titleAccent": "计时",
   "author": "Anamec92",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "api": 1,
   "runtime": "js",
   "refreshSeconds": 60,
@@ -29,8 +29,19 @@
       "default": "茶"
     },
     {
-      "key": "date",
+      "key": "use_today",
       "label": "冲泡日期",
+      "type": "choice",
+      "default": "auto",
+      "choices": [
+        { "value": "auto", "label": "自动（升级时保留旧记录）" },
+        { "value": "true", "label": "每天用今天" },
+        { "value": "false", "label": "指定日期" }
+      ]
+    },
+    {
+      "key": "date",
+      "label": "指定日期",
       "type": "date",
       "default": "2026-12-03"
     }

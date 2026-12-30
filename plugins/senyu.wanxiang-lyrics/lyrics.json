@@ -1,0 +1,49 @@
+{
+  "version": 2,
+  "island": {
+    "base": "#F2FFFA",
+    "highlight": {
+      "mode": "segment",
+      "colors": [
+        "#10B981",
+        "#2DD4BF",
+        "#38BDF8"
+      ]
+    },
+    "offsetY": {
+      "from": 0,
+      "to": -2.0,
+      "driver": "segment",
+      "easing": "pulse"
+    },
+    "opacity": {
+      "from": 0.72,
+      "to": 1.0,
+      "driver": "segment",
+      "easing": "smooth"
+    }
+  },
+  "expanded": {
+    "base": "#F2FFFA",
+    "highlight": {
+      "mode": "segment",
+      "colors": [
+        "#10B981",
+        "#2DD4BF",
+        "#38BDF8"
+      ]
+    },
+    "offsetY": {
+      "from": 0,
+      "to": -2.0,
+      "driver": "segment",
+      "easing": "pulse"
+    },
+    "opacity": {
+      "from": 0.72,
+      "to": 1.0,
+      "driver": "segment",
+      "easing": "smooth"
+    }
+  }
+}

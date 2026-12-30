@@ -79,6 +79,8 @@ internal sealed class RulesFile
 {
     public Dictionary<string, RuleEntry> rules { get; set; } = new();
     public List<string> exclude { get; set; } = new();
+    // 可选：分类 id → 显示名称。旧版 rules.json 没有此字段时沿用内置分类。
+    public Dictionary<string, string> categories { get; set; }
 }
 
 // ---------- 快照输出模型 ----------
@@ -231,7 +233,7 @@ internal sealed class Snapshot
 
 internal static class Program
 {
-    private const string CollectorVersion = "1.1.2";
+    private const string CollectorVersion = "1.1.4";
     private const string MutexName = "Local\\DaozaiScreenTimeCollector";
     private const int MaxHistoryDays = 90;
     private const int MaxSegmentsPerDay = 2000;
@@ -248,11 +250,13 @@ internal static class Program
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
 
-    private static readonly Dictionary<string, string> CategoryLabels = new()
+    private static readonly (string id, string label)[] DefaultCategoryDefs =
     {
-        ["work"] = "工作", ["code"] = "开发", ["comm"] = "沟通",
-        ["browser"] = "浏览", ["fun"] = "娱乐", ["tool"] = "工具", ["other"] = "其他"
+        ("work", "工作"), ("code", "开发"), ("comm", "沟通"), ("browser", "浏览"),
+        ("design", "设计"), ("study", "学习"), ("ai", "AI 助手"), ("fun", "娱乐"),
+        ("tool", "工具"), ("life", "生活"), ("other", "其他")
     };
+    private static Dictionary<string, string> categoryLabels = new(StringComparer.OrdinalIgnoreCase);
 
     private static string dataDir;
     private static string historyPath;
@@ -314,6 +318,9 @@ internal static class Program
             {
                 LoadRules();
                 LoadHistory();
+                // rules.json 是分类的权威来源。启动时按已保存的有效规则重套历史，
+                // 修复“保存分类后重启，history.json 还是旧分类”的不一致。
+                if (ReapplySavedRulesToHistoryLocked()) SaveHistory();
                 WriteAccessUrls();
             }
             Log($"start version={CollectorVersion} port={port} idleLimit={idleLimit}s");
@@ -432,6 +439,11 @@ internal static class Program
         "WeGame": { "name": "WeGame", "category": "fun" },
         "EpicGamesLauncher": { "name": "Epic Games", "category": "fun" }
       },
+      "categories": {
+        "work": "工作", "code": "开发", "comm": "沟通", "browser": "浏览",
+        "design": "设计", "study": "学习", "ai": "AI 助手", "fun": "娱乐",
+        "tool": "工具", "life": "生活", "other": "其他"
+      },
       "exclude": [
         "LockApp", "LogonUI", "ShellExperienceHost", "StartMenuExperienceHost",
         "SearchHost", "SearchUI", "ApplicationFrameHost", "TextInputHost",
@@ -440,6 +452,47 @@ internal static class Program
       ]
     }
     """;
+
+    private static void ResetCategoryLabels()
+    {
+        categoryLabels = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var def in DefaultCategoryDefs) categoryLabels[def.id] = def.label;
+    }
+
+    private static bool IsValidCategoryId(string id) =>
+        !string.IsNullOrEmpty(id) && System.Text.RegularExpressions.Regex.IsMatch(id, "^[a-z0-9_]{1,32}$");
+
+    private static string CleanCategoryLabel(string raw, int maxLen = 12)
+    {
+        if (string.IsNullOrEmpty(raw)) return "";
+        var sb = new StringBuilder();
+        bool lastSpace = false;
+        foreach (char ch in raw.Trim())
+        {
+            if (char.IsControl(ch)) continue;
+            if (char.IsWhiteSpace(ch))
+            {
+                if (sb.Length > 0 && !lastSpace) { sb.Append(' '); lastSpace = true; }
+                continue;
+            }
+            lastSpace = false;
+            sb.Append(ch);
+            if (sb.Length >= maxLen) break;
+        }
+        return sb.ToString().Trim();
+    }
+
+    private static List<string> OrderedCategoryIds()
+    {
+        var ids = new List<string>();
+        foreach (var def in DefaultCategoryDefs) ids.Add(def.id);
+        foreach (var kv in categoryLabels)
+            if (!ids.Contains(kv.Key, StringComparer.OrdinalIgnoreCase)) ids.Add(kv.Key);
+        return ids;
+    }
+
+    private static string CatLabel(string id) =>
+        categoryLabels.TryGetValue(id ?? "", out var l) ? l : (id ?? "");
 
     private static void LoadRules()
     {
@@ -451,8 +504,24 @@ internal static class Program
             ReadCommentHandling = JsonCommentHandling.Skip,
             AllowTrailingCommas = true
         }) ?? new RulesFile();
+        ResetCategoryLabels();
+        if (cfg.categories != null)
+        {
+            foreach (var kv in cfg.categories)
+            {
+                string cid = (kv.Key ?? "").Trim().ToLowerInvariant();
+                string label = CleanCategoryLabel(kv.Value);
+                if (IsValidCategoryId(cid) && label.Length > 0) categoryLabels[cid] = label;
+            }
+        }
         rules = new Dictionary<string, RuleEntry>(StringComparer.OrdinalIgnoreCase);
-        foreach (var kv in cfg.rules) rules[kv.Key] = kv.Value ?? new RuleEntry();
+        foreach (var kv in cfg.rules)
+        {
+            var entry = kv.Value ?? new RuleEntry();
+            entry.category = (entry.category ?? "other").Trim().ToLowerInvariant();
+            if (!categoryLabels.ContainsKey(entry.category)) entry.category = "other";
+            rules[kv.Key] = entry;
+        }
         exclude = new HashSet<string>(cfg.exclude ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
     }
 
@@ -487,17 +556,27 @@ internal static class Program
             store.days.Remove(key);
     }
 
+    private static void WriteHistoryFileLocked()
+    {
+        var tmp = historyPath + ".tmp";
+        try
+        {
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(store, JsonOpts);
+            File.WriteAllBytes(tmp, bytes);
+            File.Move(tmp, historyPath, true);
+        }
+        catch
+        {
+            try { File.Delete(tmp); } catch { }
+            throw;
+        }
+    }
+
     private static void SaveHistory()
     {
         try
         {
-            lock (StateLock)
-            {
-                var tmp = historyPath + ".tmp";
-                var bytes = JsonSerializer.SerializeToUtf8Bytes(store, JsonOpts);
-                File.WriteAllBytes(tmp, bytes);
-                File.Move(tmp, historyPath, true);
-            }
+            lock (StateLock) { WriteHistoryFileLocked(); }
         }
         catch (Exception ex) { Log("save " + ex.Message); }
     }
@@ -688,8 +767,6 @@ internal static class Program
     }
 
     // ---------------- 快照 ----------------
-
-    private static string CatLabel(string id) => CategoryLabels.TryGetValue(id, out var l) ? l : id;
 
     private static List<CatOut> BuildCats(DayData d, bool withHourly)
     {
@@ -1072,13 +1149,6 @@ internal static class Program
                     WriteJsonError(stream, "403 Forbidden", "forbidden_host");
                     return;
                 }
-                // 2) 本机 HTTP 读取不带 Origin/Referer，兼容宿主授权方式；
-                //    如果请求带有浏览器来源头，只允许来自同源的本机管理页，拒绝跨站网页。
-                if (!IsAllowedBrowserContext(headers, false))
-                {
-                    WriteJsonError(stream, "403 Forbidden", "forbidden_origin");
-                    return;
-                }
 
                 if (!target.StartsWith("/"))
                 {
@@ -1106,7 +1176,7 @@ internal static class Program
                 bool hasToken = pathOnly == basePrefix || pathOnly.StartsWith(basePrefix + "/", StringComparison.Ordinal);
                 if (!hasToken)
                 {
-                    if (pathOnly == "/today" || pathOnly == "/snapshot" || pathOnly == "/rules" || pathOnly == "/classify" || pathOnly.StartsWith("/t/"))
+                    if (pathOnly == "/today" || pathOnly == "/snapshot" || pathOnly == "/rules" || pathOnly == "/classify" || pathOnly == "/category" || pathOnly.StartsWith("/t/"))
                         WriteJsonError(stream, "401 Unauthorized", "unauthorized");
                     else
                         WriteJsonError(stream, "404 Not Found", "not_found");
@@ -1130,14 +1200,12 @@ internal static class Program
                     WriteResponse(stream, "200 OK", "text/html; charset=utf-8", BuildRulesPage(), HtmlSecurityHeaders);
                     return;
                 }
-                if (sub == "/classify")
+                if (sub == "/classify" || sub == "/category")
                 {
                     if (method != "POST") { MethodNotAllowed(stream, "POST"); return; }
-                    if (!IsAllowedBrowserContext(headers, true))
-                    {
-                        WriteHtmlError(stream, "403 Forbidden", "请求来源校验失败", "归类写入只接受本机归类页发起的同源 POST 请求。", "rules");
-                        return;
-                    }
+                    // 写入接口只依赖本机 32 位访问令牌 + 每次启动随机的会话级 CSRF 令牌。
+                    // 不再校验 Origin / Referer / Sec-Fetch-Site：这些头会被浏览器隐私设置或扩展改写，
+                    // 之前会把正常归类提交误判成 forbidden_origin（Issue #1）。
                     headers.TryGetValue("content-type", out var ctype);
                     if (ctype == null || !ctype.TrimStart().StartsWith("application/x-www-form-urlencoded", StringComparison.OrdinalIgnoreCase))
                     {
@@ -1151,7 +1219,7 @@ internal static class Program
                         WriteHtmlError(stream, "403 Forbidden", "请求校验失败", "CSRF 校验未通过，请刷新归类页后重试。", "rules");
                         return;
                     }
-                    var (html, ok, code) = HandleClassify(form);
+                    var (html, ok, code) = sub == "/classify" ? HandleClassify(form) : HandleCategory(form);
                     WriteResponse(stream, code, "text/html; charset=utf-8", html, HtmlSecurityHeaders);
                     return;
                 }
@@ -1270,34 +1338,6 @@ internal static class Program
             || string.Equals(host, "localhost:" + listenPort, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static bool IsAllowedOrigin(string origin)
-    {
-        if (string.IsNullOrEmpty(origin)) return false;
-        return string.Equals(origin, "http://127.0.0.1:" + listenPort, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(origin, "http://localhost:" + listenPort, StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static bool IsAllowedBrowserContext(Dictionary<string, string> headers, bool requireOrigin)
-    {
-        headers.TryGetValue("origin", out var origin);
-        if (requireOrigin && string.IsNullOrEmpty(origin)) return false;
-        if (!string.IsNullOrEmpty(origin) && !IsAllowedOrigin(origin)) return false;
-        headers.TryGetValue("referer", out var referer);
-        if (!string.IsNullOrEmpty(referer))
-        {
-            bool okRef = IsAllowedOrigin("http://127.0.0.1:" + listenPort) && referer.StartsWith("http://127.0.0.1:" + listenPort + "/", StringComparison.OrdinalIgnoreCase)
-                || IsAllowedOrigin("http://localhost:" + listenPort) && referer.StartsWith("http://localhost:" + listenPort + "/", StringComparison.OrdinalIgnoreCase);
-            if (!okRef) return false;
-        }
-        headers.TryGetValue("sec-fetch-site", out var site);
-        if (!string.IsNullOrEmpty(site))
-        {
-            var s = site.Trim().ToLowerInvariant();
-            if (s != "same-origin" && s != "none") return false;
-        }
-        return true;
-    }
-
     private static bool FixedTimeEquals(string a, string b)
     {
         if (a == null || b == null) return false;
@@ -1357,8 +1397,9 @@ internal static class Program
     {
         return "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>" + Esc(title) + "</title><style>" +
                "body{margin:0;background:#111418;color:#e8eaed;font:15px/1.6 'Microsoft YaHei UI',system-ui,sans-serif}main{max-width:760px;margin:0 auto;padding:24px 16px}" +
-               "h1{font-size:20px;margin:0 0 6px}p.sub{color:#9aa4b2;margin:0 0 18px}.card{background:#1a1f26;border-radius:12px;padding:14px 16px;margin:10px 0}" +
+               "h1{font-size:20px;margin:0 0 6px}h2{font-size:15px;margin:24px 0 4px;color:#cbd5e1}p.sub{color:#9aa4b2;margin:0 0 18px}.card{background:#1a1f26;border-radius:12px;padding:14px 16px;margin:10px 0}" +
                "form{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0}input[type=text]{background:#0e1116;border:1px solid #2b323d;color:#e8eaed;border-radius:8px;padding:6px 10px;min-width:150px;font-size:15px}" +
+               "select{background:#0e1116;border:1px solid #2b323d;color:#e8eaed;border-radius:8px;padding:6px 8px;min-width:110px;font-size:15px}" +
                "button{background:#243247;color:#cfe2ff;border:1px solid #34507a;border-radius:8px;padding:6px 12px;font-size:14px;cursor:pointer}button:hover{background:#2f4668}" +
                "a{color:#7fb3ff}.ok{color:#67d391}.dim{color:#9aa4b2;font-size:13px}</style></head><body><main>" + bodyHtml + "</main></body></html>";
     }
@@ -1382,32 +1423,107 @@ internal static class Program
     private static string BuildRulesPage()
     {
         var sb = new StringBuilder();
-        sb.Append("<h1>应用归类</h1><p class=\"sub\">点一下类别即写入 rules.json 并立即生效，不用重启采集器。归类页带有本机访问令牌，请勿把地址发给他人。</p>");
+        sb.Append("<h1>应用归类</h1><p class=\"sub\">保存成功前会同步写入 rules.json 与 history.json，不用重启采集器，立即重启也不会还原旧分类；改名、改分类会同步刷新今天以及本周 / 本月里已累计的时长。归类页带有本机访问令牌，请勿把地址发给他人。</p>");
+
         List<UnknownOut> unknown;
+        List<(string id, string name, long seconds, string category)> known;
+        List<KeyValuePair<string, string>> cats;
         try
         {
-            lock (StateLock) { unknown = BuildUnknown(GetDay(DateTime.Now.ToString("yyyy-MM-dd")), 30); }
+            lock (StateLock)
+            {
+                string todayKey = DateTime.Now.ToString("yyyy-MM-dd");
+                var today = GetDay(todayKey);
+                unknown = BuildUnknown(today, 30);
+                known = new List<(string id, string name, long seconds, string category)>();
+                foreach (var kv in today.apps)
+                {
+                    if (kv.Value.seconds <= 0 || !rules.ContainsKey(kv.Key)) continue;
+                    known.Add((kv.Key, kv.Value.name, kv.Value.seconds, kv.Value.category));
+                }
+                known = known.OrderByDescending(x => x.seconds).ThenBy(x => x.name).Take(40).ToList();
+                cats = OrderedCategoryIds().Select(id => new KeyValuePair<string, string>(id, CatLabel(id))).ToList();
+            }
         }
-        catch { unknown = new List<UnknownOut>(); }
+        catch
+        {
+            unknown = new List<UnknownOut>();
+            known = new List<(string id, string name, long seconds, string category)>();
+            cats = DefaultCategoryDefs.Select(x => new KeyValuePair<string, string>(x.id, x.label)).ToList();
+        }
+
+        // 分类设置：改名 + 新增
+        sb.Append("<h2>分类设置</h2><p class=\"dim\">可修改分类名称，或添加自己的分类（最多 12 个字）。改的是分类名称，应用已记录的数据不会丢。</p>");
+        foreach (var c in cats)
+        {
+            sb.Append("<div class=\"card\"><form action=\"category\" method=\"post\">");
+            sb.Append("<input type=\"hidden\" name=\"csrf\" value=\"" + Esc(csrfToken) + "\">");
+            sb.Append("<input type=\"hidden\" name=\"op\" value=\"rename\">");
+            sb.Append("<input type=\"hidden\" name=\"id\" value=\"" + Esc(c.Key) + "\">");
+            sb.Append("<input type=\"text\" name=\"label\" value=\"" + Esc(c.Value) + "\" maxlength=\"12\" required title=\"分类显示名称，最多 12 个字\">");
+            sb.Append("<button type=\"submit\">保存名称</button>");
+            sb.Append("</form></div>");
+        }
+        sb.Append("<div class=\"card\"><form action=\"category\" method=\"post\">");
+        sb.Append("<input type=\"hidden\" name=\"csrf\" value=\"" + Esc(csrfToken) + "\">");
+        sb.Append("<input type=\"hidden\" name=\"op\" value=\"add\">");
+        sb.Append("<input type=\"text\" name=\"label\" placeholder=\"新分类名称，例如：工程设计\" maxlength=\"12\" required>");
+        sb.Append("<button type=\"submit\">添加分类</button>");
+        sb.Append("<span class=\"dim\">添加后会出现在下面的下拉框和岛仔报表里</span>");
+        sb.Append("</form></div>");
+
+        // 未归类应用
+        sb.Append("<h2>今天未归类的应用</h2>");
         if (unknown.Count == 0)
         {
             sb.Append("<div class=\"card ok\">今天没有未归类的应用。</div>");
         }
         else
         {
-            string[] cats = { "work", "code", "comm", "browser", "fun", "tool", "other" };
             foreach (var u in unknown)
             {
                 sb.Append("<div class=\"card\"><form action=\"classify\" method=\"post\">");
                 sb.Append("<input type=\"hidden\" name=\"csrf\" value=\"" + Esc(csrfToken) + "\">");
                 sb.Append("<input type=\"hidden\" name=\"id\" value=\"" + Esc(u.id) + "\">");
                 sb.Append("<input type=\"text\" name=\"name\" value=\"" + Esc(u.name) + "\" maxlength=\"40\" title=\"显示名称，可改成中文\">");
-                sb.Append("<span class=\"dim\">" + Esc(u.id) + " · 今天 " + FormatSec(u.seconds) + "</span>");
+                sb.Append("<select name=\"cat\" required title=\"选择分类\"><option value=\"\" disabled selected>选择分类</option>");
                 foreach (var c in cats)
-                    sb.Append("<button type=\"submit\" name=\"cat\" value=\"" + c + "\">" + Esc(CatLabel(c)) + "</button>");
+                    sb.Append("<option value=\"" + Esc(c.Key) + "\">" + Esc(c.Value) + "</option>");
+                sb.Append("</select>");
+                sb.Append("<button type=\"submit\">保存归类</button>");
+                sb.Append("<span class=\"dim\">" + Esc(u.id) + " · 今天 " + FormatSec(u.seconds) + "</span>");
                 sb.Append("</form></div>");
             }
         }
+
+        // 已归类应用：可调整分类或显示名
+        sb.Append("<h2>今天已归类的应用</h2>");
+        if (known.Count == 0)
+        {
+            sb.Append("<div class=\"card ok\">今天还没有已归类的应用。</div>");
+        }
+        else
+        {
+            sb.Append("<p class=\"dim\">在这里可以直接把已经归过类的应用改到其它分类，也可修改显示名称。</p>");
+            foreach (var k in known)
+            {
+                sb.Append("<div class=\"card\"><form action=\"classify\" method=\"post\">");
+                sb.Append("<input type=\"hidden\" name=\"csrf\" value=\"" + Esc(csrfToken) + "\">");
+                sb.Append("<input type=\"hidden\" name=\"id\" value=\"" + Esc(k.id) + "\">");
+                sb.Append("<input type=\"text\" name=\"name\" value=\"" + Esc(k.name) + "\" maxlength=\"40\" title=\"显示名称，可改成中文\">");
+                sb.Append("<select name=\"cat\" required title=\"选择分类\">");
+                foreach (var c in cats)
+                {
+                    bool selected = string.Equals(c.Key, k.category, StringComparison.OrdinalIgnoreCase);
+                    sb.Append("<option value=\"" + Esc(c.Key) + "\"" + (selected ? " selected" : "") + ">" + Esc(c.Value) + "</option>");
+                }
+                sb.Append("</select>");
+                sb.Append("<button type=\"submit\">更新分类</button>");
+                sb.Append("<span class=\"dim\">" + Esc(k.id) + " · 今天 " + FormatSec(k.seconds) + "</span>");
+                sb.Append("</form></div>");
+            }
+        }
+
         sb.Append("<p class=\"dim\"><a href=\"today\">查看今日数据</a></p>");
         return PageWrap("岛仔屏幕使用时间 · 应用归类", sb.ToString());
     }
@@ -1416,12 +1532,57 @@ internal static class Program
     {
         var path = Path.Combine(dataDir, "rules.json");
         if (!File.Exists(path)) return null;
-        return JsonSerializer.Deserialize<RulesFile>(File.ReadAllText(path), new JsonSerializerOptions
+        try
         {
-            PropertyNameCaseInsensitive = true,
-            ReadCommentHandling = JsonCommentHandling.Skip,
-            AllowTrailingCommas = true
-        });
+            return JsonSerializer.Deserialize<RulesFile>(File.ReadAllText(path), new JsonSerializerOptions
+            {
+                PropertyNameCaseInsensitive = true,
+                ReadCommentHandling = JsonCommentHandling.Skip,
+                AllowTrailingCommas = true
+            });
+        }
+        catch (Exception ex)
+        {
+            Log("read rules " + ex.Message);
+            return null;
+        }
+    }
+
+    private static Dictionary<string, string> SnapshotCategories()
+    {
+        var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var id in OrderedCategoryIds())
+            if (categoryLabels.TryGetValue(id, out var label)) dict[id] = label;
+        return dict;
+    }
+
+    private static RulesFile NewRulesFileFromMemoryLocked()
+    {
+        return new RulesFile
+        {
+            rules = rules.ToDictionary(kv => kv.Key, kv => new RuleEntry { name = kv.Value.name, category = kv.Value.category }, StringComparer.OrdinalIgnoreCase),
+            exclude = exclude.ToList(),
+            categories = SnapshotCategories()
+        };
+    }
+
+    private static void SaveRulesCfgLocked(RulesFile cfg)
+    {
+        cfg.rules ??= new Dictionary<string, RuleEntry>();
+        cfg.exclude ??= new List<string>();
+        cfg.categories = SnapshotCategories();
+        var opts = new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+        var tmp = Path.Combine(dataDir, "rules.json.tmp");
+        try
+        {
+            File.WriteAllText(tmp, JsonSerializer.Serialize(cfg, opts), new UTF8Encoding(false));
+            File.Move(tmp, Path.Combine(dataDir, "rules.json"), true);
+        }
+        catch
+        {
+            try { File.Delete(tmp); } catch { }
+            throw;
+        }
     }
 
     private static Dictionary<string, string> ParseForm(string body)
@@ -1439,6 +1600,69 @@ internal static class Program
         return res;
     }
 
+    private static bool ApplyRuleFieldsToHistoryLocked(string id, RuleEntry entry)
+    {
+        bool changed = false;
+        // 同步重算所有保留日期的名称与分类，改完后今天、本周、本月立即一致。
+        foreach (var day in store.days.Values)
+        {
+            foreach (var kv in day.apps)
+            {
+                if (!string.Equals(kv.Key, id, StringComparison.OrdinalIgnoreCase)) continue;
+                if (kv.Value.name != entry.name) { kv.Value.name = entry.name; changed = true; }
+                if (kv.Value.category != entry.category) { kv.Value.category = entry.category; changed = true; }
+            }
+        }
+        if (curApp != null && string.Equals(curId, id, StringComparison.OrdinalIgnoreCase))
+        {
+            if (curApp.name != entry.name) { curApp.name = entry.name; changed = true; }
+            if (curApp.category != entry.category) { curApp.category = entry.category; changed = true; }
+        }
+        return changed;
+    }
+
+    private static void ApplyRuleToHistoryLocked(string id, RuleEntry entry)
+    {
+        rules[id] = entry;
+        ApplyRuleFieldsToHistoryLocked(id, entry);
+    }
+
+    private static bool ReapplySavedRulesToHistoryLocked()
+    {
+        bool changed = false;
+        foreach (var kv in rules)
+            if (ApplyRuleFieldsToHistoryLocked(kv.Key, kv.Value)) changed = true;
+        return changed;
+    }
+
+    private static List<(AppData app, string name, string category)> CaptureRuleHistoryLocked(string id)
+    {
+        var backup = new List<(AppData app, string name, string category)>();
+        foreach (var day in store.days.Values)
+        {
+            foreach (var kv in day.apps)
+            {
+                if (!string.Equals(kv.Key, id, StringComparison.OrdinalIgnoreCase)) continue;
+                backup.Add((kv.Value, kv.Value.name, kv.Value.category));
+            }
+        }
+        if (curApp != null && string.Equals(curId, id, StringComparison.OrdinalIgnoreCase))
+            backup.Add((curApp, curApp.name, curApp.category));
+        return backup;
+    }
+
+    private static void RestoreRuleHistoryLocked(List<(AppData app, string name, string category)> backup)
+    {
+        foreach (var item in backup)
+        {
+            item.app.name = item.name;
+            item.app.category = item.category;
+        }
+    }
+
+    private static RuleEntry CloneRule(RuleEntry entry) =>
+        entry == null ? null : new RuleEntry { name = entry.name, category = entry.category };
+
     private static (string html, bool ok, string code) HandleClassify(Dictionary<string, string> q)
     {
         q.TryGetValue("id", out var rawId);
@@ -1449,47 +1673,162 @@ internal static class Program
         string name = (rawName ?? "").Trim();
         if (name.Length == 0) name = id;
         if (name.Length > 40) name = name.Substring(0, 40);
-        if (id.Length == 0 || id.Length > 200 || id.Contains('|') || !CategoryLabels.ContainsKey(cat))
+        if (id.Length == 0 || id.Length > 200 || id.Contains('|') || !categoryLabels.ContainsKey(cat))
             return (PageWrap("归类失败", "<h1>归类失败</h1><div class=\"card\">参数不完整或类别无效。<a href=\"rules\">返回</a></div>"), false, "400 Bad Request");
 
         var entry = new RuleEntry { name = name, category = cat };
         string err = null;
-        string todayKey = DateTime.Now.ToString("yyyy-MM-dd");
         lock (StateLock)
         {
-            var cfg = ReadRulesFile() ?? new RulesFile();
+            var cfg = ReadRulesFile() ?? NewRulesFileFromMemoryLocked();
+            cfg.rules ??= new Dictionary<string, RuleEntry>(StringComparer.OrdinalIgnoreCase);
+            cfg.rules = new Dictionary<string, RuleEntry>(cfg.rules, StringComparer.OrdinalIgnoreCase);
+            bool hadDiskRule = cfg.rules.TryGetValue(id, out var diskRule);
+            var oldDiskRule = CloneRule(diskRule);
+            bool hadMemoryRule = rules.TryGetValue(id, out var memoryRule);
+            var oldMemoryRule = CloneRule(memoryRule);
             cfg.rules[id] = entry;
             try
             {
-                var opts = new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
-                var tmp = Path.Combine(dataDir, "rules.json.tmp");
-                File.WriteAllText(tmp, JsonSerializer.Serialize(cfg, opts), new UTF8Encoding(false));
-                File.Move(tmp, Path.Combine(dataDir, "rules.json"), true);
-                rules[id] = entry;
+                SaveRulesCfgLocked(cfg);
             }
-            catch (Exception ex) { err = ex.Message; }
+            catch (Exception ex)
+            {
+                err = ex.Message;
+            }
 
             if (err == null)
             {
-                // 立即刷新今天已记录的数据与当前应用（与采集线程、快照读取保持同一把锁）
-                if (store.days.TryGetValue(todayKey, out var td))
+                var historyBackup = CaptureRuleHistoryLocked(id);
+                try
                 {
-                    foreach (var kv in td.apps)
-                        if (string.Equals(kv.Key, id, StringComparison.OrdinalIgnoreCase)) { kv.Value.name = entry.name; kv.Value.category = entry.category; }
+                    ApplyRuleToHistoryLocked(id, entry);
+                    // 口径统一：归类提交返回成功前，rules.json 与 history.json 都必须已落盘。
+                    // 这样保存后立即停止 / 重启（不等 15 秒定期写盘）也不会还原旧分类。
+                    WriteHistoryFileLocked();
                 }
-                if (curApp != null && string.Equals(curId, id, StringComparison.OrdinalIgnoreCase))
+                catch (Exception ex)
                 {
-                    curApp.name = entry.name;
-                    curApp.category = entry.category;
+                    err = ex.Message;
+                    RestoreRuleHistoryLocked(historyBackup);
+                    if (hadMemoryRule) rules[id] = oldMemoryRule; else rules.Remove(id);
+                    if (hadDiskRule) cfg.rules[id] = oldDiskRule; else cfg.rules.Remove(id);
+                    try { SaveRulesCfgLocked(cfg); }
+                    catch (Exception rollbackEx) { Log("rollback rules " + rollbackEx.Message); }
                 }
             }
         }
         if (err != null)
             return (PageWrap("保存失败", "<h1>保存失败</h1><div class=\"card\">" + Esc(err) + "</div><p><a href=\"rules\">返回</a></p>"), false, "500 Internal Server Error");
 
-        string html = PageWrap("归类成功", "<h1>已归类：<span class=\"ok\">" + Esc(name) + " → " + Esc(CatLabel(cat)) + "</span></h1>" +
-            "<p class=\"sub\">已写入 rules.json，采集器立即按新类别统计；今天已累计的时长也已同步到「" + Esc(CatLabel(cat)) + "」。</p>" +
+        string label = CatLabel(cat);
+        string html = PageWrap("归类成功", "<h1>已归类：<span class=\"ok\">" + Esc(name) + " → " + Esc(label) + "</span></h1>" +
+            "<p class=\"sub\">已写入 rules.json 与 history.json，今天以及本周 / 本月里已累计的该应用时长都会同步到「" + Esc(label) + "」，立即重启采集器也不会还原旧分类。</p>" +
             "<p><a href=\"rules\">继续归类其它应用</a> · <a href=\"today\">查看今日数据</a></p>");
+        return (html, true, "200 OK");
+    }
+
+    private static bool CategoryLabelExistsLocked(string label, string exceptId)
+    {
+        foreach (var kv in categoryLabels)
+        {
+            if (exceptId != null && string.Equals(kv.Key, exceptId, StringComparison.OrdinalIgnoreCase)) continue;
+            if (string.Equals(kv.Value, label, StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
+    }
+
+    private static string NextCategoryIdLocked()
+    {
+        for (int n = 1; n < 100000; n++)
+        {
+            string id = "custom_" + n;
+            bool used = categoryLabels.ContainsKey(id)
+                || rules.Values.Any(r => string.Equals(r.category, id, StringComparison.OrdinalIgnoreCase));
+            if (!used)
+            {
+                foreach (var day in store.days.Values)
+                {
+                    if (day.apps.Values.Any(a => string.Equals(a.category, id, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        used = true;
+                        break;
+                    }
+                }
+            }
+            if (!used) return id;
+        }
+        return "custom_" + Guid.NewGuid().ToString("N").Substring(0, 8);
+    }
+
+    private static (string html, bool ok, string code) HandleCategory(Dictionary<string, string> q)
+    {
+        q.TryGetValue("op", out var rawOp);
+        q.TryGetValue("id", out var rawId);
+        q.TryGetValue("label", out var rawLabel);
+        string op = (rawOp ?? "").Trim().ToLowerInvariant();
+        string id = (rawId ?? "").Trim().ToLowerInvariant();
+        string label = CleanCategoryLabel(rawLabel);
+
+        if (label.Length == 0)
+            return (PageWrap("分类保存失败", "<h1>分类保存失败</h1><div class=\"card\">分类名称不能为空。<a href=\"rules\">返回</a></div>"), false, "400 Bad Request");
+
+        string err = null;
+        string status = "400 Bad Request";
+        string displayId = id;
+        lock (StateLock)
+        {
+            string oldLabel = null;
+            bool added = false;
+            if (op == "add")
+            {
+                if (CategoryLabelExistsLocked(label, null))
+                    err = "已经有同名分类，换一个名称吧。";
+                else
+                {
+                    displayId = NextCategoryIdLocked();
+                    categoryLabels[displayId] = label;
+                    added = true;
+                }
+            }
+            else if (op == "rename")
+            {
+                if (!IsValidCategoryId(id) || !categoryLabels.ContainsKey(id))
+                    err = "要改名的分类不存在。";
+                else if (CategoryLabelExistsLocked(label, id))
+                    err = "已经有同名分类，换一个名称吧。";
+                else
+                {
+                    oldLabel = categoryLabels[id];
+                    categoryLabels[id] = label;
+                }
+            }
+            else
+                err = "不支持的分类操作。";
+
+            if (err == null)
+            {
+                try
+                {
+                    var cfg = ReadRulesFile() ?? NewRulesFileFromMemoryLocked();
+                    SaveRulesCfgLocked(cfg);
+                }
+                catch (Exception ex)
+                {
+                    err = ex.Message;
+                    status = "500 Internal Server Error";
+                    if (added) categoryLabels.Remove(displayId);
+                    else if (oldLabel != null) categoryLabels[id] = oldLabel;
+                }
+            }
+        }
+
+        if (err != null)
+            return (PageWrap("分类保存失败", "<h1>分类保存失败</h1><div class=\"card\">" + Esc(err) + "</div><p><a href=\"rules\">返回</a></p>"), false, status);
+
+        string html = PageWrap("分类已保存", "<h1>分类已保存：<span class=\"ok\">" + Esc(label) + "</span></h1>" +
+            "<p class=\"sub\">已写入 rules.json；改名或新增后，采集器快照和岛仔报表会立即使用新的分类名称。现在可以回到归类页把应用放进这个分类。</p>" +
+            "<p><a href=\"rules\">返回归类页</a> · <a href=\"today\">查看今日数据</a></p>");
         return (html, true, "200 OK");
     }
 
@@ -1497,6 +1836,7 @@ internal static class Program
 
     private static void ResetTestState()
     {
+        ResetCategoryLabels();
         store = new Store();
         rules = new Dictionary<string, RuleEntry>(StringComparer.OrdinalIgnoreCase);
         exclude = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1517,8 +1857,19 @@ internal static class Program
         if (!cond) throw new Exception("assert failed: " + name);
     }
 
+    private static void SetSelfTestDataDir(string dir)
+    {
+        Directory.CreateDirectory(dir);
+        dataDir = dir;
+        historyPath = Path.Combine(dir, "history.json");
+        logPath = Path.Combine(dir, "collector.log");
+        accessTokenPath = Path.Combine(dir, "access-token.txt");
+        urlsPath = Path.Combine(dir, "授权地址.txt");
+    }
+
     private static int RunSelfTest()
     {
+        string tempRoot = null;
         try
         {
             // 1) 23:59:59 -> 00:00:00 同一应用不切换：两天统计各自准确，连续会话时长不丢
@@ -1603,13 +1954,207 @@ internal static class Program
                 AssertTest(y.GetProperty("timelineTotal").GetInt32() == 480, "yesterday timeline total");
             }
 
-            Console.WriteLine("self-test passed: midnight, daily-longest, prune, timeline-cap, snapshot-size");
+            // 5) 新增分类 / 自定义名称 / 已归类应用改类和改名，历史各天一致
+            ResetTestState();
+            AssertTest(CleanCategoryLabel("  工程  设计  ") == "工程 设计", "category label normalize");
+            AssertTest(NextCategoryIdLocked() == "custom_1", "next category id");
+            var catY = new DayData { day = "2026-12-23", activeSeconds = 120 };
+            catY.apps["AutoCAD"] = new AppData { name = "AutoCAD", category = "work", seconds = 120 };
+            var catT = new DayData { day = "2026-12-24", activeSeconds = 300 };
+            catT.apps["AutoCAD"] = new AppData { name = "AutoCAD", category = "work", seconds = 300 };
+            store.days["2026-12-23"] = catY;
+            store.days["2026-12-24"] = catT;
+            rules["AutoCAD"] = new RuleEntry { name = "AutoCAD", category = "work" };
+
+            ApplyRuleToHistoryLocked("AutoCAD", new RuleEntry { name = "CAD", category = "design" });
+            AssertTest(catY.apps["AutoCAD"].category == "design" && catY.apps["AutoCAD"].name == "CAD", "reclassify yesterday");
+            AssertTest(catT.apps["AutoCAD"].category == "design" && catT.apps["AutoCAD"].name == "CAD", "reclassify today");
+            var designCats = AggCats(new[] { catY, catT });
+            AssertTest(designCats.Count == 1 && designCats[0].id == "design" && designCats[0].label == "设计" && designCats[0].seconds == 420, "reclassify aggregate");
+
+            categoryLabels["custom_1"] = "工程设计";
+            ApplyRuleToHistoryLocked("AutoCAD", new RuleEntry { name = "AutoCAD 2026", category = "custom_1" });
+            var customCats = BuildCats(catT, false);
+            AssertTest(customCats.Count == 1 && customCats[0].id == "custom_1" && customCats[0].label == "工程设计", "custom category label");
+            categoryLabels["custom_1"] = "CAD 设计";
+            AssertTest(BuildCats(catT, false)[0].label == "CAD 设计", "rename category label");
+            using (var catDoc = JsonDocument.Parse(BuildSnapshotJsonAt(new DateTime(2026, 12, 24, 12, 0, 0))))
+            {
+                var custom = catDoc.RootElement.GetProperty("categories").EnumerateArray()
+                    .FirstOrDefault(c => c.GetProperty("id").GetString() == "custom_1");
+                AssertTest(custom.ValueKind == JsonValueKind.Object && custom.GetProperty("label").GetString() == "CAD 设计", "custom category snapshot");
+            }
+
+            // 6) 归类保存后不等 15 秒立即停止 / 重启：rules.json 与 history.json 都已在返回 200 前落盘；
+            //    同时验证启动时按已保存规则重套历史，今天 / 昨天 / 月报的名称、分类、时长一致。
+            tempRoot = Path.Combine(Path.GetTempPath(), "DaozaiScreenTime-selftest-" + Guid.NewGuid().ToString("N"));
+            var restartDir = Path.Combine(tempRoot, "restart");
+            SetSelfTestDataDir(restartDir);
+            ResetTestState();
+            var testNow = new DateTime(DateTime.Now.Year, DateTime.Now.Month, 15, 12, 0, 0);
+            var todayKey = testNow.ToString("yyyy-MM-dd");
+            var yesterdayKey = testNow.Date.AddDays(-1).ToString("yyyy-MM-dd");
+            SaveRulesCfgLocked(new RulesFile
+            {
+                rules = new Dictionary<string, RuleEntry>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["TestCAD"] = new RuleEntry { name = "TestCAD", category = "work" }
+                }
+            });
+            store.days[yesterdayKey] = new DayData
+            {
+                day = yesterdayKey,
+                activeSeconds = 120,
+                apps = new Dictionary<string, AppData>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["TestCAD"] = new AppData { name = "TestCAD", category = "work", seconds = 120, hourly = new int[24] }
+                }
+            };
+            store.days[todayKey] = new DayData
+            {
+                day = todayKey,
+                activeSeconds = 120,
+                apps = new Dictionary<string, AppData>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["TestCAD"] = new AppData { name = "TestCAD", category = "work", seconds = 120, hourly = new int[24] }
+                }
+            };
+            WriteHistoryFileLocked();
+            LoadRules();
+            LoadHistory();
+
+            var classifyRes = HandleClassify(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["id"] = "TestCAD", ["cat"] = "design", ["name"] = "TestCAD 2026"
+            });
+            AssertTest(classifyRes.ok && classifyRes.code == "200 OK", "restart classify returns 200");
+
+            var diskRules = JsonSerializer.Deserialize<RulesFile>(File.ReadAllText(Path.Combine(restartDir, "rules.json"))) ?? new RulesFile();
+            var diskHistory = JsonSerializer.Deserialize<Store>(File.ReadAllText(historyPath)) ?? new Store();
+            AssertTest(diskRules.rules["TestCAD"].category == "design" && diskRules.rules["TestCAD"].name == "TestCAD 2026", "restart rules saved before 200");
+            AssertTest(diskHistory.days[yesterdayKey].apps["TestCAD"].category == "design"
+                && diskHistory.days[todayKey].apps["TestCAD"].category == "design"
+                && diskHistory.days[yesterdayKey].apps["TestCAD"].seconds == 120
+                && diskHistory.days[todayKey].apps["TestCAD"].seconds == 120, "restart history saved before 200");
+
+            // 不等 15 秒：立刻丢掉内存，模拟 taskkill /f 后重新启动并读取磁盘。
+            ResetTestState();
+            LoadRules();
+            LoadHistory();
+            ReapplySavedRulesToHistoryLocked();
+            using (var restartDoc = JsonDocument.Parse(BuildSnapshotJsonAt(testNow)))
+            {
+                var rr = restartDoc.RootElement;
+                var todayApp = rr.GetProperty("apps").EnumerateArray().First(a => a.GetProperty("id").GetString() == "TestCAD");
+                var yesterdayApp = rr.GetProperty("yesterday").GetProperty("apps").EnumerateArray().First(a => a.GetProperty("id").GetString() == "TestCAD");
+                var month = rr.GetProperty("month");
+                var monthApp = month.GetProperty("apps").EnumerateArray().First(a => a.GetProperty("id").GetString() == "TestCAD");
+                AssertTest(todayApp.GetProperty("name").GetString() == "TestCAD 2026" && todayApp.GetProperty("category").GetString() == "design" && todayApp.GetProperty("seconds").GetInt64() == 120, "restart today consistent");
+                AssertTest(yesterdayApp.GetProperty("name").GetString() == "TestCAD 2026" && yesterdayApp.GetProperty("category").GetString() == "design" && yesterdayApp.GetProperty("seconds").GetInt64() == 120, "restart yesterday consistent");
+                AssertTest(month.GetProperty("totalSeconds").GetInt64() == 240 && monthApp.GetProperty("seconds").GetInt64() == 240 && monthApp.GetProperty("category").GetString() == "design", "restart month consistent");
+                var monthCat = month.GetProperty("categories").EnumerateArray().First(c => c.GetProperty("id").GetString() == "design");
+                AssertTest(monthCat.GetProperty("seconds").GetInt64() == 240, "restart month category seconds");
+            }
+
+            // 6b) 旧版本可能遗留下“rules.json 已改、history.json 还是旧分类”的磁盘状态：
+            //     启动时按已保存规则重套历史也应恢复一致，并修复磁盘。
+            var staleDir = Path.Combine(tempRoot, "stale");
+            SetSelfTestDataDir(staleDir);
+            ResetTestState();
+            SaveRulesCfgLocked(new RulesFile
+            {
+                rules = new Dictionary<string, RuleEntry>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["TestCAD"] = new RuleEntry { name = "TestCAD 2026", category = "design" }
+                }
+            });
+            store.days[todayKey] = new DayData
+            {
+                day = todayKey,
+                activeSeconds = 120,
+                apps = new Dictionary<string, AppData>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["TestCAD"] = new AppData { name = "TestCAD", category = "work", seconds = 120, hourly = new int[24] }
+                }
+            };
+            WriteHistoryFileLocked();
+            ResetTestState();
+            LoadRules();
+            LoadHistory();
+            AssertTest(ReapplySavedRulesToHistoryLocked(), "startup reapply fixes stale history");
+            AssertTest(store.days[todayKey].apps["TestCAD"].category == "design"
+                && store.days[todayKey].apps["TestCAD"].name == "TestCAD 2026", "startup reapply values");
+
+            // 7) 存储失败不得回报成功：rules.json 写入失败，或 history.json 写入失败，都应返回 500 并回滚内存 / 磁盘。
+            var failRulesDir = Path.Combine(tempRoot, "fail-rules");
+            SetSelfTestDataDir(failRulesDir);
+            ResetTestState();
+            rules["TestCAD"] = new RuleEntry { name = "TestCAD", category = "work" };
+            store.days[todayKey] = new DayData
+            {
+                day = todayKey,
+                activeSeconds = 120,
+                apps = new Dictionary<string, AppData>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["TestCAD"] = new AppData { name = "TestCAD", category = "work", seconds = 120, hourly = new int[24] }
+                }
+            };
+            Directory.CreateDirectory(Path.Combine(failRulesDir, "rules.json"));
+            var failRulesRes = HandleClassify(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["id"] = "TestCAD", ["cat"] = "design", ["name"] = "TestCAD 2026"
+            });
+            AssertTest(!failRulesRes.ok && failRulesRes.code == "500 Internal Server Error", "rules save failure returns 500");
+            AssertTest(store.days[todayKey].apps["TestCAD"].category == "work" && rules["TestCAD"].category == "work", "rules save failure keeps memory");
+
+            var failHistoryDir = Path.Combine(tempRoot, "fail-history");
+            SetSelfTestDataDir(failHistoryDir);
+            ResetTestState();
+            SaveRulesCfgLocked(new RulesFile
+            {
+                rules = new Dictionary<string, RuleEntry>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["TestCAD"] = new RuleEntry { name = "TestCAD", category = "work" }
+                }
+            });
+            LoadRules();
+            store.days[todayKey] = new DayData
+            {
+                day = todayKey,
+                activeSeconds = 120,
+                apps = new Dictionary<string, AppData>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["TestCAD"] = new AppData { name = "TestCAD", category = "work", seconds = 120, hourly = new int[24] }
+                }
+            };
+            var blockHistory = Path.Combine(failHistoryDir, "history-block");
+            Directory.CreateDirectory(blockHistory);
+            historyPath = blockHistory;
+            var failHistoryRes = HandleClassify(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["id"] = "TestCAD", ["cat"] = "design", ["name"] = "TestCAD 2026"
+            });
+            AssertTest(!failHistoryRes.ok && failHistoryRes.code == "500 Internal Server Error", "history save failure returns 500");
+            AssertTest(store.days[todayKey].apps["TestCAD"].category == "work" && store.days[todayKey].apps["TestCAD"].name == "TestCAD", "history save failure rolls back history memory");
+            AssertTest(rules["TestCAD"].category == "work" && rules["TestCAD"].name == "TestCAD", "history save failure rolls back rule memory");
+            var rulesAfterHistoryFail = JsonSerializer.Deserialize<RulesFile>(File.ReadAllText(Path.Combine(failHistoryDir, "rules.json"))) ?? new RulesFile();
+            AssertTest(rulesAfterHistoryFail.rules["TestCAD"].category == "work" && rulesAfterHistoryFail.rules["TestCAD"].name == "TestCAD", "history save failure rolls back rules file");
+            AssertTest(!File.Exists(historyPath + ".tmp"), "history failure cleans temp file");
+
+            Console.WriteLine("self-test passed: midnight, daily-longest, prune, timeline-cap, snapshot-size, categories, restart-persistence, save-failure");
             return 0;
         }
         catch (Exception ex)
         {
             Console.Error.WriteLine("self-test failed: " + ex.Message);
             return 1;
+        }
+        finally
+        {
+            if (tempRoot != null)
+            {
+                try { Directory.Delete(tempRoot, true); } catch { }
+            }
         }
     }
 

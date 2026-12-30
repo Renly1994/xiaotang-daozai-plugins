@@ -1,0 +1,72 @@
+{
+  "id": "senyu.lyrics-color",
+  "name": "歌词配色自定义",
+  "titleAccent": "自定义",
+  "author": "heshenyo",
+  "version": "1.0.0",
+  "api": 1,
+  "runtime": "js",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "status",
+  "capabilities": [
+    "status.page",
+    "status.canvas",
+    "action",
+    "storage"
+  ],
+  "dataVersion": 1,
+  "settings": [],
+  "permissions": {},
+  "statusLayout": {
+    "components": [
+      {
+        "type": "canvas"
+      }
+    ],
+    "style": {
+      "accent": "#5BB584",
+      "density": "compact",
+      "surface": "card"
+    },
+    "canvasFields": [
+      {
+        "key": "base",
+        "rect": [
+          8,
+          274,
+          116,
+          22
+        ],
+        "placeholder": "基础色 #RRGGBB",
+        "action": "hex"
+      },
+      {
+        "key": "c1",
+        "rect": [
+          132,
+          274,
+          116,
+          22
+        ],
+        "placeholder": "起始色 #RRGGBB",
+        "action": "hex"
+      },
+      {
+        "key": "c2",
+        "rect": [
+          256,
+          274,
+          123,
+          22
+        ],
+        "placeholder": "结束色 #RRGGBB",
+        "action": "hex"
+      }
+    ]
+  },
+  "navigationIcon": {
+    "path": "M12 3 C7 3 3 7 3 12 C3 17 7 21 12 21 C13 21 14 20 14 19 C14 18.4 13.6 18 13 18 C12.4 18 12 17.6 12 17 C12 16.4 12.4 16 13 16 H15 C18.9 16 21 13.9 21 11 C21 6.6 17 3 12 3 Z M7 9 Q8.5 9 8.5 10.5 Q8.5 12 7 12 Q5.5 12 5.5 10.5 Q5.5 9 7 9 Z M10 6 Q11.5 6 11.5 7.5 Q11.5 9 10 9 Q8.5 9 8.5 7.5 Q8.5 6 10 6 Z M15 6 Q16.5 6 16.5 7.5 Q16.5 9 15 9 Q13.5 9 13.5 7.5 Q13.5 6 15 6 Z",
+    "background": "#5BB584"
+  }
+}

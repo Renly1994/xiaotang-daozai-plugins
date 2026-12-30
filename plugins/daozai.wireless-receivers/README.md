@@ -368,3 +368,50 @@
 兼容包上线后，在岛仔中更新并启用，拔插一次接收器，再看「无线设备」页。重点复测狼途 M8 Max 的 `A8A5:2255`，以及 ATK A9 Ultra Max 2.0 所配接收器是否为 `373B:11FE`。
 
 如果仍未识别，欢迎在[岛仔 #267](https://github.com/Renly1994/xiaotang-daozai/issues/267) 留下完整型号、连接方式、岛仔/兼容包版本和接收器的 `VID_xxxx&PID_xxxx`，不需要设备实例路径、序列号或 MAC。若已识别但没电量，请单独注明。
+
+## 1.5.37 补充的接收器
+
+- `35BB:A22D` 漫步者 HECATE G4 Max 底座版 2.4G 耳机接收器，[用户反馈](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-8111341849)，[独立 USB 枚举](https://github.com/fuyue521/Wireless-Device-Battery-Monitor-CN/issues/21)。仅补识别；电量/充电状态待岛仔实机确认，不包含 A22C 或 G5 Max 的其他接收端。
+
+## 1.5.38 新增接收器
+
+- `373B:12DA` ATK 2.4G 磁吸充电鼠标接收器（[A9 大师无线磁吸版用户反馈](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-8114871749)；[共享磁吸充电接收器 ID 目录](https://manuals.plus/devices/usb/373b/device/12da)）。仅新增识别，不限定某一鼠标型号；电量和充电状态需原机验证。
+
+## 1.5.39 新增接收器
+
+- `373B:11D8` ATK 2.4G 8K 鼠标接收器（[鸭嘴兽 Ultra 用户反馈](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-8135645789)，[共享接收器 ID 目录](https://manuals.plus/devices/usb/373b/device/11d8)）。只补充识别，避免绑定可能共用的鼠标型号；电量和充电状态待原机确认。
+
+## 1.5.40 补充的接收器
+
+| USB VID:PID | 接收器与证据 |
+| --- | --- |
+| 373B:10F0 | ATK 2.4G 1K 鼠标接收器，[A9 Pro 反馈](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-8148980599)，[交叉核实](https://github.com/ferloom/Wireless-Device-Battery-Monitor/blob/main/RELEASE_NOTES.md)。按共享接收器名称显示，不限定具体型号。 |
+| 32C2:0066 | OnMicro 2.4G 鼠标接收器，[狼蛛 SC330 反馈](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-8169115434)，[独立枚举记录](https://github.com/ksanjeev284/acer-popgo-companion/blob/main/docs/HARDWARE.md)。按共享接收器名称显示。 |
+| 1532:00C5 | 雷蛇 DeathAdder V3 HyperSpeed 2.4G 接收器，[反馈](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-8173252336)，[无线 ID 交叉核实](https://github.com/openrazer/openrazer/issues/2294)，不包含有线 1532:00C4。 |
+
+仅补充识别，不新增或宣称电量、充电状态读取，原机待复测。
+
+## 1.5.41 补充的接收器
+
+| USB VID:PID | 接收器与证据 |
+| --- | --- |
+| 20BC:5195 | 北通鲲鹏40精英 BTP-KP40E，[接收器单独连接报告](https://github.com/Renly1994/xiaotang-daozai/issues/667)、[上游反馈](https://github.com/HeyOkay/HaloBattery/issues/945)；不收录未在线的 5194。 |
+| 1532:101B | 雷蛇 BlackShark V3 Pro PlayStation，[用户反馈](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-8177478872)、[接收器与有线 ID 区分](https://github.com/A1mAssist/OpenSynapse/blob/main/docs/SUPPORTED_DEVICES.md)；不收录有线 101C。 |
+| 09DA:0025 | 双飞燕 A4Tech 2.4G 鼠标接收器，[G3-760N 反馈](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-8177786029)、[同 ID 与 HID 集合](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/issues/4788)，使用通用接收器名称。 |
+| 062A:4101 | MosArt 共用 2.4G 键鼠接收器，[摩天手 X210 反馈](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-8179935265)、[USB ID](https://usb-ids.gowdy.us/read/UD/062a/4101)、[X210 官方页面](https://mofii.com/lang_en/index.php?c=show&id=47)。共用 ID 不绑定单一设备，不能独立区分所连接键盘和鼠标。 |
+
+本次仅新增接收器识别；不添加电量协议、不宣称电量或充电已验证，须原机复测。
+
+## 1.5.42 新增的接收器
+
+| USB VID:PID | 范围与证据 |
+| --- | --- |
+| 36A7:A878 | 万灵竞技 WLMOUSE SWORD X 8K 2.4G 接收器，[岛仔反馈](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-8187240507)与[独立无线/有线枚举实测](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/issues/75)一致；不收录有线 36A7:A879。 |
+
+本次仅补充识别，不增加电量协议，不宣称电量或充电状态已实测。
+
+- 1.5.43：新增 VAXEE 2.4G 鼠标接收器 `3057:0005`（[用户反馈](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-8194583281)、[独立无线/有线 ID 清单](https://github.com/stuffz/mouse-battery-monitor/blob/main/docs/VAXEE.md#supported-devices)）。排除有线 `3057:1005`，仅新增识别，不新增电量读取协议。
+
+## 1.5.44 补充的接收器
+
+- `3554:F517`：CompX 2.4G 鼠标接收器。用户反馈：[前行者 S9 V2 Master](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-7915126494)、[迪摩 F800 Pro Max](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-8184339200)；[独立无线/有线枚举](https://github.com/OpenMouse-Project/mouse-protocol/blob/main/docs/attackshark-rs3-ultra.md)确认 F517 为无线接收器，排除 F515 有线模式。共用 ID 不推断具体型号；仅识别，电量和充电状态待真机验证。

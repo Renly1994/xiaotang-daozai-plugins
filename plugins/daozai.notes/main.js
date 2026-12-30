@@ -42,7 +42,7 @@ function singleLine(text, max) {
     return line;
 }
 
-function cleanText(value) {
+function cleanText(value, max = 200) {
     const input = String(value ?? "");
     let text = "";
     let space = false;
@@ -60,17 +60,20 @@ function cleanText(value) {
             space = false;
         }
     }
-    return trimTo(text, 200);
+    return trimTo(text, max);
 }
 
-function editorText(text) {
+function editorText(text, max) {
     return [...text.replace(/\r\n?/g, "\n")]
-        .filter(ch => ch === "\n" || !isControl(ch.charCodeAt(0))).slice(0, 200).join("");
+        .filter(ch => ch === "\n" || !isControl(ch.charCodeAt(0))).slice(0, max).join("");
 }
 
-function storageBytes(storage) {
+function storageBytes(storage, threshold = 0) {
+    const json = JSON.stringify(storage);
+    // 转义后的 JSON 每个 UTF-16 码元最多占 3 个 UTF-8 字节，低于预警线就不必整库转码。
+    if (json.length * 3 < threshold) return json.length * 3;
     // 每个百分号编码解成一个 UTF-8 字节。
-    return unescape(encodeURI(JSON.stringify(storage))).length;
+    return unescape(encodeURI(json)).length;
 }
 
 function capacityBytes(storage) {
@@ -89,7 +92,7 @@ function capacityBytes(storage) {
         // 字段名、引号和分隔符占不到 80 字节。单个 UTF-16 码元的 JSON 转义最多占 6 字节。
         upper += 80 + 6 * (id.length + text.length) + color.length + source.length + 17
             + (pinned === null ? 4 : 24) + (done_at === null ? 4 : 17);
-        if (upper >= STORE_WARNING) return storageBytes(storage);
+        if (upper >= STORE_WARNING) return storageBytes(storage, STORE_WARNING);
     }
     return upper;
 }
@@ -127,6 +130,7 @@ function computeState(input) {
     const lastStored = { ...storage };
     const form = action?.form ?? {};
     const id = action?.id ?? "";
+    const max = input.multiline_max_chars >= 1000 ? 1000 : 200;
     const color = storage.view === "manage" && id.startsWith("color-")
         ? COLOR_OPTIONS.find(([key]) => key === id.slice(6))?.[2] : undefined;
     const keepDraft = color || id === "pin-up" || id === "pin-down";
@@ -134,11 +138,16 @@ function computeState(input) {
         ? form.edit_note : undefined;
     const focus = event?.name === "focus.finished" && event.id !== storage.last_focus_id && Number.isInteger(event.minutes);
     const draft = cleanText(focus ? `完成一次专注 · ${event.minutes} 分钟`
-        : id === "save" ? form.edit_note ?? form.note : form.note);
+        : id === "save" ? form.edit_note ?? form.note : form.note, max);
     const visible = note => Boolean(note.done_at) === storage.completed && note.id !== storage.pending?.id;
     let current = storage.notes.find(note => note.id === storage.current && visible(note))
         ?? storage.notes.find(visible);
-    if ((id === "add" || id === "add-pasted" || focus) && draft) {
+    // 降级后仍能查看、复制长便签，避免把编辑框放不下的内容写回去。
+    const tooLong = current && (storage.view === "manage" || id === "manage" || id === "save")
+        && [...current.text].length > max;
+    if (tooLong) {
+        storage.view = "list";
+    } else if ((id === "add" || id === "add-pasted" || focus) && draft) {
         const source = focus ? "focus" : id === "add-pasted" ? "pasted" : "handwritten";
         const note = {
             id: `n-${storage.next_id++}`, text: draft, color: COLORS[source], source,
@@ -256,10 +265,11 @@ function computeState(input) {
     );
     for (const note of completed) nextRefresh = Math.min(nextRefresh, note.done_at + RETENTION);
     return {
-        storage, current, island, active, completed, matched, pending, pinned, editDraft,
+        storage, current, island, active, completed, matched, pending, pinned, editDraft, max,
         offset: (input.tz?.offset_minutes ?? 0) * 60, now,
         nextRefresh: Number.isFinite(nextRefresh) ? nextRefresh : undefined,
         alert: full ? "便签存储已满，无法保存本次修改"
+            : tooLong ? "请更新岛仔后编辑这条长便签，原文可直接复制"
             : bytes >= STORE_WARNING ? "便签较多，可到插件详情导出备份" : undefined
     };
 }
@@ -274,12 +284,12 @@ function toStatus(state) {
     };
 
     const back = { id: "back", label: "返回" };
-    const noteField = { key: "note", label: "新便签", max: 200, multiline: true };
+    const noteField = { key: "note", label: "新便签", max: state.max, multiline: true };
     if (storage.view === "paste") {
-        status.fields = [{ ...noteField, label: "粘贴内容" }];
+        status.fields = [{ ...noteField, label: state.max > 200 ? `粘贴 · ${state.max}字` : "粘贴内容" }];
         status.actions = [{ id: "add-pasted", label: "添加粘贴" }, back];
     } else if (storage.view === "manage" && current) {
-        status.fields = [{ ...noteField, key: "edit_note", label: "编辑正文", value: editorText(state.editDraft ?? current.text) }];
+        status.fields = [{ ...noteField, key: "edit_note", label: "编辑正文", value: editorText(state.editDraft ?? current.text, state.max) }];
         status.actions = [{ id: "save", label: "保存" }];
     } else {
         status.fields = [{ key: "note", label: "新便签", max: 200 },
@@ -349,6 +359,8 @@ function drawPaper(state) {
     }
     const [first, ...rest] = current.text.split("\n");
     const rows = Math.max(1, Math.ceil([...first].length / 10));
+    // 纸卡行数受画布限制，编辑和复制始终读取完整正文。
+    if (rest.length > 160) rest.splice(159, rest.length, "…");
     const rowCount = rest.reduce((count, line) => count + Math.max(1, Math.ceil([...line].length / 12)), 0);
     const time = noteTime(current, state);
     const bodyHeight = 103;
@@ -399,10 +411,11 @@ function drawPaper(state) {
     ];
 }
 
-function drawEditor({ current }) {
+function drawEditor({ current, max }) {
     const activeColor = noteColor(current);
     const nodes = [
         caption("编辑便签", 0, 20, 14, "$text", { weight: 700 }),
+        caption(`最多 ${max} 字`, 72, 19, 10, "$muted"),
         caption("颜色", 244, 20, 10, "$muted"),
         { rect: [0, 31, 387, 153], r: 9, fill: "$card", stroke: "$track" },
         ...button("保存", 0, 195, 49, { action: "save" }, true),
@@ -498,7 +511,9 @@ function drawList(state) {
 function toPinned({ island }) {
     if (!island.length) return null;
     const slides = island.map(note => {
-        const label = singleLine(note.text, 200) || "便签";
+        // 轮播最多 32 条，连续正文直接按码点取前 200 字，遇到空白或控制字符再逐字整理。
+        const prefix = /^[^\s\x00-\x1f\x7f-\x9f]{200}/u.exec(note.text);
+        const label = prefix?.[0] || singleLine(note.text, 200) || "便签";
         return {
             width: 150, fit_width: true, nodes: [
                 { translate: [1, 6], rotate: -6, group: [{ rect: [0, 0, 9, 11], r: 2, fill: noteColor(note) }] },

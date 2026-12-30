@@ -26,6 +26,73 @@ test("清理换行、空白与控制字符，并按 UTF-8 计算存储大小", (
     }
 });
 
+test("多行便签超过 200 字仍能编辑、换色、保存和完整复制", () => {
+    const host = { now, multiline_max_chars: 1000 };
+    const text = "第一行🧷\n".repeat(199) + "末尾保留";
+    const pasted = act(host, "add-pasted", { note: text });
+    assert.equal(pasted.storage.notes[0].text, text);
+    const managed = act({ ...host, storage: pasted.storage }, "manage");
+    assert.equal(managed.status.fields[0].max, 1000);
+    assert.equal(managed.status.fields[0].value, text);
+    const edit = text + "！";
+    const colored = act({ ...host, storage: managed.storage }, "color-blue", { edit_note: edit });
+    assert.equal(colored.status.fields[0].value, edit);
+    const saved = act({ ...host, storage: colored.storage }, "save", { edit_note: edit });
+    assert.equal(saved.storage.notes[0].text, edit);
+    const list = act({ ...host, storage: saved.storage }, "back");
+    assert.ok(rendered(list).some(node => node.hit?.copy === edit));
+    assert.ok(rendered(list).every(node => !node.lines || node.lines <= 255));
+    assert.equal(act(host, "paste").status.fields[0].max, 1000);
+    assert.equal(run("refresh", host).status.fields[0].max, 200);
+});
+
+test("长便签在满页和轮播时保留全文，展示数据不超过宿主限制", () => {
+    const template = fixture("normal").storage.notes[0];
+    for (const text of ["🧷".repeat(1000), "行\n".repeat(499) + "结尾"]) {
+        const notes = Array.from({ length: 32 }, (_, i) => ({ ...template, id: `n-${i + 1}`, text, pinned: i + 1 }));
+        const input = { now, multiline_max_chars: 1000, settings: { pin_mode: "rotate" }, storage: { notes, next_id: 33 } };
+        const { storage, ...display } = run("refresh", input);
+        assert.equal(storage.notes[0].text, text);
+        assert.ok(rendered(display).some(node => node.hit?.copy === text));
+        assert.ok(rendered(display).every(node => !node.lines || node.lines <= 255));
+        assert.equal(display.pinned.canvas.length, 32);
+        assert.ok(Buffer.byteLength(JSON.stringify(display)) < 64 * 1024);
+    }
+});
+
+test("长便签轮播按字符截断，容量明显充足时不对整库做百分号编码", () => {
+    let largest = 0;
+    const host = vm.createContext({ encodeURI(value) {
+        largest = Math.max(largest, value.length);
+        return encodeURI(value);
+    } });
+    vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "main.js"), "utf8"), host);
+    const template = fixture("normal").storage.notes[0];
+    const text = "🧷".repeat(1000);
+    const notes = Array.from({ length: 32 }, (_, i) => ({ ...template, id: "n-" + i, text, pinned: 32 - i }));
+    notes[1].text = "行".repeat(199) + "\n尾";
+    notes[2].text = " 前\x00\t🧷\n 后 ";
+    const result = host.refresh({ now, settings: { pin_mode: "rotate" }, storage: { notes } });
+    const slides = result.pinned.canvas;
+    assert.equal(pinText(slides[0]), "🧷".repeat(200));
+    assert.equal(pinText(slides[1]), "行".repeat(199));
+    assert.equal(pinText(slides[2]), "前 🧷 后");
+    assert.equal(result.storage.notes[0].text, text);
+    assert.ok(largest < text.length);
+});
+
+test("旧版宿主仍能查看和复制长便签，不能保存截断的正文", () => {
+    const text = "旧".repeat(200) + "尾部";
+    const saved = act({ now, multiline_max_chars: 1000 }, "add-pasted", { note: text });
+    const old = { now, storage: saved.storage };
+    const edit = act(old, "manage");
+    assert.ok(edit.status.fields.every(field => field.max <= 200));
+    assert.match(edit.status.alert, /更新岛仔/);
+    assert.ok(rendered(edit).some(node => node.hit?.copy === text));
+    assert.equal(act(old, "save", { edit_note: "截断" }).storage.notes[0].text, text);
+    assert.equal(act({ now }, "paste").status.fields[0].max, 200);
+});
+
 test("手写添加、编辑、复制、选择和删除", () => {
     const added = act({ now }, "add", { note: "  第一条\n下一行  " });
     assert.equal(added.storage.notes[0].text, "第一条\n下一行");

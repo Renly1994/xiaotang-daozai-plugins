@@ -3,7 +3,7 @@
   "name": "自选股盯盘",
   "titleAccent": "盯盘",
   "author": "Sun",
-  "version": "1.1.4",
+  "version": "1.1.5",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",
@@ -51,7 +51,7 @@
       "label": "持仓（代码与上方股票一一对应，0 为不计算盈亏）",
       "type": "list",
       "default": "[]",
-      "maxItems": 3,
+      "maxItems": 9,
       "item": [
         {
           "key": "code",
@@ -80,6 +80,22 @@
           "precision": 0
         }
       ]
+    },
+    {
+      "key": "up_color",
+      "label": "涨跌颜色",
+      "type": "choice",
+      "default": "red",
+      "choices": [
+        { "value": "red", "label": "红涨绿跌" },
+        { "value": "green", "label": "绿涨红跌" }
+      ]
+    },
+    {
+      "key": "show_profit",
+      "label": "显示浮动盈亏",
+      "type": "switch",
+      "default": "true"
     },
     {
       "key": "code1",
@@ -158,22 +174,6 @@
       "max": 1000000,
       "step": 1,
       "precision": 0
-    },
-    {
-      "key": "up_color",
-      "label": "涨跌颜色",
-      "type": "choice",
-      "default": "red",
-      "choices": [
-        { "value": "red", "label": "红涨绿跌" },
-        { "value": "green", "label": "绿涨红跌" }
-      ]
-    },
-    {
-      "key": "show_profit",
-      "label": "显示浮动盈亏",
-      "type": "switch",
-      "default": "true"
     }
   ],
   "statusLayout": {
