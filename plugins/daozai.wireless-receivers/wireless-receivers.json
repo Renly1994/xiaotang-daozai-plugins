@@ -1,7 +1,7 @@
 {
   "id": "daozai.wireless-receivers",
   "api_version": 2,
-  "version": "1.5.45",
+  "version": "1.5.46",
   "receivers": [
     {
       "vid": "1956",
@@ -1783,6 +1783,11 @@
       "pid": "A226",
       "vid": "35BB",
       "name": "漫步者 HECATE G3 Max 2.4G 耳机接收器"
+    },
+    {
+      "vid": "19F5",
+      "pid": "8F0B",
+      "name": "RK 2.4G 键盘接收器"
     }
   ]
 }
