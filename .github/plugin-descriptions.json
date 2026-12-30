@@ -61,5 +61,6 @@
   "senyu.wanxiang-lyrics": "薄荷极光三色逐字渐变、上浮及淡入的歌词样式，支持岛上与展开页独立设置。带分段时间戳时逐字显示，普通逐行歌词随进度换句；纯离线、零权限。",
   "houdezaiwu.process-manager-control": "在岛仔状态页查看应用的 CPU 与内存占用，支持明确选择、二次确认后结束进程。独立控制版，需本机读写权限及 Windows 桥接器 v2.1.1（Node.js 18+）。只读版与控制版二选一启用；切换时先停旧桥接器，使用新令牌重新授权。使用说明：https://github.com/wings-of-liberty-zdy/daozai-process-bridge/blob/v2.1.1/USAGE.md",
   "lulize25.word-count": "在岛仔顶部常驻和状态页统计汉字、英文单词及总字数，支持最多1000个Unicode字符。离线运行，检测后的文本与结果仅保存在本机，清空即删除。",
-  "lulize25.translator": "在岛仔状态页翻译中、英、日、韩、法、德等文本，支持自动检测、复制译文、旧结果与截断提示。需要单独启动本机 Python 中转并授权独立配对 token；上游 API Key 由用户在中转端配置，原文发往自行选择的上游服务，建议使用 HTTPS。中转说明：https://gist.github.com/Lulize25/72fcf3224d90736eec5e58f97f07d239/63de90fbebe50eb4d88ac7c280672dde420fa2c2"
+  "lulize25.translator": "在岛仔状态页翻译中、英、日、韩、法、德等文本，支持自动检测、复制译文、旧结果与截断提示。需要单独启动本机 Python 中转并授权独立配对 token；上游 API Key 由用户在中转端配置，原文发往自行选择的上游服务，建议使用 HTTPS。中转说明：https://gist.github.com/Lulize25/72fcf3224d90736eec5e58f97f07d239/63de90fbebe50eb4d88ac7c280672dde420fa2c2",
+  "isle.mijia": "在岛仔状态页和岛上查看米家设备状态、温湿度、功率及采样估算电费，支持收藏、排序、手动场景和设备控制。需单独运行 Windows 本机桥接 v1.4.4（也兼容 v1.4.3），米家中国大陆账号登录留在桥接端；插件需授权本机读取、写入和独立配对码。普通灯具可直接控制，暖气、插座、摄像头等需确认；实际设备可能存在延迟。第三方非官方接口，桥接不随包分发。桥接源码及安装说明：https://github.com/ZoneSUN/isle-mijia-bridge/tree/9b4e00e382b6307283b0ebdcf721d68bc0f17481"
 }
