@@ -1,7 +1,7 @@
 {
   "id": "daozai.wireless-receivers",
   "api_version": 2,
-  "version": "1.5.43",
+  "version": "1.5.44",
   "receivers": [
     {
       "vid": "1956",
@@ -1763,6 +1763,11 @@
       "vid": "3057",
       "pid": "0005",
       "name": "VAXEE 2.4G 鼠标接收器"
+    },
+    {
+      "vid": "3554",
+      "pid": "F517",
+      "name": "CompX 2.4G 鼠标接收器"
     }
   ]
 }
