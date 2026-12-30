@@ -1,7 +1,7 @@
 {
   "id": "daozai.wireless-receivers",
   "api_version": 2,
-  "version": "1.5.44",
+  "version": "1.5.45",
   "receivers": [
     {
       "vid": "1956",
@@ -1768,6 +1768,21 @@
       "vid": "3554",
       "pid": "F517",
       "name": "CompX 2.4G 鼠标接收器"
+    },
+    {
+      "pid": "38CF",
+      "vid": "062A",
+      "name": "MosArt 2.4G 键鼠接收器"
+    },
+    {
+      "pid": "FA61",
+      "vid": "25A7",
+      "name": "25A7:FA61 2.4G 鼠标接收器"
+    },
+    {
+      "pid": "A226",
+      "vid": "35BB",
+      "name": "漫步者 HECATE G3 Max 2.4G 耳机接收器"
     }
   ]
 }
