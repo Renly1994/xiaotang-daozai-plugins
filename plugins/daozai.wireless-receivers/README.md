@@ -411,3 +411,7 @@
 本次仅补充识别，不增加电量协议，不宣称电量或充电状态已实测。
 
 - 1.5.43：新增 VAXEE 2.4G 鼠标接收器 `3057:0005`（[用户反馈](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-8194583281)、[独立无线/有线 ID 清单](https://github.com/stuffz/mouse-battery-monitor/blob/main/docs/VAXEE.md#supported-devices)）。排除有线 `3057:1005`，仅新增识别，不新增电量读取协议。
+
+## 1.5.44 补充的接收器
+
+- `3554:F517`：CompX 2.4G 鼠标接收器。用户反馈：[前行者 S9 V2 Master](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-7915126494)、[迪摩 F800 Pro Max](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-8184339200)；[独立无线/有线枚举](https://github.com/OpenMouse-Project/mouse-protocol/blob/main/docs/attackshark-rs3-ultra.md)确认 F517 为无线接收器，排除 F515 有线模式。共用 ID 不推断具体型号；仅识别，电量和充电状态待真机验证。
