@@ -415,3 +415,14 @@
 ## 1.5.44 补充的接收器
 
 - `3554:F517`：CompX 2.4G 鼠标接收器。用户反馈：[前行者 S9 V2 Master](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-7915126494)、[迪摩 F800 Pro Max](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-8184339200)；[独立无线/有线枚举](https://github.com/OpenMouse-Project/mouse-protocol/blob/main/docs/attackshark-rs3-ultra.md)确认 F517 为无线接收器，排除 F515 有线模式。共用 ID 不推断具体型号；仅识别，电量和充电状态待真机验证。
+
+## 1.5.45 补充的接收器
+
+| USB VID:PID | 接收器与证据 |
+| --- | --- |
+| 062A:38CF | MosArt 共用 2.4G 键鼠接收器，[黑峡谷 X5 用户反馈](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-8212437426)，[独立 USB 枚举 #4850](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/issues/4850)及[#4620](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/issues/4620)明确为 2.4G Keyboard Mouse，HID 集合一致。 |
+| 25A7:FA61 | 共用 2.4G 鼠标接收器，[联想 Howard Mouse 用户反馈](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-8209327824)，[制造商 TM267 接收器规格书](https://pdt.static.globalsources.com/IMAGES/PDT/SPEC/313/K1207405313.pdf#page=4)与[独立 USB 实际枚举说明](https://usb-ids.gowdy.us/read/UD/25a7/fa61)确认该 ID 可用于鼠标接收器；不绑定品牌型号。 |
+| 35BB:A226 | 漫步者 HECATE G3 Max 2.4G 耳机接收器，[用户反馈](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-8213464298)及[独立接收器实测记录](https://github.com/SnowDreamXUE/NPS.HecateBattery/tree/32b41b28b6d434769020321fbfab6d2fbafa6657#硬件要求)明确为无线；不收录其他有线/底座 ID。 |
+
+仅补充 3 个接收器识别，原有 350 条记录保持不变，不新增电量或充电协议，不宣称岛仔真机实测。
+
