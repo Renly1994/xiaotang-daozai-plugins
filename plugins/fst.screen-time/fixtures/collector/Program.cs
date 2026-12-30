@@ -233,7 +233,7 @@ internal sealed class Snapshot
 
 internal static class Program
 {
-    private const string CollectorVersion = "1.1.3";
+    private const string CollectorVersion = "1.1.4";
     private const string MutexName = "Local\\DaozaiScreenTimeCollector";
     private const int MaxHistoryDays = 90;
     private const int MaxSegmentsPerDay = 2000;
@@ -318,6 +318,9 @@ internal static class Program
             {
                 LoadRules();
                 LoadHistory();
+                // rules.json 是分类的权威来源。启动时按已保存的有效规则重套历史，
+                // 修复“保存分类后重启，history.json 还是旧分类”的不一致。
+                if (ReapplySavedRulesToHistoryLocked()) SaveHistory();
                 WriteAccessUrls();
             }
             Log($"start version={CollectorVersion} port={port} idleLimit={idleLimit}s");
@@ -553,17 +556,27 @@ internal static class Program
             store.days.Remove(key);
     }
 
+    private static void WriteHistoryFileLocked()
+    {
+        var tmp = historyPath + ".tmp";
+        try
+        {
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(store, JsonOpts);
+            File.WriteAllBytes(tmp, bytes);
+            File.Move(tmp, historyPath, true);
+        }
+        catch
+        {
+            try { File.Delete(tmp); } catch { }
+            throw;
+        }
+    }
+
     private static void SaveHistory()
     {
         try
         {
-            lock (StateLock)
-            {
-                var tmp = historyPath + ".tmp";
-                var bytes = JsonSerializer.SerializeToUtf8Bytes(store, JsonOpts);
-                File.WriteAllBytes(tmp, bytes);
-                File.Move(tmp, historyPath, true);
-            }
+            lock (StateLock) { WriteHistoryFileLocked(); }
         }
         catch (Exception ex) { Log("save " + ex.Message); }
     }
@@ -1410,7 +1423,7 @@ internal static class Program
     private static string BuildRulesPage()
     {
         var sb = new StringBuilder();
-        sb.Append("<h1>应用归类</h1><p class=\"sub\">保存后立即写入 rules.json，不用重启采集器；改名、改分类会同步刷新今天以及本周 / 本月里已累计的时长。归类页带有本机访问令牌，请勿把地址发给他人。</p>");
+        sb.Append("<h1>应用归类</h1><p class=\"sub\">保存成功前会同步写入 rules.json 与 history.json，不用重启采集器，立即重启也不会还原旧分类；改名、改分类会同步刷新今天以及本周 / 本月里已累计的时长。归类页带有本机访问令牌，请勿把地址发给他人。</p>");
 
         List<UnknownOut> unknown;
         List<(string id, string name, long seconds, string category)> known;
@@ -1560,8 +1573,16 @@ internal static class Program
         cfg.categories = SnapshotCategories();
         var opts = new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
         var tmp = Path.Combine(dataDir, "rules.json.tmp");
-        File.WriteAllText(tmp, JsonSerializer.Serialize(cfg, opts), new UTF8Encoding(false));
-        File.Move(tmp, Path.Combine(dataDir, "rules.json"), true);
+        try
+        {
+            File.WriteAllText(tmp, JsonSerializer.Serialize(cfg, opts), new UTF8Encoding(false));
+            File.Move(tmp, Path.Combine(dataDir, "rules.json"), true);
+        }
+        catch
+        {
+            try { File.Delete(tmp); } catch { }
+            throw;
+        }
     }
 
     private static Dictionary<string, string> ParseForm(string body)
@@ -1579,25 +1600,68 @@ internal static class Program
         return res;
     }
 
-    private static void ApplyRuleToHistoryLocked(string id, RuleEntry entry)
+    private static bool ApplyRuleFieldsToHistoryLocked(string id, RuleEntry entry)
     {
-        rules[id] = entry;
+        bool changed = false;
         // 同步重算所有保留日期的名称与分类，改完后今天、本周、本月立即一致。
         foreach (var day in store.days.Values)
         {
             foreach (var kv in day.apps)
             {
                 if (!string.Equals(kv.Key, id, StringComparison.OrdinalIgnoreCase)) continue;
-                kv.Value.name = entry.name;
-                kv.Value.category = entry.category;
+                if (kv.Value.name != entry.name) { kv.Value.name = entry.name; changed = true; }
+                if (kv.Value.category != entry.category) { kv.Value.category = entry.category; changed = true; }
             }
         }
         if (curApp != null && string.Equals(curId, id, StringComparison.OrdinalIgnoreCase))
         {
-            curApp.name = entry.name;
-            curApp.category = entry.category;
+            if (curApp.name != entry.name) { curApp.name = entry.name; changed = true; }
+            if (curApp.category != entry.category) { curApp.category = entry.category; changed = true; }
+        }
+        return changed;
+    }
+
+    private static void ApplyRuleToHistoryLocked(string id, RuleEntry entry)
+    {
+        rules[id] = entry;
+        ApplyRuleFieldsToHistoryLocked(id, entry);
+    }
+
+    private static bool ReapplySavedRulesToHistoryLocked()
+    {
+        bool changed = false;
+        foreach (var kv in rules)
+            if (ApplyRuleFieldsToHistoryLocked(kv.Key, kv.Value)) changed = true;
+        return changed;
+    }
+
+    private static List<(AppData app, string name, string category)> CaptureRuleHistoryLocked(string id)
+    {
+        var backup = new List<(AppData app, string name, string category)>();
+        foreach (var day in store.days.Values)
+        {
+            foreach (var kv in day.apps)
+            {
+                if (!string.Equals(kv.Key, id, StringComparison.OrdinalIgnoreCase)) continue;
+                backup.Add((kv.Value, kv.Value.name, kv.Value.category));
+            }
+        }
+        if (curApp != null && string.Equals(curId, id, StringComparison.OrdinalIgnoreCase))
+            backup.Add((curApp, curApp.name, curApp.category));
+        return backup;
+    }
+
+    private static void RestoreRuleHistoryLocked(List<(AppData app, string name, string category)> backup)
+    {
+        foreach (var item in backup)
+        {
+            item.app.name = item.name;
+            item.app.category = item.category;
         }
     }
+
+    private static RuleEntry CloneRule(RuleEntry entry) =>
+        entry == null ? null : new RuleEntry { name = entry.name, category = entry.category };
 
     private static (string html, bool ok, string code) HandleClassify(Dictionary<string, string> q)
     {
@@ -1617,20 +1681,49 @@ internal static class Program
         lock (StateLock)
         {
             var cfg = ReadRulesFile() ?? NewRulesFileFromMemoryLocked();
+            cfg.rules ??= new Dictionary<string, RuleEntry>(StringComparer.OrdinalIgnoreCase);
+            cfg.rules = new Dictionary<string, RuleEntry>(cfg.rules, StringComparer.OrdinalIgnoreCase);
+            bool hadDiskRule = cfg.rules.TryGetValue(id, out var diskRule);
+            var oldDiskRule = CloneRule(diskRule);
+            bool hadMemoryRule = rules.TryGetValue(id, out var memoryRule);
+            var oldMemoryRule = CloneRule(memoryRule);
             cfg.rules[id] = entry;
             try
             {
                 SaveRulesCfgLocked(cfg);
-                ApplyRuleToHistoryLocked(id, entry);
             }
-            catch (Exception ex) { err = ex.Message; }
+            catch (Exception ex)
+            {
+                err = ex.Message;
+            }
+
+            if (err == null)
+            {
+                var historyBackup = CaptureRuleHistoryLocked(id);
+                try
+                {
+                    ApplyRuleToHistoryLocked(id, entry);
+                    // 口径统一：归类提交返回成功前，rules.json 与 history.json 都必须已落盘。
+                    // 这样保存后立即停止 / 重启（不等 15 秒定期写盘）也不会还原旧分类。
+                    WriteHistoryFileLocked();
+                }
+                catch (Exception ex)
+                {
+                    err = ex.Message;
+                    RestoreRuleHistoryLocked(historyBackup);
+                    if (hadMemoryRule) rules[id] = oldMemoryRule; else rules.Remove(id);
+                    if (hadDiskRule) cfg.rules[id] = oldDiskRule; else cfg.rules.Remove(id);
+                    try { SaveRulesCfgLocked(cfg); }
+                    catch (Exception rollbackEx) { Log("rollback rules " + rollbackEx.Message); }
+                }
+            }
         }
         if (err != null)
             return (PageWrap("保存失败", "<h1>保存失败</h1><div class=\"card\">" + Esc(err) + "</div><p><a href=\"rules\">返回</a></p>"), false, "500 Internal Server Error");
 
         string label = CatLabel(cat);
         string html = PageWrap("归类成功", "<h1>已归类：<span class=\"ok\">" + Esc(name) + " → " + Esc(label) + "</span></h1>" +
-            "<p class=\"sub\">已写入 rules.json，今天以及本周 / 本月里已累计的该应用时长都会同步到「" + Esc(label) + "」。</p>" +
+            "<p class=\"sub\">已写入 rules.json 与 history.json，今天以及本周 / 本月里已累计的该应用时长都会同步到「" + Esc(label) + "」，立即重启采集器也不会还原旧分类。</p>" +
             "<p><a href=\"rules\">继续归类其它应用</a> · <a href=\"today\">查看今日数据</a></p>");
         return (html, true, "200 OK");
     }
@@ -1764,8 +1857,19 @@ internal static class Program
         if (!cond) throw new Exception("assert failed: " + name);
     }
 
+    private static void SetSelfTestDataDir(string dir)
+    {
+        Directory.CreateDirectory(dir);
+        dataDir = dir;
+        historyPath = Path.Combine(dir, "history.json");
+        logPath = Path.Combine(dir, "collector.log");
+        accessTokenPath = Path.Combine(dir, "access-token.txt");
+        urlsPath = Path.Combine(dir, "授权地址.txt");
+    }
+
     private static int RunSelfTest()
     {
+        string tempRoot = null;
         try
         {
             // 1) 23:59:59 -> 00:00:00 同一应用不切换：两天统计各自准确，连续会话时长不丢
@@ -1881,13 +1985,176 @@ internal static class Program
                 AssertTest(custom.ValueKind == JsonValueKind.Object && custom.GetProperty("label").GetString() == "CAD 设计", "custom category snapshot");
             }
 
-            Console.WriteLine("self-test passed: midnight, daily-longest, prune, timeline-cap, snapshot-size, categories");
+            // 6) 归类保存后不等 15 秒立即停止 / 重启：rules.json 与 history.json 都已在返回 200 前落盘；
+            //    同时验证启动时按已保存规则重套历史，今天 / 昨天 / 月报的名称、分类、时长一致。
+            tempRoot = Path.Combine(Path.GetTempPath(), "DaozaiScreenTime-selftest-" + Guid.NewGuid().ToString("N"));
+            var restartDir = Path.Combine(tempRoot, "restart");
+            SetSelfTestDataDir(restartDir);
+            ResetTestState();
+            var testNow = new DateTime(DateTime.Now.Year, DateTime.Now.Month, 15, 12, 0, 0);
+            var todayKey = testNow.ToString("yyyy-MM-dd");
+            var yesterdayKey = testNow.Date.AddDays(-1).ToString("yyyy-MM-dd");
+            SaveRulesCfgLocked(new RulesFile
+            {
+                rules = new Dictionary<string, RuleEntry>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["TestCAD"] = new RuleEntry { name = "TestCAD", category = "work" }
+                }
+            });
+            store.days[yesterdayKey] = new DayData
+            {
+                day = yesterdayKey,
+                activeSeconds = 120,
+                apps = new Dictionary<string, AppData>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["TestCAD"] = new AppData { name = "TestCAD", category = "work", seconds = 120, hourly = new int[24] }
+                }
+            };
+            store.days[todayKey] = new DayData
+            {
+                day = todayKey,
+                activeSeconds = 120,
+                apps = new Dictionary<string, AppData>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["TestCAD"] = new AppData { name = "TestCAD", category = "work", seconds = 120, hourly = new int[24] }
+                }
+            };
+            WriteHistoryFileLocked();
+            LoadRules();
+            LoadHistory();
+
+            var classifyRes = HandleClassify(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["id"] = "TestCAD", ["cat"] = "design", ["name"] = "TestCAD 2026"
+            });
+            AssertTest(classifyRes.ok && classifyRes.code == "200 OK", "restart classify returns 200");
+
+            var diskRules = JsonSerializer.Deserialize<RulesFile>(File.ReadAllText(Path.Combine(restartDir, "rules.json"))) ?? new RulesFile();
+            var diskHistory = JsonSerializer.Deserialize<Store>(File.ReadAllText(historyPath)) ?? new Store();
+            AssertTest(diskRules.rules["TestCAD"].category == "design" && diskRules.rules["TestCAD"].name == "TestCAD 2026", "restart rules saved before 200");
+            AssertTest(diskHistory.days[yesterdayKey].apps["TestCAD"].category == "design"
+                && diskHistory.days[todayKey].apps["TestCAD"].category == "design"
+                && diskHistory.days[yesterdayKey].apps["TestCAD"].seconds == 120
+                && diskHistory.days[todayKey].apps["TestCAD"].seconds == 120, "restart history saved before 200");
+
+            // 不等 15 秒：立刻丢掉内存，模拟 taskkill /f 后重新启动并读取磁盘。
+            ResetTestState();
+            LoadRules();
+            LoadHistory();
+            ReapplySavedRulesToHistoryLocked();
+            using (var restartDoc = JsonDocument.Parse(BuildSnapshotJsonAt(testNow)))
+            {
+                var rr = restartDoc.RootElement;
+                var todayApp = rr.GetProperty("apps").EnumerateArray().First(a => a.GetProperty("id").GetString() == "TestCAD");
+                var yesterdayApp = rr.GetProperty("yesterday").GetProperty("apps").EnumerateArray().First(a => a.GetProperty("id").GetString() == "TestCAD");
+                var month = rr.GetProperty("month");
+                var monthApp = month.GetProperty("apps").EnumerateArray().First(a => a.GetProperty("id").GetString() == "TestCAD");
+                AssertTest(todayApp.GetProperty("name").GetString() == "TestCAD 2026" && todayApp.GetProperty("category").GetString() == "design" && todayApp.GetProperty("seconds").GetInt64() == 120, "restart today consistent");
+                AssertTest(yesterdayApp.GetProperty("name").GetString() == "TestCAD 2026" && yesterdayApp.GetProperty("category").GetString() == "design" && yesterdayApp.GetProperty("seconds").GetInt64() == 120, "restart yesterday consistent");
+                AssertTest(month.GetProperty("totalSeconds").GetInt64() == 240 && monthApp.GetProperty("seconds").GetInt64() == 240 && monthApp.GetProperty("category").GetString() == "design", "restart month consistent");
+                var monthCat = month.GetProperty("categories").EnumerateArray().First(c => c.GetProperty("id").GetString() == "design");
+                AssertTest(monthCat.GetProperty("seconds").GetInt64() == 240, "restart month category seconds");
+            }
+
+            // 6b) 旧版本可能遗留下“rules.json 已改、history.json 还是旧分类”的磁盘状态：
+            //     启动时按已保存规则重套历史也应恢复一致，并修复磁盘。
+            var staleDir = Path.Combine(tempRoot, "stale");
+            SetSelfTestDataDir(staleDir);
+            ResetTestState();
+            SaveRulesCfgLocked(new RulesFile
+            {
+                rules = new Dictionary<string, RuleEntry>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["TestCAD"] = new RuleEntry { name = "TestCAD 2026", category = "design" }
+                }
+            });
+            store.days[todayKey] = new DayData
+            {
+                day = todayKey,
+                activeSeconds = 120,
+                apps = new Dictionary<string, AppData>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["TestCAD"] = new AppData { name = "TestCAD", category = "work", seconds = 120, hourly = new int[24] }
+                }
+            };
+            WriteHistoryFileLocked();
+            ResetTestState();
+            LoadRules();
+            LoadHistory();
+            AssertTest(ReapplySavedRulesToHistoryLocked(), "startup reapply fixes stale history");
+            AssertTest(store.days[todayKey].apps["TestCAD"].category == "design"
+                && store.days[todayKey].apps["TestCAD"].name == "TestCAD 2026", "startup reapply values");
+
+            // 7) 存储失败不得回报成功：rules.json 写入失败，或 history.json 写入失败，都应返回 500 并回滚内存 / 磁盘。
+            var failRulesDir = Path.Combine(tempRoot, "fail-rules");
+            SetSelfTestDataDir(failRulesDir);
+            ResetTestState();
+            rules["TestCAD"] = new RuleEntry { name = "TestCAD", category = "work" };
+            store.days[todayKey] = new DayData
+            {
+                day = todayKey,
+                activeSeconds = 120,
+                apps = new Dictionary<string, AppData>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["TestCAD"] = new AppData { name = "TestCAD", category = "work", seconds = 120, hourly = new int[24] }
+                }
+            };
+            Directory.CreateDirectory(Path.Combine(failRulesDir, "rules.json"));
+            var failRulesRes = HandleClassify(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["id"] = "TestCAD", ["cat"] = "design", ["name"] = "TestCAD 2026"
+            });
+            AssertTest(!failRulesRes.ok && failRulesRes.code == "500 Internal Server Error", "rules save failure returns 500");
+            AssertTest(store.days[todayKey].apps["TestCAD"].category == "work" && rules["TestCAD"].category == "work", "rules save failure keeps memory");
+
+            var failHistoryDir = Path.Combine(tempRoot, "fail-history");
+            SetSelfTestDataDir(failHistoryDir);
+            ResetTestState();
+            SaveRulesCfgLocked(new RulesFile
+            {
+                rules = new Dictionary<string, RuleEntry>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["TestCAD"] = new RuleEntry { name = "TestCAD", category = "work" }
+                }
+            });
+            LoadRules();
+            store.days[todayKey] = new DayData
+            {
+                day = todayKey,
+                activeSeconds = 120,
+                apps = new Dictionary<string, AppData>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["TestCAD"] = new AppData { name = "TestCAD", category = "work", seconds = 120, hourly = new int[24] }
+                }
+            };
+            var blockHistory = Path.Combine(failHistoryDir, "history-block");
+            Directory.CreateDirectory(blockHistory);
+            historyPath = blockHistory;
+            var failHistoryRes = HandleClassify(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["id"] = "TestCAD", ["cat"] = "design", ["name"] = "TestCAD 2026"
+            });
+            AssertTest(!failHistoryRes.ok && failHistoryRes.code == "500 Internal Server Error", "history save failure returns 500");
+            AssertTest(store.days[todayKey].apps["TestCAD"].category == "work" && store.days[todayKey].apps["TestCAD"].name == "TestCAD", "history save failure rolls back history memory");
+            AssertTest(rules["TestCAD"].category == "work" && rules["TestCAD"].name == "TestCAD", "history save failure rolls back rule memory");
+            var rulesAfterHistoryFail = JsonSerializer.Deserialize<RulesFile>(File.ReadAllText(Path.Combine(failHistoryDir, "rules.json"))) ?? new RulesFile();
+            AssertTest(rulesAfterHistoryFail.rules["TestCAD"].category == "work" && rulesAfterHistoryFail.rules["TestCAD"].name == "TestCAD", "history save failure rolls back rules file");
+            AssertTest(!File.Exists(historyPath + ".tmp"), "history failure cleans temp file");
+
+            Console.WriteLine("self-test passed: midnight, daily-longest, prune, timeline-cap, snapshot-size, categories, restart-persistence, save-failure");
             return 0;
         }
         catch (Exception ex)
         {
             Console.Error.WriteLine("self-test failed: " + ex.Message);
             return 1;
+        }
+        finally
+        {
+            if (tempRoot != null)
+            {
+                try { Directory.Delete(tempRoot, true); } catch { }
+            }
         }
     }
 
