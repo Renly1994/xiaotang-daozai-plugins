@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "island": true,
+  "expanded": true,
+  "defaultColor": "rainbow",
+  "defaultCustomColor": "#38BDF8",
+  "islandSetting": "island_enabled",
+  "expandedSetting": "expanded_enabled",
+  "colorSetting": "color",
+  "customColorSetting": "custom_color"
+}
