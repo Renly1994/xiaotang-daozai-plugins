@@ -430,3 +430,10 @@
 ## 1.5.46 补充的接收器
 
 - 19F5:8F0B：RK 共用 2.4G 键盘接收器（[RK K99 反馈](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-8223593423)、[独立 USB 枚举](https://github.com/wushuai0802/myfinder-device-battery/issues/401)显示 K99 2.4G；[相同 ID 涉及其他 RK 型号](https://letmedrive.cn/en/k/rk-r99)）。仅补识别，使用通用名称，不推断具体型号，不新增电量或充电协议。
+
+## 1.5.47 补充的接收器
+
+- 19F5:3247：NuPhy Air/Halo V2 共用 2.4G 键盘接收器（[Air75 V2 用户反馈](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-8248325347)、[Air75 V2 独立 USB 枚举](https://forums.quectel.com/t/quectel-eg25-g-stuck-in-ethernet-mode-using-usbcfg/49479)、[Air60 V2 独立 USB 枚举](https://github.com/libratbag/libratbag/issues/1683)）。不绑定具体型号。
+- 36F9:F001：西伯利亚 XIBERIA T10 Wireless 2.4G 耳机接收器（[用户反馈](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-8254501306)、[独立 2.4G USB 实机枚举](https://github.com/wushuai0802/myfinder-device-battery/issues/4528)）。上游实机电量读取仍无有效响应。
+
+仅新增 2 条接收器识别，不新增电量或充电协议，不宣称岛仔在对应实机上读到电量。

@@ -1,7 +1,7 @@
 {
   "id": "daozai.wireless-receivers",
   "api_version": 2,
-  "version": "1.5.46",
+  "version": "1.5.47",
   "receivers": [
     {
       "vid": "1956",
@@ -1788,6 +1788,16 @@
       "vid": "19F5",
       "pid": "8F0B",
       "name": "RK 2.4G 键盘接收器"
+    },
+    {
+      "vid": "19F5",
+      "pid": "3247",
+      "name": "NuPhy Air/Halo V2 2.4G 键盘接收器"
+    },
+    {
+      "vid": "36F9",
+      "pid": "F001",
+      "name": "西伯利亚 XIBERIA T10 Wireless 2.4G 耳机接收器"
     }
   ]
 }
