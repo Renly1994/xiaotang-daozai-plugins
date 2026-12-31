@@ -2,7 +2,7 @@
   "id": "z.offdutytime",
   "name": "下班倒计时",
   "author": "zh0104",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",
@@ -33,6 +33,24 @@
       "label": "下班时间",
       "type": "time",
       "default": "18:00"
+    },
+    {
+      "key": "lunch",
+      "label": "工时扣除午休",
+      "type": "switch",
+      "default": "false"
+    },
+    {
+      "key": "lunch_start",
+      "label": "午休开始",
+      "type": "time",
+      "default": "12:00"
+    },
+    {
+      "key": "lunch_end",
+      "label": "午休结束",
+      "type": "time",
+      "default": "13:00"
     },
     {
       "key": "title",
