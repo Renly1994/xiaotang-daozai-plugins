@@ -1,8 +1,8 @@
 {
   "id": "vitohuang.shiba-pet",
   "name": "島仔小柴",
-  "author": "黃丞唯",
-  "version": "1.0.0",
+  "author": "vitoyeeface",
+  "version": "1.0.1",
   "api": 1,
   "runtime": "material",
   "entry": "material.wgsl",
