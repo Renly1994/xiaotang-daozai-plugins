@@ -70,7 +70,6 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## 1.2.16：数据源换到 site.web.api.espn.com
 
-
-
-
+2026-12-05 起，`site.api.espn.com` 对国内出口 IP 直接返回 403（Akamai `Access Denied`），岛仔状态页会显示「数据源失联」。同一份记分板内容在 `site.web.api.espn.com` 上仍正常返回（gzip 后约 15 KB，1.5–3 s），字段结构与原域名一致，因此三路源（聚合、中超、法甲）统一换到这个域名，解析逻辑不变。
