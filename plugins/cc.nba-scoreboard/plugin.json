@@ -1,0 +1,58 @@
+{
+  "id": "cc.nba-scoreboard",
+  "name": "NBA 比分牌",
+  "titleAccent": "比分牌",
+  "author": "cc",
+  "version": "0.12.1",
+  "api": 1,
+  "runtime": "js",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "status",
+  "capabilities": [
+    "status.page",
+    "status.canvas",
+    "island.pinned",
+    "settings",
+    "storage",
+    "timer",
+    "action"
+  ],
+  "dataVersion": 1,
+  "permissions": {
+    "source.read": "https"
+  },
+  "network": {
+    "userUrl": true,
+    "minRefreshSeconds": 60
+  },
+  "settings": [
+    {
+      "key": "show_record",
+      "label": "显示球队战绩",
+      "type": "switch",
+      "default": "true"
+    },
+    {
+      "key": "home_team",
+      "label": "主队（如 DEN / 掘金）",
+      "type": "text",
+      "default": "不设"
+    }
+  ],
+  "refreshSeconds": 60,
+  "statusLayout": {
+    "components": [
+      {
+        "type": "canvas"
+      }
+    ],
+    "style": {
+      "accent": "#F58220",
+      "density": "comfortable",
+      "surface": "plain",
+      "emphasis": "normal",
+      "icon": "cup"
+    }
+  }
+}
