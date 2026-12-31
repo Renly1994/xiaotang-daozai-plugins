@@ -1,0 +1,22 @@
+{
+  "id": "lucas.vpn-quota",
+  "name": "Clash Verge 订阅流量",
+  "author": "Lucas",
+  "version": "1.0.0",
+  "api": 1,
+  "runtime": "js",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "quota",
+  "capabilities": [
+    "quota.source",
+    "timer",
+    "storage"
+  ],
+  "dataVersion": 1,
+  "permissions": {
+    "source.read": "file"
+  },
+  "refreshSeconds": 1800,
+  "settings": []
+}
