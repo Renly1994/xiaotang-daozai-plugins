@@ -1,0 +1,22 @@
+{
+  "now": 1798132800000,
+  "settings": {
+    "default_tab": "hot",
+    "notify_major": "true",
+    "major_heat": "110",
+    "pin_top": "true"
+  },
+  "storage": null,
+  "sources": {
+    "hot": {
+      "status": "offline"
+    },
+    "latest": {
+      "status": "ready",
+      "text": "<html>broken payload</html>"
+    },
+    "daily": {
+      "status": "offline"
+    }
+  }
+}

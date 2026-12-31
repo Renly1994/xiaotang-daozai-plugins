@@ -1,0 +1,21 @@
+{
+  "now": 1798132200000,
+  "settings": {
+    "default_tab": "hot",
+    "notify_major": "true",
+    "major_heat": "110",
+    "pin_top": "true"
+  },
+  "storage": null,
+  "sources": {
+    "hot": {
+      "status": "unconfigured"
+    },
+    "latest": {
+      "status": "unconfigured"
+    },
+    "daily": {
+      "status": "unconfigured"
+    }
+  }
+}
