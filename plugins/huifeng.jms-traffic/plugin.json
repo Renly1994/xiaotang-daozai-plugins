@@ -1,0 +1,82 @@
+{
+  "id": "huifeng.jms-traffic",
+  "name": "JMS 流量",
+  "titleAccent": "流量",
+  "author": "huifeng",
+  "version": "1.0.3",
+  "api": 1,
+  "runtime": "js",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "status",
+  "capabilities": [
+    "status.page",
+    "status.canvas",
+    "settings",
+    "storage",
+    "timer",
+    "island.pinned",
+    "notice"
+  ],
+  "dataVersion": 1,
+  "permissions": {
+    "source.read": "https"
+  },
+  "refreshSeconds": 600,
+  "network": {
+    "hosts": [
+      "justmysocks6.net"
+    ],
+    "sources": [
+      {
+        "key": "counter",
+        "url": "https://justmysocks6.net/members/getbwcounter.php?service={settings.service}&id={settings.id}"
+      }
+    ],
+    "minRefreshSeconds": 300
+  },
+  "attribution": {
+    "label": "JustMySocks 流量计数接口",
+    "url": "https://justmysocks6.net/members/"
+  },
+  "navigationIcon": {
+    "path": "M4 16H20 M6 16V11H10V16 M14 16V7H18V16 M4 5H20",
+    "background": "#3B7EA1"
+  },
+  "statusLayout": {
+    "components": [
+      {
+        "type": "canvas"
+      }
+    ],
+    "style": {
+      "accent": "#4C9EF2",
+      "density": "comfortable",
+      "surface": "plain"
+    }
+  },
+  "settings": [
+    {
+      "key": "service",
+      "label": "服务编号（API 链接里的 service=）",
+      "type": "text",
+      "default": "0000000"
+    },
+    {
+      "key": "id",
+      "label": "接口密钥（id=，等同订阅链接，请勿外传）",
+      "type": "text",
+      "default": "00000000-0000-0000-0000-000000000000"
+    },
+    {
+      "key": "warn",
+      "label": "剩余提醒阈值（百分比，0 为关闭）",
+      "type": "number",
+      "default": "15",
+      "min": 0,
+      "max": 90,
+      "step": 5,
+      "unit": "%"
+    }
+  ]
+}
