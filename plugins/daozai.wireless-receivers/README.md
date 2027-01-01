@@ -437,3 +437,7 @@
 - 36F9:F001：西伯利亚 XIBERIA T10 Wireless 2.4G 耳机接收器（[用户反馈](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-8254501306)、[独立 2.4G USB 实机枚举](https://github.com/wushuai0802/myfinder-device-battery/issues/4528)）。上游实机电量读取仍无有效响应。
 
 仅新增 2 条接收器识别，不新增电量或充电协议，不宣称岛仔在对应实机上读到电量。
+
+## 1.5.48 更新与证据
+
+- 7768:6438：黑爵 AJ139P NL V3 Ultra 2.4G 鼠标接收器。[用户反馈](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-8271108575)与[黑爵官网网页驱动列表](https://www.a-jazz.com/h-col-156.html)所链接的[官方配置器静态映射](https://ajazz.r-z.co/index-CNc0iUmS.js)一致：VID:30568,donglePid:25656,mousePid:27960，明确区分接收器与鼠标本体。仅新增接收器识别，原有 356 条保持不变，不增加电量或充电协议。
