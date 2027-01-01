@@ -1,0 +1,152 @@
+{
+  "id": "fengjian.island-timer",
+  "name": "岛上计时",
+  "titleAccent": "计时",
+  "author": "风渐",
+  "version": "1.0.0",
+  "api": 1,
+  "runtime": "js",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "status",
+  "capabilities": [
+    "status.page",
+    "action",
+    "notice",
+    "island.pinned",
+    "settings",
+    "storage",
+    "timer"
+  ],
+  "dataVersion": 1,
+  "permissions": {},
+  "settings": [
+    {
+      "key": "t1_name",
+      "label": "第一个计时名称",
+      "type": "text",
+      "default": "泡面"
+    },
+    {
+      "key": "t1_minutes",
+      "label": "第一个计时分钟",
+      "type": "number",
+      "min": 1,
+      "max": 180,
+      "step": 1,
+      "unit": "分钟",
+      "default": "5"
+    },
+    {
+      "key": "t2_name",
+      "label": "第二个计时名称",
+      "type": "text",
+      "default": "鸡蛋"
+    },
+    {
+      "key": "t2_minutes",
+      "label": "第二个计时分钟",
+      "type": "number",
+      "min": 1,
+      "max": 180,
+      "step": 1,
+      "unit": "分钟",
+      "default": "6"
+    },
+    {
+      "key": "t3_name",
+      "label": "第三个计时名称",
+      "type": "text",
+      "default": "咖啡"
+    },
+    {
+      "key": "t3_minutes",
+      "label": "第三个计时分钟",
+      "type": "number",
+      "min": 1,
+      "max": 180,
+      "step": 1,
+      "unit": "分钟",
+      "default": "3"
+    },
+    {
+      "key": "t4_name",
+      "label": "第四个计时名称",
+      "type": "text",
+      "default": "午休"
+    },
+    {
+      "key": "t4_minutes",
+      "label": "第四个计时分钟",
+      "type": "number",
+      "min": 1,
+      "max": 180,
+      "step": 1,
+      "unit": "分钟",
+      "default": "20"
+    },
+    {
+      "key": "up_name",
+      "label": "秒表名称",
+      "type": "text",
+      "default": "计时"
+    }
+  ],
+  "setup": {
+    "fields": [
+      "t1_minutes",
+      "t2_minutes"
+    ],
+    "hint": "先填两个最常用的时长，其余名称和时长留在高级设置里改。",
+    "advanced": [
+      "t1_name",
+      "t2_name",
+      "t3_name",
+      "t3_minutes",
+      "t4_name",
+      "t4_minutes",
+      "up_name"
+    ]
+  },
+  "statusLayout": {
+    "components": [
+      {
+        "type": "state"
+      },
+      {
+        "type": "summary"
+      },
+      {
+        "type": "countdown"
+      },
+      {
+        "type": "countdown"
+      },
+      {
+        "type": "countdown"
+      },
+      {
+        "type": "countdown"
+      },
+      {
+        "type": "counter"
+      },
+      {
+        "type": "list"
+      },
+      {
+        "type": "actions"
+      }
+    ],
+    "style": {
+      "accent": "#2F8F6B",
+      "density": "comfortable",
+      "surface": "card"
+    }
+  },
+  "navigationIcon": {
+    "path": "M12 4 C16.4 4 20 7.6 20 12 C20 16.4 16.4 20 12 20 C7.6 20 4 16.4 4 12 C4 7.6 7.6 4 12 4 Z M12 7 L12 12 L15.5 14",
+    "background": "#2F8F6B"
+  },
+  "refreshSeconds": 60
+}
