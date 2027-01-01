@@ -1,7 +1,7 @@
 {
   "id": "daozai.wireless-receivers",
   "api_version": 2,
-  "version": "1.5.48",
+  "version": "1.5.49",
   "receivers": [
     {
       "vid": "1956",
@@ -1803,6 +1803,16 @@
       "vid": "7768",
       "pid": "6438",
       "name": "黑爵 AJ139P NL V3 Ultra 2.4G 鼠标接收器"
+    },
+    {
+      "vid": "A8A4",
+      "pid": "1002",
+      "name": "MX302 PRO 系列 2.4G 鼠标接收器"
+    },
+    {
+      "vid": "35BB",
+      "pid": "A221",
+      "name": "漫步者 HECATE GX05 大师版 2.4G 耳机接收器"
     }
   ]
 }
