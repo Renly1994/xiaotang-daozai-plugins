@@ -8,15 +8,18 @@
 // - 下面每行对应一个计时，点这一行就切换它的开始 / 暂停。
 // - 「全部开始」「全部暂停」「全部清零」一次作用于所有计时。
 // - refresh / action 每次都从头运行，所以所有计时状态都放进返回的 storage。
+// - refresh 最快一个刷新周期（现在是 60 秒）跑一次，岛仔收在后面时提醒可能晚一个周期；
+//   岛面上的秒级数字由宿主的实时组件绘制，不靠缩短刷新来追赶。
 
 var DATA_VERSION = 1;
 var DOWN_COUNT = 4;
 var MAX_MINUTES = 180;
+// 名称全部可以自己改，这里只是设置里留空时的占位名字。
 var DEFAULT_PRESETS = [
-    { name: "泡面", minutes: 5 },
-    { name: "鸡蛋", minutes: 6 },
-    { name: "咖啡", minutes: 3 },
-    { name: "午休", minutes: 20 }
+    { name: "计时 1", minutes: 5 },
+    { name: "计时 2", minutes: 6 },
+    { name: "计时 3", minutes: 3 },
+    { name: "计时 4", minutes: 20 }
 ];
 
 function pad2(value) {
@@ -68,7 +71,7 @@ function readPresets(input) {
         list.push({ id: "p" + n, kind: "down", name: name, total: minutes * 60 });
     }
     var upName = cleanText(settings.up_name, 12);
-    if (!upName) upName = "计时";
+    if (!upName) upName = "秒表";
     list.push({ id: "up1", kind: "up", name: upName, total: 0 });
     return list;
 }
@@ -276,12 +279,18 @@ function render(input, timers, now, justDone) {
     var items = [];
     for (var r = 0; r < timers.length; r++) {
         var row = timers[r];
-        var lengthText = row.kind === "down" ? cleanText(clockText(row.total), 8) : "不限时";
+        // 列表里给真实数字：待开始看总时长，跑中/暂停看剩余，秒表看已计时。
+        var shownText;
+        if (row.state === "idle") {
+            shownText = row.kind === "down" ? cleanText(clockText(row.total), 8) : "00:00";
+        } else {
+            shownText = cleanText(clockText(remainOf(row, now)), 8);
+        }
         var hint = row.state === "running"
             ? "点这一行暂停"
             : (row.state === "done" ? "点这一行重新计时" : "点这一行开始");
         items.push({
-            label: (r + 1) + ". " + cleanText(row.name, 12) + " · " + lengthText + " " + stateWord(row),
+            label: (r + 1) + ". " + cleanText(row.name, 12) + " · " + shownText + " " + stateWord(row),
             detail: hint,
             state: row.state === "done" ? "succeeded" : row.state,
             action: "tog_" + row.id
@@ -362,12 +371,22 @@ function render(input, timers, now, justDone) {
         }
     };
 
-    // 刚刚到点的倒计时发一条提醒，同一轮只发一条。
+    // 同一轮到点的倒计时合并成一条提醒，id 由各路 id 和到点时刻组成，多次刷新不会重复。
     if (justDone.length) {
+        var doneNames = [];
+        var doneIds = [];
+        var stamp = 0;
+        for (var d = 0; d < justDone.length; d++) {
+            doneNames.push(cleanText(justDone[d].name, 12));
+            doneIds.push(justDone[d].id);
+            if (justDone[d].end > stamp) stamp = justDone[d].end;
+        }
         result.notice = {
-            id: "done_" + justDone[0].id + "_" + Math.round(justDone[0].end),
-            title: cleanText(justDone[0].name, 20) + " 到点",
-            body: "已经计时 " + clockText(justDone[0].total) + "，回来看看吧。",
+            id: "done_" + doneIds.join("_") + "_" + Math.round(stamp),
+            title: doneNames.join("、") + " 到点",
+            body: justDone.length > 1
+                ? "同时有 " + justDone.length + " 路到点，回来看看吧。"
+                : "已经计时 " + clockText(justDone[0].total) + "，回来看看吧。",
             icon: "star"
         };
     }
@@ -384,7 +403,8 @@ function refresh(input) {
 function action(input) {
     var now = nowSeconds(input);
     var timers = loadTimers(input);
-    settle(timers, now);
+    // action 和 refresh 走同一套到点处理：这一下恰好到点也要出提醒。
+    var justDone = settle(timers, now);
     var id = input && input.action && input.action.id ? String(input.action.id) : "";
 
     var target = null;
@@ -410,5 +430,16 @@ function action(input) {
         for (var z = 0; z < timers.length; z++) resetTimer(timers[z]);
     }
 
-    return render(input, timers, now, []);
+    // 被这一下清零或重开的那一路，不再补发刚到点的提醒。
+    if (justDone.length) {
+        var kept = [];
+        for (var k = 0; k < justDone.length; k++) {
+            var skip = id === "all_reset" || id === "all_start";
+            if (!skip && target && justDone[k].id === target.id) skip = true;
+            if (!skip) kept.push(justDone[k]);
+        }
+        justDone = kept;
+    }
+
+    return render(input, timers, now, justDone);
 }
