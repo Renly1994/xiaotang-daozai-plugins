@@ -10,10 +10,18 @@
 // - refresh / action 每次都从头运行，所以所有计时状态都放进返回的 storage。
 // - refresh 最快一个刷新周期（现在是 60 秒）跑一次，岛仔收在后面时提醒可能晚一个周期；
 //   岛面上的秒级数字由宿主的实时组件绘制，不靠缩短刷新来追赶。
+// - 宿主对同一插件的任意两条提醒强制 60 秒间隔，而且没有送达回执。所以到点先记进
+//   storage 的 pending，距离上一条提醒满 NOTICE_GAP 秒后才合并成一条发出；
+//   间隔不够就先攒着，下一轮再发。宁可晚一点，也不发一条注定被吞掉的。
 
 var DATA_VERSION = 1;
 var DOWN_COUNT = 4;
 var MAX_MINUTES = 180;
+// 宿主限制两条提醒至少隔 60 秒，留 5 秒余量，避免压线被拒。
+var NOTICE_GAP = 65;
+// 宿主限制提醒 title 40 字、body 120 字，超了会被拒掉而不是截断。
+var NOTICE_TITLE_MAX = 40;
+var NOTICE_BODY_MAX = 120;
 // 名称全部可以自己改，这里只是设置里留空时的占位名字。
 var DEFAULT_PRESETS = [
     { name: "计时 1", minutes: 5 },
@@ -135,6 +143,54 @@ function normalizeState(value) {
     return "idle";
 }
 
+// 读取待通知的到点和上一条提醒的时刻。冷启动先当作刚发过一条
+// （首次使用的岛内提醒也走同一条 60 秒通道），这一轮只积累、不发送。
+function loadNoticeState(input, now) {
+    var raw = input && input.storage && typeof input.storage === "object" ? input.storage : null;
+    var stored = raw && Array.isArray(raw.pending) ? raw.pending : [];
+    var pending = [];
+    for (var index = 0; index < stored.length; index++) {
+        var item = stored[index];
+        if (item && typeof item === "object" && typeof item.id === "string") {
+            pending.push({
+                id: item.id,
+                name: cleanText(item.name, 12),
+                total: Math.max(0, Math.round(numberOr(item.total, 0))),
+                end: Math.round(numberOr(item.end, 0))
+            });
+        }
+    }
+    var lastNoticeAt = Math.round(numberOr(raw ? raw.lastNoticeAt : 0, 0));
+    if (lastNoticeAt <= 0) lastNoticeAt = now;
+    return { pending: pending, lastNoticeAt: lastNoticeAt };
+}
+
+// 把这一轮刚刚到点的计时记进待通知（按 id 去重）。
+function trackDone(pending, justDone) {
+    for (var i = 0; i < justDone.length; i++) {
+        var timer = justDone[i];
+        var exists = false;
+        for (var j = 0; j < pending.length; j++) {
+            if (pending[j].id === timer.id) exists = true;
+        }
+        if (!exists) {
+            pending.push({ id: timer.id, name: timer.name, total: timer.total, end: timer.end });
+        }
+    }
+}
+
+// 只保留当前仍是 done 状态的待通知：清零、重开、改时长都会取消对应提醒。
+function prunePending(pending, timers) {
+    var kept = [];
+    for (var i = 0; i < pending.length; i++) {
+        var entry = pending[i];
+        for (var j = 0; j < timers.length; j++) {
+            if (timers[j].id === entry.id && timers[j].state === "done") kept.push(entry);
+        }
+    }
+    return kept;
+}
+
 // 按当前时间推进状态，返回这次刚刚到点的倒计时。
 function settle(timers, now) {
     var justDone = [];
@@ -202,7 +258,7 @@ function remainOf(timer, now) {
     return timer.remain;
 }
 
-function render(input, timers, now, justDone) {
+function render(input, timers, now, noticeState) {
     var running = [];
     var paused = [];
     var done = [];
@@ -352,6 +408,45 @@ function render(input, timers, now, justDone) {
         pinned = { text: "岛上计时", value: "待开始", icon: "clock" };
     }
 
+    // ---- 到点提醒：离上一条提醒不满 NOTICE_GAP 秒就先攒着，凑齐后合并成一条 ----
+    // 宿主按 60 秒间隔拒绝同一插件的第二条提醒且无回执，所以发出前先看间隔，
+    // 发出即视为送达；冷启动也先当作刚发过一条（首用提醒占用了同一通道）。
+    var pending = prunePending(noticeState.pending, timers);
+    var lastAt = noticeState.lastNoticeAt;
+    if (now < lastAt) {
+        // 时钟被拨回去过：重新起算，并把修正值写回 storage，下一轮不再拿到未来的旧值。
+        lastAt = now;
+        noticeState.lastNoticeAt = now;
+    }
+    var noticeOut = null;
+    if (pending.length && now - lastAt >= NOTICE_GAP) {
+        var doneNames = [];
+        var doneIds = [];
+        var stamp = 0;
+        for (var d = 0; d < pending.length; d++) {
+            doneNames.push(pending[d].name || "计时");
+            doneIds.push(pending[d].id);
+            if (pending[d].end > stamp) stamp = pending[d].end;
+        }
+        // 标题最多只放数量，名称全部放进正文，避免多路长名把 title 顶过 40 字被拒。
+        var title = pending.length === 1
+            ? doneNames[0] + " 到点"
+            : pending.length + " 路计时到点";
+        var body = pending.length === 1
+            ? "已经计时 " + clockText(pending[0].total) + "，回来看看吧。"
+            : doneNames.join("、") + " 到点，回来看看吧。";
+        if (title.length > NOTICE_TITLE_MAX) title = title.slice(0, NOTICE_TITLE_MAX);
+        if (body.length > NOTICE_BODY_MAX) body = body.slice(0, NOTICE_BODY_MAX);
+        noticeOut = {
+            id: "done_" + doneIds.join("_") + "_" + Math.round(stamp),
+            title: title,
+            body: body,
+            icon: "star"
+        };
+        noticeState.lastNoticeAt = now;
+        pending = [];
+    }
+
     var result = {
         status: status,
         pinned: pinned,
@@ -367,44 +462,31 @@ function render(input, timers, now, justDone) {
                     since: item.since,
                     elapsed: item.elapsed
                 };
-            })
+            }),
+            pending: pending,
+            lastNoticeAt: noticeState.lastNoticeAt
         }
     };
-
-    // 同一轮到点的倒计时合并成一条提醒，id 由各路 id 和到点时刻组成，多次刷新不会重复。
-    if (justDone.length) {
-        var doneNames = [];
-        var doneIds = [];
-        var stamp = 0;
-        for (var d = 0; d < justDone.length; d++) {
-            doneNames.push(cleanText(justDone[d].name, 12));
-            doneIds.push(justDone[d].id);
-            if (justDone[d].end > stamp) stamp = justDone[d].end;
-        }
-        result.notice = {
-            id: "done_" + doneIds.join("_") + "_" + Math.round(stamp),
-            title: doneNames.join("、") + " 到点",
-            body: justDone.length > 1
-                ? "同时有 " + justDone.length + " 路到点，回来看看吧。"
-                : "已经计时 " + clockText(justDone[0].total) + "，回来看看吧。",
-            icon: "star"
-        };
-    }
+    if (noticeOut) result.notice = noticeOut;
     return result;
 }
 
 function refresh(input) {
     var now = nowSeconds(input);
     var timers = loadTimers(input);
+    var noticeState = loadNoticeState(input, now);
     var justDone = settle(timers, now);
-    return render(input, timers, now, justDone);
+    trackDone(noticeState.pending, justDone);
+    return render(input, timers, now, noticeState);
 }
 
 function action(input) {
     var now = nowSeconds(input);
     var timers = loadTimers(input);
-    // action 和 refresh 走同一套到点处理：这一下恰好到点也要出提醒。
+    var noticeState = loadNoticeState(input, now);
+    // action 和 refresh 走同一套到点处理：这一下恰好到点也记进待通知。
     var justDone = settle(timers, now);
+    trackDone(noticeState.pending, justDone);
     var id = input && input.action && input.action.id ? String(input.action.id) : "";
 
     var target = null;
@@ -430,16 +512,8 @@ function action(input) {
         for (var z = 0; z < timers.length; z++) resetTimer(timers[z]);
     }
 
-    // 被这一下清零或重开的那一路，不再补发刚到点的提醒。
-    if (justDone.length) {
-        var kept = [];
-        for (var k = 0; k < justDone.length; k++) {
-            var skip = id === "all_reset" || id === "all_start";
-            if (!skip && target && justDone[k].id === target.id) skip = true;
-            if (!skip) kept.push(justDone[k]);
-        }
-        justDone = kept;
-    }
+    // 动作之后，不再是 done 状态的那几路不再提醒（清零、重开都会取消对应提醒）。
+    noticeState.pending = prunePending(noticeState.pending, timers);
 
-    return render(input, timers, now, justDone);
+    return render(input, timers, now, noticeState);
 }
