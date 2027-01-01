@@ -3,7 +3,7 @@
   "name": "岛上计时",
   "titleAccent": "计时",
   "author": "风渐",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",
@@ -23,13 +23,13 @@
   "settings": [
     {
       "key": "t1_name",
-      "label": "第一个计时名称",
+      "label": "第 1 路名称（随你改）",
       "type": "text",
-      "default": "泡面"
+      "default": "计时 1"
     },
     {
       "key": "t1_minutes",
-      "label": "第一个计时分钟",
+      "label": "第 1 路时长",
       "type": "number",
       "min": 1,
       "max": 180,
@@ -39,13 +39,13 @@
     },
     {
       "key": "t2_name",
-      "label": "第二个计时名称",
+      "label": "第 2 路名称（随你改）",
       "type": "text",
-      "default": "鸡蛋"
+      "default": "计时 2"
     },
     {
       "key": "t2_minutes",
-      "label": "第二个计时分钟",
+      "label": "第 2 路时长",
       "type": "number",
       "min": 1,
       "max": 180,
@@ -55,13 +55,13 @@
     },
     {
       "key": "t3_name",
-      "label": "第三个计时名称",
+      "label": "第 3 路名称（随你改）",
       "type": "text",
-      "default": "咖啡"
+      "default": "计时 3"
     },
     {
       "key": "t3_minutes",
-      "label": "第三个计时分钟",
+      "label": "第 3 路时长",
       "type": "number",
       "min": 1,
       "max": 180,
@@ -71,13 +71,13 @@
     },
     {
       "key": "t4_name",
-      "label": "第四个计时名称",
+      "label": "第 4 路名称（随你改）",
       "type": "text",
-      "default": "午休"
+      "default": "计时 4"
     },
     {
       "key": "t4_minutes",
-      "label": "第四个计时分钟",
+      "label": "第 4 路时长",
       "type": "number",
       "min": 1,
       "max": 180,
@@ -87,20 +87,20 @@
     },
     {
       "key": "up_name",
-      "label": "秒表名称",
+      "label": "秒表名称（随你改）",
       "type": "text",
-      "default": "计时"
+      "default": "秒表"
     }
   ],
   "setup": {
     "fields": [
+      "t1_name",
       "t1_minutes",
+      "t2_name",
       "t2_minutes"
     ],
-    "hint": "先填两个最常用的时长，其余名称和时长留在高级设置里改。",
+    "hint": "名称随你写（留空就用「计时 1」这类占位名），时长按分钟填；剩下两路和秒表名称放在高级设置里。",
     "advanced": [
-      "t1_name",
-      "t2_name",
       "t3_name",
       "t3_minutes",
       "t4_name",
