@@ -1,0 +1,79 @@
+{
+  "id": "badfishers.conversation-progress",
+  "name": "对话进度",
+  "titleAccent": "进度",
+  "author": "俞宪杰",
+  "version": "1.0.0",
+  "api": 1,
+  "runtime": "js",
+  "refreshSeconds": 60,
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "status",
+  "dataVersion": 1,
+  "capabilities": [
+    "status.page",
+    "island.pinned",
+    "settings",
+    "storage",
+    "timer"
+  ],
+  "permissions": {
+    "source.read": "file"
+  },
+  "navigationIcon": {
+    "path": "M4 19H20 M5 16V11 M9 16V7 M13 16V13 M17 16V9",
+    "background": "#587CA8"
+  },
+  "statusLayout": {
+    "components": [
+      {
+        "type": "state"
+      },
+      {
+        "type": "progress",
+        "variant": "bar"
+      },
+      {
+        "type": "alert"
+      },
+      {
+        "type": "text"
+      },
+      {
+        "type": "metrics",
+        "columns": 2
+      },
+      {
+        "type": "chart"
+      },
+      {
+        "type": "list"
+      },
+      {
+        "type": "updated_at"
+      }
+    ],
+    "style": {
+      "accent": "#5BADEF",
+      "density": "compact",
+      "surface": "card",
+      "emphasis": "normal",
+      "icon": "chart"
+    }
+  },
+  "settings": [
+    {
+      "key": "name",
+      "label": "你的称呼",
+      "type": "text",
+      "default": "我"
+    },
+    {
+      "key": "started",
+      "label": "开始使用日期",
+      "type": "date",
+      "default": "2026-12-02"
+    }
+  ]
+}
