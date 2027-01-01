@@ -8,7 +8,8 @@
 // - 下面每行对应一个计时，点这一行就切换它的开始 / 暂停。
 // - 「全部开始」「全部暂停」「全部清零」一次作用于所有计时。
 // - refresh / action 每次都从头运行，所以所有计时状态都放进返回的 storage。
-// - refresh 最快一个刷新周期（现在是 60 秒）跑一次，岛仔收在后面时提醒可能晚一个周期；
+// - refresh 最快一个刷新周期（现在是 60 秒）跑一次；队列合并、应用关闭或休眠都可能让
+//   提醒比这更晚，只保证「最终会响」，不承诺最多晚一个周期。
 //   岛面上的秒级数字由宿主的实时组件绘制，不靠缩短刷新来追赶。
 // - 宿主对同一插件的任意两条提醒强制 60 秒间隔，而且没有送达回执。所以到点先记进
 //   storage 的 pending，距离上一条提醒满 NOTICE_GAP 秒后才合并成一条发出；
@@ -342,14 +343,21 @@ function render(input, timers, now, noticeState) {
         } else {
             shownText = cleanText(clockText(remainOf(row, now)), 8);
         }
-        var hint = row.state === "running"
-            ? "点这一行暂停"
-            : (row.state === "done" ? "点这一行重新计时" : "点这一行开始");
+        // 行操作按当时显示的状态给独立意图（pause/resume/start/restart），
+        // 避免显示过期时点旧的「暂停」被解释成重开。
+        var verb = row.state === "running" ? "pause"
+            : row.state === "paused" ? "resume"
+            : row.state === "done" ? "restart"
+            : "start";
+        var hint = row.state === "running" ? "点这一行暂停"
+            : row.state === "paused" ? "点这一行继续"
+            : row.state === "done" ? "点这一行重新计时"
+            : "点这一行开始";
         items.push({
             label: (r + 1) + ". " + cleanText(row.name, 12) + " · " + shownText + " " + stateWord(row),
             detail: hint,
             state: row.state === "done" ? "succeeded" : row.state,
-            action: "tog_" + row.id
+            action: verb + "_" + row.id
         });
     }
 
@@ -489,17 +497,26 @@ function action(input) {
     trackDone(noticeState.pending, justDone);
     var id = input && input.action && input.action.id ? String(input.action.id) : "";
 
+    // 行操作按显示时的状态带独立意图。到点那一刻点旧的「暂停」：
+    // settle 已把那路判成 done，这里按意图不重开，保留到点和待通知。
+    var sep = id.indexOf("_");
+    var verb = sep > 0 ? id.slice(0, sep) : "";
+    var key = sep > 0 ? id.slice(sep + 1) : "";
     var target = null;
-    if (id.indexOf("tog_") === 0) {
-        var key = id.slice(4);
+    if (key) {
         for (var index = 0; index < timers.length; index++) {
             if (timers[index].id === key) target = timers[index];
         }
     }
 
-    if (target) {
+    if (target && verb === "pause") {
         if (target.state === "running") pauseTimer(target, now);
-        else startTimer(target, now);
+    } else if (target && verb === "resume") {
+        if (target.state === "paused") startTimer(target, now);
+    } else if (target && verb === "start") {
+        if (target.state === "idle") startTimer(target, now);
+    } else if (target && verb === "restart") {
+        startTimer(target, now);
     } else if (id === "all_start") {
         for (var s = 0; s < timers.length; s++) {
             if (timers[s].state !== "running") startTimer(timers[s], now);
