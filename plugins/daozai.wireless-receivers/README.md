@@ -449,3 +449,10 @@
 - 35BB:A221：漫步者 HECATE GX05 大师版 2.4G 耳机接收器；[用户新增 HID 反馈](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-8277414354) 与 [独立 USB 音频/HID 枚举](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/issues/1216) 一致，[官方无线接收器说明](https://www.edifier.com/cn/product/product-926.html)。
 
 本次仅新增两条识别记录，原有 357 条不变；不新增电量或充电协议，实际硬件电量未验证。
+
+## 1.5.50 新增证据
+
+- 38A6:28F9：狼蛛昆仑 X5 系列 2.4G 鼠标接收器。[报告者提交的 2915](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-8291351988) 实为灯效底座，与[独立实机报告 #804](https://github.com/wushuai0802/myfinder-device-battery/issues/804)、[#325](https://github.com/wushuai0802/myfinder-device-battery/issues/325) 的产品字符串和接口一致；实际无线接收器为 28F9。狼蛛[官方网页驱动](https://hub.aulacn.com/)静态映射也明确区分 28F7 有线、28F9 无线和 2915 灯效设备。
+- 38A6:2F1A：狼蛛昆仑系列 2.4G 鼠标接收器。官方配置器同样标记为无线；独立实机 [昆仑 L5 #3384](https://github.com/wushuai0802/myfinder-device-battery/issues/3384) 与 [X5 mini #4836](https://github.com/wushuai0802/myfinder-device-battery/issues/4836) 报告均出现同一接收器 ID，因此采用共用名称，不推断具体型号。
+
+以上仅新增接收器识别，原 359 条不变。2915 为底座灯效接口，不加入无线鼠标接收器表。实际电量和充电协议未验证。
