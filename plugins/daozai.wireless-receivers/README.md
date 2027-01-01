@@ -441,3 +441,11 @@
 ## 1.5.48 更新与证据
 
 - 7768:6438：黑爵 AJ139P NL V3 Ultra 2.4G 鼠标接收器。[用户反馈](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-8271108575)与[黑爵官网网页驱动列表](https://www.a-jazz.com/h-col-156.html)所链接的[官方配置器静态映射](https://ajazz.r-z.co/index-CNc0iUmS.js)一致：VID:30568,donglePid:25656,mousePid:27960，明确区分接收器与鼠标本体。仅新增接收器识别，原有 356 条保持不变，不增加电量或充电协议。
+
+
+## 1.5.49 新增证据
+
+- A8A4:1002：MX302 PRO 系列 2.4G 鼠标接收器；[用户反馈](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-8276502401)，[独立实机枚举](https://github.com/ferloom/Wireless-Device-Battery-Monitor/issues/981) 与 [MyFinder 报告](https://github.com/wushuai0802/myfinder-device-battery/issues/3625) 一致。同系列共用 ID，采用通用名称，不添加有线 A8A4:1001。
+- 35BB:A221：漫步者 HECATE GX05 大师版 2.4G 耳机接收器；[用户新增 HID 反馈](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-8277414354) 与 [独立 USB 音频/HID 枚举](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/issues/1216) 一致，[官方无线接收器说明](https://www.edifier.com/cn/product/product-926.html)。
+
+本次仅新增两条识别记录，原有 357 条不变；不新增电量或充电协议，实际硬件电量未验证。
