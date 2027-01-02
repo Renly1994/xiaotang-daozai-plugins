@@ -1,0 +1,145 @@
+{
+  "id": "xiaoyao.steam-wishlist",
+  "name": "愿望单折扣",
+  "titleAccent": "折扣",
+  "author": "xiaoyao",
+  "version": "1.0.0",
+  "api": 1,
+  "runtime": "js",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "status",
+  "capabilities": [
+    "status.page",
+    "settings",
+    "storage",
+    "timer",
+    "island.pinned",
+    "action"
+  ],
+  "refreshSeconds": 300,
+  "dataVersion": 1,
+  "permissions": {
+    "source.read": "https"
+  },
+  "network": {
+    "hosts": [
+      "community.steam-api.com",
+      "store.steampowered.com"
+    ],
+    "sources": [
+      {
+        "key": "wishlist_a",
+        "url": "https://community.steam-api.com/IWishlistService/GetWishlistSortedFiltered/v1/?input_json=%7B%22steamid%22%3A%22{settings.steamid}%22%2C%22context%22%3A%7B%22language%22%3A%22schinese%22%2C%22country_code%22%3A%22{settings.region}%22%2C%22steam_realm%22%3A1%7D%2C%22data_request%22%3A%7B%22include_basic_info%22%3Afalse%2C%22include_assets%22%3Afalse%2C%22include_release%22%3Afalse%2C%22include_platforms%22%3Afalse%2C%22include_all_purchase_options%22%3Afalse%7D%2C%22sort%22%3A0%7D&_src=a"
+      },
+      {
+        "key": "wishlist_b",
+        "url": "https://community.steam-api.com/IWishlistService/GetWishlistSortedFiltered/v1/?input_json=%7B%22steamid%22%3A%22{settings.steamid}%22%2C%22context%22%3A%7B%22language%22%3A%22schinese%22%2C%22country_code%22%3A%22{settings.region}%22%2C%22steam_realm%22%3A1%7D%2C%22data_request%22%3A%7B%22include_basic_info%22%3Afalse%2C%22include_assets%22%3Afalse%2C%22include_release%22%3Afalse%2C%22include_platforms%22%3Afalse%2C%22include_all_purchase_options%22%3Afalse%7D%2C%22sort%22%3A0%7D&_src=b"
+      },
+      {
+        "key": "wishlist_c",
+        "url": "https://community.steam-api.com/IWishlistService/GetWishlistSortedFiltered/v1/?input_json=%7B%22steamid%22%3A%22{settings.steamid}%22%2C%22context%22%3A%7B%22language%22%3A%22schinese%22%2C%22country_code%22%3A%22{settings.region}%22%2C%22steam_realm%22%3A1%7D%2C%22data_request%22%3A%7B%22include_basic_info%22%3Afalse%2C%22include_assets%22%3Afalse%2C%22include_release%22%3Afalse%2C%22include_platforms%22%3Afalse%2C%22include_all_purchase_options%22%3Afalse%7D%2C%22sort%22%3A0%7D&_src=c"
+      }
+    ],
+    "minRefreshSeconds": 300
+  },
+  "attribution": {
+    "label": "Steam 商店愿望单数据",
+    "url": "https://store.steampowered.com/"
+  },
+  "navigationIcon": {
+    "path": "M12 2 L21 7 V17 L12 22 L3 17 Z M15 10 L16.5 10 L16.5 11.5 L15 11.5 Z",
+    "background": "#6398E5"
+  },
+  "statusLayout": {
+    "components": [
+      {
+        "type": "state"
+      },
+      {
+        "type": "summary"
+      },
+      {
+        "type": "metrics",
+        "columns": 2
+      },
+      {
+        "type": "list"
+      },
+      {
+        "type": "countdown"
+      },
+      {
+        "type": "updated_at"
+      }
+    ],
+    "style": {
+      "accent": "#6398E5",
+      "density": "comfortable",
+      "surface": "card",
+      "emphasis": "normal",
+      "icon": "calendar"
+    }
+  },
+  "settings": [
+    {
+      "key": "steamid",
+      "label": "Steam ID（17 位数字）",
+      "type": "text",
+      "default": "在此粘贴 SteamID64"
+    },
+    {
+      "key": "region",
+      "label": "商店区域",
+      "type": "choice",
+      "default": "cn",
+      "choices": [
+        {
+          "value": "cn",
+          "label": "中国"
+        },
+        {
+          "value": "hk",
+          "label": "中国香港"
+        },
+        {
+          "value": "tw",
+          "label": "中国台湾"
+        },
+        {
+          "value": "us",
+          "label": "美国"
+        }
+      ]
+    },
+    {
+      "key": "min_discount",
+      "label": "只看这个折扣以上",
+      "type": "number",
+      "default": "20",
+      "min": 1,
+      "max": 95,
+      "step": 5,
+      "unit": "%"
+    },
+    {
+      "key": "limit",
+      "label": "列表最多显示",
+      "type": "number",
+      "default": "5",
+      "min": 1,
+      "max": 8,
+      "step": 1,
+      "unit": "条"
+    },
+    {
+      "key": "show_pinned",
+      "label": "常驻位显示倒计时",
+      "type": "switch",
+      "default": "true"
+    }
+  ],
+  "data": [
+    "sales.json"
+  ]
+}
