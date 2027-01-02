@@ -347,7 +347,14 @@ function finish(st, clean, settings) {
 function press(st, id, settings, form) {
   if (!id) return;
   if (id === "submit") {
-    var raw = String((form && form.expr) || "").trim();
+    var rawInput = String((form && form.expr) || "");
+    /* 先按未 trim 的原始长度拦截：宿主粘贴截断后可能留下结尾空格 */
+    if (rawInput.length >= 80) {
+      st.error = "算式过长，请缩短";
+      st.copy = null;
+      return;
+    }
+    var raw = rawInput.trim();
     if (!raw) return;
     var normRes = normalizeInput(raw);
     if (normRes.error) {
