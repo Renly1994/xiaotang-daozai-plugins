@@ -1,0 +1,143 @@
+{
+  "id": "wusuoshishi.ai-progress",
+  "name": "AI 工作进度",
+  "titleAccent": "进度",
+  "author": "无所事事",
+  "version": "1.5.0",
+  "api": 2,
+  "runtime": "js",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "status",
+  "capabilities": [
+    "status.page",
+    "status.canvas",
+    "island.pinned",
+    "timer",
+    "storage",
+    "settings",
+    "action"
+  ],
+  "dataVersion": 1,
+  "data": [
+    "hints.json"
+  ],
+  "permissions": {
+    "source.read": "loopback"
+  },
+  "loopbackDefaultUrl": "http://127.0.0.1:17321/ai-island-feed.json",
+  "refreshSeconds": 5,
+  "settings": [
+    {
+      "key": "pinned_style",
+      "label": "常驻显示方式",
+      "type": "choice",
+      "default": "auto",
+      "choices": [
+        {
+          "value": "auto",
+          "label": "自动（只轮播在跑任务的）"
+        },
+        {
+          "value": "all",
+          "label": "全部客户端轮播"
+        },
+        {
+          "value": "summary",
+          "label": "只显示一行汇总"
+        }
+      ]
+    },
+    {
+      "key": "hide_when_idle",
+      "label": "全部空闲时收起常驻",
+      "type": "switch",
+      "default": "false"
+    },
+    {
+      "key": "show_task",
+      "label": "详情页显示任务标题",
+      "type": "switch",
+      "default": "true"
+    },
+    {
+      "key": "quiet_sec",
+      "label": "多久没动作算空闲",
+      "type": "number",
+      "default": "45",
+      "min": 15,
+      "max": 600,
+      "step": 5,
+      "precision": 0,
+      "unit": "秒"
+    },
+    {
+      "key": "stale_min",
+      "label": "多久没更新算未运行",
+      "type": "number",
+      "default": "3",
+      "min": 1,
+      "max": 120,
+      "step": 1,
+      "precision": 0,
+      "unit": "分"
+    },
+    {
+      "key": "show_codebuddy",
+      "label": "显示 CodeBuddy",
+      "type": "switch",
+      "default": "true"
+    },
+    {
+      "key": "show_trae",
+      "label": "显示 Trae CN",
+      "type": "switch",
+      "default": "true"
+    },
+    {
+      "key": "show_workbuddy",
+      "label": "显示 WorkBuddy",
+      "type": "switch",
+      "default": "true"
+    },
+    {
+      "key": "show_workbuddy_intl",
+      "label": "显示 WorkBuddy 国际版",
+      "type": "switch",
+      "default": "true"
+    }
+  ],
+  "settingsInfo": [
+    {
+      "title": "首次使用：部署本机脚本",
+      "description": "本插件读取本机回环地址提供的进度数据，数据来自 4 个状态导出脚本和 1 个聚合服务。首次使用请按下面步骤，把 AI 提示词交给电脑上的 AI Agent 自动部署，部署完成后在「授权数据源」选择「本机地址」。",
+      "source": {
+        "file": "hints.json"
+      },
+      "labelField": "step",
+      "valueFields": [
+        "detail"
+      ],
+      "separator": " · ",
+      "collapsed": false
+    }
+  ],
+  "navigationIcon": {
+    "path": "M3 12H7L9.5 6L13 18L16 9L18 12H21",
+    "background": "#5B9BFF"
+  },
+  "statusLayout": {
+    "components": [
+      {
+        "type": "canvas"
+      }
+    ],
+    "style": {
+      "accent": "#2E6BE6",
+      "density": "compact",
+      "surface": "plain",
+      "emphasis": "normal",
+      "icon": "chart"
+    }
+  }
+}
