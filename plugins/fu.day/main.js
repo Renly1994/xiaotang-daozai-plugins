@@ -303,14 +303,18 @@ function theme(s){
   const tint=readable(accent,bg,light),weekend=readable(rawWeekend,bg,light,5.0);
   const weekendSub=readable(blend(weekend,bg,light ? .13 : .19),bg,light,4.5);
   const ink=contrast(accent,"#FFFFFF")>=contrast(accent,"#101216")?"#FFFFFF":"#101216";
-  return {bg:auto?"$card":bg,fg:auto?"$text":light?"#20232A":"#F8FAFD",
+  // auto 模式不能从脚本获知宿主实际皮肤色值：文字和底板成对使用宿主令牌；
+  // 独立周末色、补班/假期标记使用固定闭合色块与高对比文字，不依赖皮肤底色。
+  const weekendChip=blend(rawWeekend,"#FFFFFF",.12);
+  const weekendInk=contrast(weekendChip,"#FFFFFF")>=contrast(weekendChip,"#101216")?"#FFFFFF":"#101216";
+  return {auto,bg:auto?"$card":bg,fg:auto?"$text":light?"#20232A":"#F8FAFD",
     header:auto?"$text":light?"#343B47":"#E3E9F1",
-    mut:auto?"$muted":light?"#5B6270":"#C6CEDA",dim:light?"#89919D":"#8E98A8",
+    mut:auto?"$text":light?"#5B6270":"#C6CEDA",dim:auto?"$text":light?"#89919D":"#8E98A8",
     adjacentFg:auto?"$muted":light?"#BCC3CE":"#505968",
     adjacentSub:auto?"$muted":light?"#D0D5DD":"#3E4652",
     adjacentFgOpacity:auto ? .45 : 1,adjacentSubOpacity:auto ? .28 : 1,
-    track:auto?"$track":light?"#DCE0E6":"#39404A",chip:light?"#E9EDF2":"#272D36",
-    outline:light?"#D8DCE3":"#2C333D",accent,tint,ink,weekend,weekendSub,
+    track:auto?"$track":light?"#DCE0E6":"#39404A",chip:auto?"$track":light?"#E9EDF2":"#272D36",
+    outline:auto?"$track":light?"#D8DCE3":"#2C333D",accent,tint,ink,weekend,weekendSub,weekendChip,weekendInk,
     red:light?"#AF303A":"#FF9495",work:light?"#86520C":"#F3C77D"};
 }
 function normalize(i,l){
@@ -354,7 +358,7 @@ function txt(t,x,y,size,fill,extra={}){return {text:String(t),at:[x,y],size,fill
 function rect(x,y,w,h,r,fill,extra={}){return {rect:[x,y,w,h],r,fill,...extra};}
 function line(x,y,x2,y2,stroke,width=1){return {line:[x,y,x2,y2],stroke,width,cap:"round"};}
 function hit(x,y,w,h,id,r=8){return rect(x,y,w,h,r,"#00000000",{hit:{action:id},hover:{fill:"#FFFFFF12"}});}
-function pill(x,y,w,h,label,id,p,active=false){return {clip:[x,y,w,h],group:[rect(x,y,w,h,h/2,active?p.accent:p.chip),txt(label,x+w/2,y+h/2+3.7,11.5,active?p.ink:p.fg,{align:"center",weight:500})],hit:{action:id},hover:{opacity:.83}};}
+function pill(x,y,w,h,label,id,p,active=false){return {clip:[x,y,w,h],group:[rect(x,y,w,h,h/2,active?p.accent:p.chip),txt(label,x+w/2,y+h/2+3.7,11.5,active?p.ink:p.fg,{align:"center",weight:500})],hit:{action:id},hover:{opacity:p.auto?1:.83}};}
 function arrow(x,y,dir,id,p,enabled){
   const out=[line(x+dir*3.5,y-5,x-dir*2,y,p.fg,1.6),line(x-dir*2,y,x+dir*3.5,y+5,p.fg,1.6)];
   if(!enabled)return out.map(n=>({...n,opacity:.27}));
@@ -376,7 +380,9 @@ function canvasFor(st,l,s,events,p){
     nodes.push(line(34,42,353,42,p.track,.7));
     for(let col=0;col<7;col++){
       const wd=(col+start)%7;
-      nodes.push(txt("周"+WEEK[wd],X0+DX*col,60,12.8,(wd===0||wd===6)&&yes(s.weekend)?p.weekend:p.header,{align:"center",weight:700}));
+      const x=X0+DX*col,wk=(wd===0||wd===6)&&yes(s.weekend);
+      if(p.auto&&wk)nodes.push(rect(x-17,44,34,18,7,p.weekendChip));
+      nodes.push(txt("周"+WEEK[wd],x,58.5+(p.auto&&wk?0:1.5),12.8,wk?(p.auto?p.weekendInk:p.weekend):p.header,{align:"center",weight:700}));
     }
     for(let i=0;i<weeks*7;i++){
       const d=date(st.y,st.m,i-off+1),key=iso(d),other=d.getUTCMonth()!==st.m,allowed=d.getUTCFullYear()>=MIN&&d.getUTCFullYear()<=MAX;
@@ -386,16 +392,26 @@ function canvasFor(st,l,s,events,p){
       if(isToday){
         if(width(info.short,10.6)>23)nodes.push(rect(x-21,y-19.5,42,39,12,p.accent,{stroke:p.tint,width:.8}));
         else nodes.push({circle:[x,y,19.5],fill:p.accent,stroke:p.tint,width:.8});
-      }else if(selected)nodes.push(rect(x-21,y-19.5,42,39,11,"#00000000",{stroke:p.tint,width:1.15}));
-      const fg=isToday?p.ink:other?p.adjacentFg:weekend?p.weekend:info.rest?p.red:p.fg;
-      const sub=isToday?p.ink:other?p.adjacentSub:info.festival?p.red:info.term?p.tint:info.names.length?p.tint:weekend?p.weekendSub:p.mut;
-      nodes.push(txt(d.getUTCDate(),x,y-1,18,fg,{align:"center",weight:other?400:isToday||selected||weekend?700:600,opacity:other?p.adjacentFgOpacity:1}));
-      if(info.short)nodes.push(txt(fit(info.short,43,10.6),x,y+14,10.6,sub,{align:"center",weight:isToday?500:400,max_width:43,lines:1,opacity:other?p.adjacentSubOpacity:1}));
-      if(!other&&(info.rest||info.work)){
-        if(isToday)nodes.push({circle:[x+17,y-13,6.2],fill:p.bg,stroke:p.track,width:.8});
-        nodes.push(txt(info.work?"班":"休",x+17,y-10,8.4,info.work?p.work:p.red,{align:"center",weight:600}));
+      }else if(selected){
+        nodes.push(rect(x-21,y-19.5,42,39,11,"#00000000",{stroke:p.auto?p.fg:p.tint,width:1.15}));
+        if(p.auto)nodes.push(line(x-6,y+18,x+6,y+18,p.accent,2));
       }
-      if(!other&&info.names.length)nodes.push({circle:[x+19,y+12,1.8],fill:isToday?p.ink:p.tint});
+      if(p.auto&&!isToday&&!other&&weekend)nodes.push(rect(x-15,y-18.5,30,23,8,p.weekendChip));
+      const fg=isToday?p.ink:other?p.adjacentFg:weekend?(p.auto?p.weekendInk:p.weekend):info.rest&&!p.auto?p.red:p.fg;
+      const sub=isToday?p.ink:other?p.adjacentSub:p.auto?p.fg:info.festival?p.red:info.term?p.tint:info.names.length?p.tint:weekend?p.weekendSub:p.mut;
+      nodes.push(txt(d.getUTCDate(),x,y-1,18,fg,{align:"center",weight:other?400:isToday||selected||weekend?700:600,opacity:other?p.adjacentFgOpacity:1}));
+      if(info.short)nodes.push(txt(fit(info.short,43,10.6),x,y+14,10.6,sub,{align:"center",weight:isToday||p.auto&&!other&&(info.festival||info.term||info.names.length)?500:400,max_width:43,lines:1,opacity:other?p.adjacentSubOpacity:1}));
+      if(!other&&(info.rest||info.work)){
+        if(p.auto){
+          const badge=info.work?"#F3C77D":"#FF9495",badgeInk=info.work?"#30200A":"#40151B";
+          nodes.push(rect(x+12,y-19,12,13,5,badge,{stroke:badgeInk,width:.5}),
+            txt(info.work?"班":"休",x+18,y-9.5,8.4,badgeInk,{align:"center",weight:700}));
+        }else{
+          if(isToday)nodes.push({circle:[x+17,y-13,6.2],fill:p.bg,stroke:p.track,width:.8});
+          nodes.push(txt(info.work?"班":"休",x+17,y-10,8.4,info.work?p.work:p.red,{align:"center",weight:600}));
+        }
+      }
+      if(!other&&info.names.length)nodes.push({circle:[x+19,y+12,1.8],fill:isToday?p.ink:p.auto?p.accent:p.tint,...(p.auto&&!isToday?{stroke:p.fg,width:.5}:{})});
       nodes.push(hit(x-23,y-20,46,41,"day-"+key,10));
     }
     nodes.push(line(34,foot,353,foot,p.track,.8));
