@@ -1,7 +1,7 @@
 {
   "id": "daozai.wireless-receivers",
   "api_version": 2,
-  "version": "1.5.49",
+  "version": "1.5.50",
   "receivers": [
     {
       "vid": "1956",
@@ -1813,6 +1813,16 @@
       "vid": "35BB",
       "pid": "A221",
       "name": "漫步者 HECATE GX05 大师版 2.4G 耳机接收器"
+    },
+    {
+      "vid": "38A6",
+      "pid": "28F9",
+      "name": "狼蛛 AULA 昆仑 X5 系列 2.4G 鼠标接收器"
+    },
+    {
+      "vid": "38A6",
+      "pid": "2F1A",
+      "name": "狼蛛 AULA 昆仑系列 2.4G 鼠标接收器"
     }
   ]
 }
