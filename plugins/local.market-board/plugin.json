@@ -1,0 +1,117 @@
+{
+  "id": "local.market-board",
+  "name": "资产行情",
+  "titleAccent": "行情",
+  "author": "0xbos",
+  "version": "1.9.3",
+  "api": 1,
+  "runtime": "js",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "status",
+  "capabilities": [
+    "status.page",
+    "status.canvas",
+    "action",
+    "storage",
+    "island.pinned",
+    "settings",
+    "timer"
+  ],
+  "dataVersion": 1,
+  "permissions": {
+    "source.read": "https"
+  },
+  "refreshSeconds": 60,
+  "network": {
+    "hosts": [
+      "data-api.binance.vision",
+      "www.binance.com",
+      "query1.finance.yahoo.com"
+    ],
+    "sources": [
+      {
+        "key": "crypto",
+        "url": "https://www.binance.com/bapi/asset/v2/public/asset-service/product/get-product-dynamic"
+      },
+      {
+        "key": "stocks",
+        "url": "https://query1.finance.yahoo.com/v7/finance/spark?symbols={settings.stocks},BRK-B,%5EGSPC,%5EIXIC,%5EDJI,BTC-USD,ETH-USD,SOL-USD,BNB-USD,XRP-USD,DOGE-USD,ZEC-USD,HYPE32196-USD,NEO-USD,KAITO-USD&range=1mo&interval=1d"
+      },
+      {
+        "key": "history",
+        "url": "https://data-api.binance.vision/api/v3/klines?symbol=HYPEUSDT&interval=1d&limit=30"
+      }
+    ],
+    "minRefreshSeconds": 60
+  },
+  "attribution": {
+    "label": "币安 · Yahoo"
+  },
+  "navigationIcon": {
+    "path": "M4 18 H20 M5 14 L9 10 L13 13 L19 6",
+    "background": "#E07A6A"
+  },
+  "settings": [
+    {
+      "key": "crypto",
+      "label": "加密货币（逗号分隔，如 HYPEUSDT、ZECUSDT）",
+      "type": "text",
+      "default": "BTCUSDT,ETHUSDT,SOLUSDT"
+    },
+    {
+      "key": "stocks",
+      "label": "美股代码（逗号分隔，如 SPCX、SNOW）",
+      "type": "text",
+      "default": "AAPL,NVDA,TSLA"
+    },
+    {
+      "key": "favorites",
+      "label": "自选置顶（逗号分隔）",
+      "type": "text",
+      "default": "BTCUSDT,ETHUSDT"
+    },
+    {
+      "key": "order",
+      "label": "栏目顺序",
+      "type": "choice",
+      "default": "crypto",
+      "choices": [
+        { "value": "crypto", "label": "加密货币在上" },
+        { "value": "stocks", "label": "美股在上" }
+      ]
+    },
+    {
+      "key": "indexes",
+      "label": "显示标普、纳指、道指",
+      "type": "switch",
+      "default": "true"
+    },
+    {
+      "key": "pinned",
+      "label": "岛上轮换（逗号分隔）",
+      "type": "text",
+      "default": "BTCUSDT,ETHUSDT,AAPL"
+    },
+    {
+      "key": "up_color",
+      "label": "涨跌颜色",
+      "type": "choice",
+      "default": "red",
+      "choices": [
+        { "value": "red", "label": "红涨绿跌" },
+        { "value": "green", "label": "绿涨红跌" }
+      ]
+    }
+  ],
+  "statusLayout": {
+    "components": [
+      { "type": "canvas" }
+    ],
+    "style": {
+      "accent": "#E07A6A",
+      "icon": "chart",
+      "surface": "card"
+    }
+  }
+}
