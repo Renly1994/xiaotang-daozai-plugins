@@ -1,0 +1,99 @@
+{
+  "id": "dztmii.hardware-temp",
+  "name": "机箱体温计",
+  "titleAccent": "温计",
+  "author": "dztmii",
+  "version": "1.0.0",
+  "api": 1,
+  "runtime": "js",
+  "owner": "status",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "dataVersion": 1,
+  "refreshSeconds": 10,
+  "loopbackDefaultUrl": "http://127.0.0.1:18123/status",
+  "navigationIcon": {
+    "path": "M10 3 H14 V13 H16 V17 H14 V21 H10 V17 H8 V13 H10 Z M11 6 H13 M11 10 H13 M11 14 H13",
+    "background": "#D96B52"
+  },
+  "capabilities": [
+    "status.page",
+    "status.canvas",
+    "settings",
+    "timer",
+    "storage",
+    "action",
+    "notice",
+    "island.pinned"
+  ],
+  "permissions": {
+    "source.read": "loopback"
+  },
+  "settings": [
+    {
+      "key": "gpu_warn",
+      "label": "显卡告警温度",
+      "type": "number",
+      "min": 60,
+      "max": 105,
+      "step": 1,
+      "unit": "°C",
+      "default": "85"
+    },
+    {
+      "key": "cpu_warn",
+      "label": "CPU 告警温度",
+      "type": "number",
+      "min": 50,
+      "max": 110,
+      "step": 1,
+      "unit": "°C",
+      "default": "90"
+    },
+    {
+      "key": "chart_metric",
+      "label": "趋势折线显示内容",
+      "type": "choice",
+      "choices": [
+        {
+          "value": "gpu",
+          "label": "显卡温度"
+        },
+        {
+          "value": "cpu",
+          "label": "CPU 温度"
+        }
+      ],
+      "default": "gpu"
+    },
+    {
+      "key": "notice_enabled",
+      "label": "超温时发送岛上提醒",
+      "type": "switch",
+      "default": "true"
+    }
+  ],
+  "statusLayout": {
+    "components": [
+      {
+        "type": "state"
+      },
+      {
+        "type": "summary"
+      },
+      {
+        "type": "alert"
+      },
+      {
+        "type": "metrics",
+        "columns": 2
+      },
+      {
+        "type": "chart"
+      },
+      {
+        "type": "actions"
+      }
+    ]
+  }
+}
