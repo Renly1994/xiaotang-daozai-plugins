@@ -248,10 +248,12 @@ function isNumLike(c) {
 }
 
 /* 把键盘输入规范化为内部算式：兼容 * / x − 全角符号与百分号后缀。
- * 不删除数字之间的空格，不静默截断超长输入，逗号一律拒绝并提示。 */
+ * 不删除数字之间的空格，不静默截断超长输入，逗号一律拒绝并提示。
+ * 宿主 TextEdit.char_limit(max:80) 会在粘贴时静默截断到 80 字符且不通知插件，
+ * 因此键盘提交有效上限设为 79：收到 80 字符即视为可能被截断，直接拒绝。 */
 function normalizeInput(s) {
   if (typeof s !== "string") return { expr: "", error: "算式有误" };
-  if (s.length > 80) return { expr: "", error: "算式过长" };
+  if (s.length >= 80) return { expr: "", error: "算式过长，请缩短" };
   var out = "";
   var last = "";
   var pendingSpace = false;
@@ -279,7 +281,7 @@ function normalizeInput(s) {
     out += mapped;
     last = mapped;
   }
-  if (out.length > 80) return { expr: "", error: "算式过长" };
+  if (out.length >= 80) return { expr: "", error: "算式过长，请缩短" };
   return { expr: out, error: "" };
 }
 
