@@ -3,7 +3,7 @@
   "name": "DeepSeek余额",
   "titleAccent": "余额",
   "author": "Hulk.Yang",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",
@@ -16,7 +16,8 @@
     "timer",
     "storage",
     "settings",
-    "status.canvas"
+    "status.canvas",
+    "notice"
   ],
   "dataVersion": 1,
   "permissions": {
@@ -61,7 +62,7 @@
     },
     {
       "key": "sessions",
-      "label": "常驻位显示今日消耗",
+      "label": "常驻位显示今日降幅",
       "type": "switch",
       "default": "true"
     }
@@ -72,11 +73,17 @@
         "type": "state"
       },
       {
+        "type": "alert"
+      },
+      {
         "type": "canvas"
       },
       {
         "type": "metrics",
         "columns": 2
+      },
+      {
+        "type": "text"
       }
     ],
     "style": {
