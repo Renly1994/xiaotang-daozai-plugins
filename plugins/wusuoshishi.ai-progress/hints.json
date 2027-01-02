@@ -1,0 +1,26 @@
+[
+  {
+    "step": "① 复制 AI 提示词",
+    "detail": "打开岛仔上的「AI 工作进度」功能页，点「复制 AI 提示词」，粘贴给电脑上的 AI Agent（CodeBuddy / WorkBuddy / Trae 等）"
+  },
+  {
+    "step": "② Agent 自动部署",
+    "detail": "Agent 按提示词下载脚本并执行 python deploy.py install：启动 4 个导出脚本和 1 个聚合服务，并添加登录自启（需要 Python 3）"
+  },
+  {
+    "step": "③ 授权本机地址",
+    "detail": "在「授权数据源」选择「本机地址」，确认 http://127.0.0.1:17321/ai-island-feed.json（通常已预填，直接确认即可）"
+  },
+  {
+    "step": "④ 刷新查看",
+    "detail": "回到功能页点「刷新」，即可看到 CodeBuddy / Trae CN / WorkBuddy / 国际版的实时进度；页面或常驻卡可见时最快 5 秒刷新"
+  },
+  {
+    "step": "手动启停",
+    "detail": "python deploy.py start / stop / status / uninstall；脚本在 %USERPROFILE%\\.qclaw\\workspace，也可以双击同目录的 install.cmd 安装"
+  },
+  {
+    "step": "数据与隐私",
+    "detail": "只读取本机客户端的日志与状态文件；本机服务仅监听 127.0.0.1，不联网、不上传数据，不需要管理员权限"
+  }
+]
