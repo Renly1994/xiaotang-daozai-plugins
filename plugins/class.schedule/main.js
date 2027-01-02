@@ -237,16 +237,19 @@ function countIcsSessions(courses) {
 }
 
 function parseIcs(text, termStartIso, totalWeeks) {
-    const result = { courses: [], warnings: [] };
+    const result = { courses: [], warnings: [], recognized: false };
     if (!text || typeof text !== "string") return result;
 
     const unfolded = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/\n[ \t]/g, "");
     const lines = unfolded.split("\n");
     const events = [];
+    let calendar = false;
     let current = null;
     for (let i = 0; i < lines.length; i++) {
         const line = lines[i].trim();
         if (!line) continue;
+        if (line === "BEGIN:VCALENDAR") calendar = true;
+        if (calendar && line === "END:VCALENDAR") result.recognized = true;
         if (line === "BEGIN:VEVENT") {
             current = {};
             continue;
@@ -283,6 +286,9 @@ function parseIcs(text, termStartIso, totalWeeks) {
         }
     }
 
+    // 兼容只导出事件的课表，截断的日历和其他文件不能遮住手填课程。
+    if (!calendar && events.length) result.recognized = true;
+    if (!result.recognized) return result;
     const grouped = new Map();
     let unsupported = 0;
     let outside = 0;
@@ -984,9 +990,10 @@ function refresh(input) {
     const icsText = src && src.status === "ready" && typeof src.text === "string" ? src.text : "";
     let sourceNotice = "";
     if (src && src.status === "offline") sourceNotice = "课表文件（.ics）读取失败 · 使用设置中的课程";
-    const icsParsed = icsText ? parseIcs(icsText, termStartIso, totalWeeks) : { courses: [], warnings: [] };
+    const icsParsed = parseIcs(icsText, termStartIso, totalWeeks);
     const icsWarnings = icsParsed.warnings || [];
-    const icsReady = icsText !== "";
+    const icsReady = icsParsed.recognized;
+    if (src && src.status === "ready" && !icsReady) sourceNotice = "请选择完整的 .ics 课表文件";
     const adjParsed = parseAdjustments(settings.adjustments, todayIso);
     const adjustments = adjParsed.list;
 
