@@ -5,17 +5,17 @@
 ## 1. 清单与脚本校验
 
 ```powershell
-& 'D:/path/daozai.exe' --plugin-test 'plugins/huawei.ai-progress/plugin.json'
+& 'D:/path/daozai.exe' --plugin-test 'plugins/wusuoshishi.ai-progress/plugin.json'
 ```
 
-结果：`huawei.ai-progress v1.5.0 校验通过`，返回码 0。能力自检：`status.page / status.canvas / island.pinned / action` 实验，`timer / storage / settings` 可用。
+结果：`wusuoshishi.ai-progress v1.5.0 校验通过`，返回码 0。能力自检：`status.page / status.canvas / island.pinned / action` 实验，`timer / storage / settings` 可用。
 
 - 原版 0.6.82 对 `source.read: "file"` 的 `refreshSeconds` 下限为 60；对 `owner: "status"` + `timer` + `source.read: "loopback"` 的下限为 5。本插件采用 loopback + `refreshSeconds: 5`（原版允许的最快刷新间隔）。
 - 0.6.82 拒绝 `refreshSeconds: 4`（提示 `refreshSeconds 须为 5～86400 秒`），确认 5 为上限。
 
 ## 2. main.js 输出检查（Node 沙箱）
 
-- 未授权：显示「首次使用：部署本机数据服务」页，含「复制 AI 提示词」（copy = 完整提示词，1330 字 ≤ 2000）和「复制本机地址」两个按钮；常驻卡显示「未授权地址 · 复制部署提示词」，支持 `pinned.primary` 时主点击为 `copy_prompt`。
+- 未授权：显示「首次使用：部署本机数据服务」页，含「复制 AI 提示词」（copy = 完整提示词，1473 字 ≤ 2000）和「复制本机地址」两个按钮；常驻卡显示「未授权地址 · 复制部署提示词」，支持 `pinned.primary` 时主点击为 `copy_prompt`。
 - 正常数据：状态页显示各客户端、任务、底部「部署 / 刷新」；`canvas.height ≤ 352`，节点坐标均在画布内。
 - 点「部署」→ 部署页显示「返回」，`storage.ui.deploy` 持久化；点「返回」回到列表。
 - 服务离线：显示「本机服务未启动或未授权」+ 部署页，常驻卡显示「服务未启动」。
