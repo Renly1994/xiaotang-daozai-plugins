@@ -1,0 +1,79 @@
+{
+  "id": "bilibili.information",
+  "name": "bilibili作者信息",
+  "author": "cats-do-not-lie",
+  "version": "1.0.0",
+  "api": 1,
+  "runtime": "js",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "status",
+  "capabilities": [
+    "status.page",
+    "status.canvas",
+    "island.pinned",
+    "settings",
+    "storage",
+    "timer"
+  ],
+  "dataVersion": 1,
+  "permissions": {
+    "source.read": "https"
+  },
+  "refreshSeconds": 60,
+  "network": {
+    "hosts": ["api.bilibili.com"],
+    "sources": [
+      {
+        "key": "profile",
+        "url": "https://api.bilibili.com/x/web-interface/card?mid={settings.mid}"
+      },
+      {
+        "key": "upstat",
+        "url": "https://api.bilibili.com/x/space/upstat?mid={settings.mid}"
+      },
+      {
+        "key": "account",
+        "url": "https://api.bilibili.com/x/web-interface/nav"
+      }
+    ],
+    "credential": {
+      "label": "仅需 SESSDATA=值（勿只复制值本身）",
+      "header": "Cookie"
+    },
+    "minRefreshSeconds": 60
+  },
+  "attribution": {
+    "label": "哔哩哔哩",
+    "url": "https://api.bilibili.com/"
+  },
+  "settings": [
+    {
+      "key": "mid",
+      "label": "作者 UID（只填个人空间链接中的纯数字）",
+      "type": "text",
+      "default": ""
+    }
+  ],
+  "setup": {
+    "fields": [
+      "mid"
+    ],
+    "required": [
+      "mid"
+    ],
+    "hint": "登录B站→F12→Application→Cookies→bilibili.com，复制 SESSDATA 名称和值；填成 SESSDATA=值，不带Cookie:。"
+  },
+  "statusLayout": {
+    "components": [
+      {
+        "type": "canvas"
+      }
+    ],
+    "style": {
+      "accent": "#FB7299",
+      "density": "comfortable",
+      "surface": "card"
+    }
+  }
+}
