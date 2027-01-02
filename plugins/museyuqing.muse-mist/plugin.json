@@ -1,0 +1,151 @@
+{
+  "id": "museyuqing.muse-mist",
+  "name": "暮雾 · 液态玻璃",
+  "version": "1.0.7",
+  "author": "MuSeYuQing",
+  "api": 1,
+  "runtime": "material",
+  "entry": "material.wgsl",
+  "cover": "cover.png",
+  "owner": "appearance",
+  "capabilities": [
+    "appearance.material",
+    "settings"
+  ],
+  "dataVersion": 1,
+  "permissions": {
+    "screen.backdrop": true
+  },
+  "material": {
+    "controls": false,
+    "spring": {
+      "stiffness": 1,
+      "damping": 0.8
+    },
+    "shadow": 0.91,
+    "foreground": "glass"
+  },
+  "settings": [
+    {
+      "key": "density",
+      "label": "底色浓度（压低反差）",
+      "type": "number",
+      "min": 0,
+      "max": 95,
+      "step": 1,
+      "default": "25",
+      "precision": 0,
+      "unit": "%"
+    },
+    {
+      "key": "gray-fog",
+      "label": "灰雾（柔化明暗）",
+      "type": "number",
+      "min": 0,
+      "max": 100,
+      "step": 1,
+      "default": "40",
+      "precision": 0,
+      "unit": "%"
+    },
+    {
+      "key": "color",
+      "label": "色彩保留",
+      "type": "number",
+      "min": 0,
+      "max": 100,
+      "step": 1,
+      "default": "93",
+      "precision": 0,
+      "unit": "%"
+    },
+    {
+      "key": "shoulder",
+      "label": "亮部压制",
+      "type": "number",
+      "min": 0,
+      "max": 100,
+      "step": 1,
+      "default": "74",
+      "precision": 0,
+      "unit": "%"
+    },
+    {
+      "key": "lift",
+      "label": "暗部提亮",
+      "type": "number",
+      "min": 0,
+      "max": 100,
+      "step": 1,
+      "default": "39",
+      "precision": 0,
+      "unit": "%"
+    },
+    {
+      "key": "blur",
+      "label": "背景模糊",
+      "type": "number",
+      "min": 0,
+      "max": 8,
+      "step": 0.1,
+      "default": "2.3",
+      "precision": 1,
+      "unit": "pt"
+    },
+    {
+      "key": "bend",
+      "label": "边缘折射（基础）",
+      "type": "number",
+      "min": 0,
+      "max": 32,
+      "step": 0.1,
+      "default": "17",
+      "precision": 1,
+      "unit": "pt"
+    },
+    {
+      "key": "side-bend",
+      "label": "左右增强",
+      "type": "number",
+      "min": 0,
+      "max": 100,
+      "step": 1,
+      "default": "40",
+      "precision": 0,
+      "unit": "%"
+    },
+    {
+      "key": "vertical-bend",
+      "label": "上下增强",
+      "type": "number",
+      "min": 0,
+      "max": 100,
+      "step": 1,
+      "default": "0",
+      "precision": 0,
+      "unit": "%"
+    },
+    {
+      "key": "center-lens",
+      "label": "中央透镜（放大）",
+      "type": "number",
+      "min": 0,
+      "max": 100,
+      "step": 1,
+      "default": "30",
+      "precision": 0,
+      "unit": "%"
+    },
+    {
+      "key": "rim",
+      "label": "边缘柔光（左上）",
+      "type": "number",
+      "min": 0,
+      "max": 65,
+      "step": 1,
+      "default": "39",
+      "precision": 0,
+      "unit": "%"
+    }
+  ]
+}
