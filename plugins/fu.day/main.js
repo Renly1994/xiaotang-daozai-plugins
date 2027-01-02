@@ -446,7 +446,7 @@ function canvasFor(st,l,s,events,p){
 function render(i,cmd=""){
   const s=i.settings||{},l=todayDate(i),st=normalize(i,l),events=parseEvents(s),p=theme(s);
   command(st,cmd,l);
-  const title=clean(s.title,40)||"日历 · 增强版";
+  const title=clean(s.title,40)||"日历";
   const result={status:{state:"idle",label:title},canvas:canvasFor(st,l,s,events,p),storage:st,
     pinned:{text:clean(title,12),value:(l.getUTCMonth()+1)+"月"+l.getUTCDate()+"日 周"+WEEK[l.getUTCDay()],icon:"calendar"}};
   if(i.supports_pinned_primary===true)result.pinned.primary={view:"calendar"};
