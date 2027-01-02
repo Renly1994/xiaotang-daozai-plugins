@@ -1,0 +1,46 @@
+{
+  "id": "lele.jisuanqi",
+  "name": "计算器",
+  "author": "乐乐",
+  "version": "1.0.0",
+  "api": 1,
+  "runtime": "js",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "status",
+  "navigationIcon": {
+    "path": "M6 3H18V21H6Z M9 6H15 M9 10H11 M13 10H15 M9 14H11 M13 14H15 M9 18H11 M13 18H15",
+    "background": "#D66C52"
+  },
+  "capabilities": [
+    "status.page",
+    "status.canvas",
+    "action",
+    "settings",
+    "storage"
+  ],
+  "dataVersion": 1,
+  "permissions": {},
+  "statusLayout": {
+    "components": [{"type": "canvas"}],
+    "canvasFields": [
+      {"key": "expr", "rect": [8, 28, 371, 28], "placeholder": "键盘输入算式，回车计算", "action": "submit"}
+    ],
+    "style": {"accent": "#D66C52", "surface": "plain"}
+  },
+  "settings": [
+    {
+      "key": "name",
+      "label": "名字",
+      "type": "text",
+      "default": "我"
+    },
+    {
+      "key": "date",
+      "label": "日期",
+      "type": "date",
+      "default": "2026-12-28"
+    }
+  ],
+  "refreshSeconds": 60
+}
