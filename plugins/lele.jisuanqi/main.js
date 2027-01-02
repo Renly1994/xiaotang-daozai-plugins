@@ -1,6 +1,7 @@
 /* 岛仔计算器 · 独立状态页插件
- * 每次调用从头运行；表达式、结果与历史记录都保存在返回的 storage 中。
+ * 每次调用从头运行；表达式、精确结果、按压反馈与历史记录都保存在返回的 storage 中。
  * 支持画布按键点击、画布内键盘输入算式回车计算，以及按压动画。
+ * 内部精确值与显示文本分离；百分号按后缀运算（50% = 0.5）处理。
  * 设置项 name（名字）与 date（日期）用于页头显示和结果复制。
  */
 
@@ -11,7 +12,8 @@ var ANIM = { ms: 160, ease: "spring" };
 function loadState(input) {
   var s = input.storage || {};
   return {
-    expr: typeof s.expr === "string" ? s.expr.slice(0, 60) : "0",
+    expr: typeof s.expr === "string" ? s.expr.slice(0, 80) : "0",
+    exact: typeof s.exact === "string" ? s.exact.slice(0, 80) : "",
     justEval: !!s.justEval,
     error: typeof s.error === "string" ? s.error : "",
     repeatOp: typeof s.repeatOp === "string" ? s.repeatOp : "",
@@ -22,13 +24,25 @@ function loadState(input) {
   };
 }
 
+/* 判断字符位置是否为二元运算符（排除一元负号与科学计数指数符号） */
+function isOpAt(e, i) {
+  var c = e.charAt(i);
+  if (OPS.indexOf(c) < 0) return false;
+  if (c === "-" && i > 0) {
+    var prev = e.charAt(i - 1);
+    if (prev === "e" || prev === "E") {
+      if (i > 1 && e.charAt(i - 2) >= "0" && e.charAt(i - 2) <= "9") return false;
+    }
+    if (i === 0 || OPS.indexOf(prev) >= 0 || prev === "(") return false;
+  }
+  return true;
+}
+
 function splitExpr(e) {
   var opPos = -1;
   var start = 0;
   for (var i = 0; i < e.length; i++) {
-    var c = e.charAt(i);
-    var unaryMinus = c === "-" && (i === 0 || OPS.indexOf(e.charAt(i - 1)) >= 0);
-    if (!unaryMinus && OPS.indexOf(c) >= 0) {
+    if (isOpAt(e, i)) {
       opPos = i;
       start = i + 1;
     }
@@ -36,14 +50,20 @@ function splitExpr(e) {
   return { opPos: opPos, tail: e.slice(start) };
 }
 
-function fmt(n) {
+/* 内部精确数值：保留有效精度，仅规整二进制浮点尾差 */
+function exactNum(n) {
   if (n === "div0") return "不能除以 0";
   if (n === null || typeof n !== "number" || !isFinite(n)) return "错误";
-  var v = Math.round(n * 1e10) / 1e10;
-  if (Math.abs(v) >= 1e12) return String(v.toExponential(6)).replace("e+", "e");
-  var s = String(v);
-  if (s.length > 14) s = String(Number(v.toPrecision(12)));
-  return s;
+  if (n === 0) return "0";
+  return String(Number(n.toPrecision(15)));
+}
+
+/* 显示用数值：过长时改用科学计数，绝不把非零小数舍入成 0 */
+function dispNum(n) {
+  var s = exactNum(n);
+  if (s.length <= 16 || s === "错误" || s === "不能除以 0") return s;
+  return Number(s).toExponential(6)
+    .replace(/(\.\d*?)0+e/, "$1e").replace(/\.e/, "e").replace("e+", "e");
 }
 
 function tokenize(raw) {
@@ -55,10 +75,28 @@ function tokenize(raw) {
     if (c === "+" || c === "-" || c === "*" || c === "/" || c === "(" || c === ")") {
       t.push(c);
       i++;
+    } else if (c === "%") {
+      t.push("%");
+      i++;
     } else if ((c >= "0" && c <= "9") || c === ".") {
       var j = i;
-      while (j < s.length && ((s.charAt(j) >= "0" && s.charAt(j) <= "9") || s.charAt(j) === ".")) j++;
-      var num = parseFloat(s.slice(i, j));
+      var dots = 0;
+      while (j < s.length && ((s.charAt(j) >= "0" && s.charAt(j) <= "9") || s.charAt(j) === ".")) {
+        if (s.charAt(j) === ".") dots++;
+        j++;
+      }
+      var seg = s.slice(i, j);
+      if (dots > 1 || seg === ".") return null;
+      if (j < s.length && (s.charAt(j) === "e" || s.charAt(j) === "E")) {
+        var k = j + 1;
+        if (k < s.length && (s.charAt(k) === "+" || s.charAt(k) === "-")) k++;
+        var d0 = k;
+        while (k < s.length && s.charAt(k) >= "0" && s.charAt(k) <= "9") k++;
+        if (k === d0) return null;
+        seg += s.slice(j, k);
+        j = k;
+      }
+      var num = parseFloat(seg);
       if (!isFinite(num)) return null;
       t.push(num);
       i = j;
@@ -74,13 +112,13 @@ function calc(raw) {
   if (!t || !t.length) return null;
   var p = 0;
 
-  function value() {
+  function primary() {
     if (p >= t.length) return null;
     var tk = t[p];
     if (tk === "+" || tk === "-") {
       p++;
       var v = value();
-      if (v === null) return null;
+      if (v === null || v === "div0") return v;
       return tk === "-" ? -v : v;
     }
     if (tk === "(") {
@@ -95,6 +133,17 @@ function calc(raw) {
       return tk;
     }
     return null;
+  }
+
+  /* 百分号是后缀运算，优先级高于乘除：2/50% = 2/0.5 = 4 */
+  function value() {
+    var v = primary();
+    if (v === null || v === "div0") return v;
+    while (p < t.length && t[p] === "%") {
+      p++;
+      v = v / 100;
+    }
+    return v;
   }
 
   function term() {
@@ -135,62 +184,66 @@ function stripTrailing(e) {
   return e;
 }
 
+/* 主显示数值：已求值用精确值，未求值做实时预览 */
 function previewOf(st) {
-  var sp = splitExpr(st.expr);
-  if (sp.opPos < 0) return st.expr;
-  var val = calc(stripTrailing(st.expr));
-  return val === null ? "" : fmt(val);
+  if (st.justEval) return dispNum(Number(st.exact)) || "0";
+  var e = stripTrailing(st.expr);
+  if (!e) return "";
+  var val = calc(e);
+  return val === null || val === "div0" ? "" : dispNum(val);
 }
 
 function pretty(e) {
   var out = "";
   for (var i = 0; i < e.length; i++) {
-    var c = e.charAt(i);
-    if (OPS.indexOf(c) >= 0 && !(c === "-" && (i === 0 || OPS.indexOf(e.charAt(i - 1)) >= 0))) {
-      out += " " + c + " ";
-    } else {
-      out += c;
-    }
+    if (isOpAt(e, i)) out += " " + e.charAt(i) + " ";
+    else out += e.charAt(i);
   }
   return out.trim();
 }
 
-/* 把键盘输入规范化为内部算式：兼容 * / x − 全角符号与百分号 */
+/* 把键盘输入规范化为内部算式：兼容 * / x − 全角符号与百分号后缀 */
 function normalizeInput(s) {
   var out = "";
   for (var i = 0; i < s.length; i++) {
     var c = s.charAt(i);
     if (c >= "0" && c <= "9") out += c;
-    else if (c === "." || c === "+" || c === "-" || c === "(" || c === ")") out += c;
+    else if (c === "." || c === "+" || c === "-" || c === "(" || c === ")" || c === "%") out += c;
     else if (c === "*" || c === "x" || c === "X" || c === "×" || c === "＊") out += "×";
     else if (c === "/" || c === "÷" || c === "／") out += "÷";
     else if (c === "＋") out += "+";
     else if (c === "－" || c === "−" || c === "—") out += "-";
-    else if (c === "%" || c === "％") out += "/100";
+    else if (c === "％") out += "%";
     else if (c === " " || c === "\t" || c === "," || c === "，") continue;
     else return null;
   }
-  return out.slice(0, 60);
+  return out.slice(0, 80);
+}
+
+/* 仅简单二元算式允许重复等号，避免 2*(3+4) 之后拼出 14+4) */
+function simpleRepeat(clean) {
+  var m = /^(-?\d+(?:\.\d+)?(?:e[+-]?\d+)?%?)([+\-×÷])(-?\d+(?:\.\d+)?(?:e[+-]?\d+)?%?)$/i.exec(clean);
+  return m ? { op: m[2], arg: m[3] } : null;
 }
 
 function finish(st, clean, settings) {
   var val = calc(clean);
-  if (val === null || val === "div0") {
-    st.error = val === "div0" ? "不能除以 0" : "算式不完整";
+  if (val === null) {
+    st.error = "算式有误";
     return;
   }
-  var text = fmt(val);
-  var date = settings.date || "";
-  st.history.unshift({ expr: pretty(clean), result: text, date: date });
-  if (st.history.length > 5) st.history.length = 5;
-  var sp = splitExpr(clean);
-  if (sp.opPos >= 0) {
-    st.repeatOp = clean.charAt(sp.opPos);
-    st.repeatArg = sp.tail;
-  } else {
-    st.repeatOp = "";
-    st.repeatArg = "";
+  if (val === "div0") {
+    st.error = "不能除以 0";
+    return;
   }
+  var text = exactNum(val);
+  var date = settings.date || "";
+  st.history.unshift({ expr: pretty(clean), result: dispNum(val), exact: text, date: date });
+  if (st.history.length > 5) st.history.length = 5;
+  var rep = simpleRepeat(clean);
+  st.repeatOp = rep ? rep.op : "";
+  st.repeatArg = rep ? rep.arg : "";
+  st.exact = text;
   st.expr = text;
   st.justEval = true;
   st.error = "";
@@ -202,8 +255,15 @@ function press(st, id, settings, form) {
     var raw = String((form && form.expr) || "").trim();
     if (!raw) return;
     var norm = normalizeInput(raw);
-    if (!norm || !calc(norm)) {
+    var val = norm === null ? null : calc(norm);
+    if (val === null) {
       st.error = "算式有误";
+      return;
+    }
+    if (val === "div0") {
+      st.error = "不能除以 0";
+      st.expr = norm;
+      st.justEval = false;
       return;
     }
     st.expr = norm;
@@ -213,14 +273,20 @@ function press(st, id, settings, form) {
   }
   if (id === "clear") {
     st.expr = "0";
+    st.exact = "";
+    st.repeatOp = "";
+    st.repeatArg = "";
     st.justEval = false;
     st.error = "";
     return;
   }
   if (id === "back") {
     st.error = "";
+    st.repeatOp = "";
+    st.repeatArg = "";
     if (st.justEval) {
       st.expr = "0";
+      st.exact = "";
       st.justEval = false;
       return;
     }
@@ -237,13 +303,14 @@ function press(st, id, settings, form) {
     var digit = id.charAt(1);
     if (st.justEval) {
       st.expr = digit;
+      st.exact = "";
       st.justEval = false;
       return;
     }
     var s = splitExpr(st.expr);
     if (s.tail === "0") {
       st.expr = st.expr.slice(0, -1) + digit;
-    } else if (s.tail.length >= 12 || st.expr.length >= 60) {
+    } else if (s.tail.length >= 16 || st.expr.length >= 80) {
       return;
     } else {
       st.expr += digit;
@@ -254,20 +321,21 @@ function press(st, id, settings, form) {
   if (id === "dot") {
     if (st.justEval) {
       st.expr = "0.";
+      st.exact = "";
       st.justEval = false;
       return;
     }
     var sd = splitExpr(st.expr);
-    if (sd.tail.indexOf(".") >= 0 || sd.tail.length >= 12) return;
+    if (sd.tail.indexOf(".") >= 0 || sd.tail.length >= 16) return;
     st.expr += sd.tail === "" ? "0." : ".";
     return;
   }
 
   if (id === "add" || id === "sub" || id === "mul" || id === "div") {
     var op = id === "add" ? "+" : id === "sub" ? "-" : id === "mul" ? "×" : "÷";
-    if (st.expr.length >= 60) return;
+    if (st.expr.length >= 80) return;
     if (st.justEval) {
-      st.expr += op;
+      st.expr = st.exact + op;
       st.justEval = false;
       return;
     }
@@ -284,31 +352,39 @@ function press(st, id, settings, form) {
   }
 
   if (id === "sign") {
-    var sg = splitExpr(st.expr);
     if (st.justEval) {
-      st.expr = st.expr.charAt(0) === "-" ? st.expr.slice(1) : "-" + st.expr;
+      st.expr = st.exact.charAt(0) === "-" ? st.exact.slice(1) : "-" + st.exact;
       st.justEval = false;
       return;
     }
+    var sg = splitExpr(st.expr);
     if (sg.tail === "" || sg.tail === "-") return;
     st.expr = st.expr.slice(0, sg.opPos + 1) + (sg.tail.charAt(0) === "-" ? sg.tail.slice(1) : "-" + sg.tail);
     return;
   }
 
   if (id === "percent") {
+    if (st.expr.length >= 80) return;
     var spc = splitExpr(st.expr);
-    if (spc.tail === "" || spc.tail === "-") return;
-    var n = parseFloat(spc.tail);
-    if (!isFinite(n)) return;
-    st.expr = st.expr.slice(0, spc.opPos + 1) + fmt(n / 100);
-    st.justEval = false;
+    if (st.justEval) {
+      st.expr = st.exact + "%";
+      st.justEval = false;
+    } else if (spc.tail === "" || spc.tail === "-" || spc.tail.charAt(spc.tail.length - 1) === "%") {
+      return;
+    } else {
+      st.expr += "%";
+    }
     return;
   }
 
   if (id === "eq") {
-    if (st.justEval && st.repeatOp) {
-      var prev = calc(st.expr);
-      st.expr = fmt(prev) + st.repeatOp + st.repeatArg;
+    if (st.justEval) {
+      /* 复杂表达式不重复等号；简单二元式以精确值继续 */
+      if (!st.repeatOp) return;
+      var prev = calc(st.exact);
+      if (prev === null || prev === "div0" || typeof prev !== "number") return;
+      st.expr = exactNum(prev) + st.repeatOp + st.repeatArg;
+      st.justEval = false;
     }
     finish(st, stripTrailing(st.expr), settings);
   }
@@ -319,14 +395,15 @@ function build(st, settings, nowMs) {
   var date = settings.date || "";
   var preview = st.error || previewOf(st);
   var showMain = preview || "0";
-  var mainSize = showMain.length > 14 ? 18 : showMain.length > 10 ? 22 : 26;
-  var last = st.history.length ? st.history[0] : null;
-  var copyText = name + " · " + date + "：" + (last ? last.expr + " = " + last.result : pretty(st.expr));
+  var mainSize = showMain.length > 14 ? 17 : showMain.length > 10 ? 21 : 26;
+  /* 复制内容始终对应当前显示状态，不引用旧的历史记录，也不改写旧记录的日期 */
+  var copyText = name + " · " + date + "：" +
+    (st.justEval ? pretty(st.expr) + " = " + (st.exact || showMain) : pretty(st.expr || "0"));
   var nowSec = Math.floor((typeof nowMs === "number" ? nowMs : 0) / 1000);
   var flashing = st.flash && nowSec > 0 && nowSec - st.flashAt >= 0 && nowSec - st.flashAt < 2;
   var nodes = [];
 
-  // 页头：名字与日期，右侧一键复制当前算式/结果
+  // 页头：名字与日期，右侧复制当前算式/结果
   nodes.push({ text: name + " · " + date, at: [8, 19], size: 12, fill: "$muted", max_width: 250 });
   nodes.push({ rect: [297, 2, 90, 24], r: 8, fill: "$track" });
   nodes.push({ text: "复制结果", at: [342, 18], size: 11, align: "center", fill: "$text" });
@@ -340,7 +417,7 @@ function build(st, settings, nowMs) {
   nodes.push({ text: pretty(st.expr), at: [371, 86], size: 13, align: "right", fill: "$muted", max_width: 355, id: "expr", animate: ANIM });
   nodes.push({ text: showMain, at: [371, 118], size: mainSize, weight: 600, align: "right", fill: st.error ? "#D66C52" : "$text", max_width: 355, id: "main", roll: true, animate: ANIM });
 
-  // 4 × 5 键盘
+  // 4 × 5 键盘（收紧行高，为底部最近 5 笔记录留出空间）
   var keys = [
     ["clear", "C", "op"], ["sign", "±", "op"], ["percent", "%", "op"], ["div", "÷", "op"],
     ["d7", "7", "num"], ["d8", "8", "num"], ["d9", "9", "num"], ["mul", "×", "op"],
@@ -348,7 +425,7 @@ function build(st, settings, nowMs) {
     ["d1", "1", "num"], ["d2", "2", "num"], ["d3", "3", "num"], ["add", "+", "op"],
     ["d0", "0", "num"], ["dot", ".", "num"], ["back", "⌫", "op"], ["eq", "=", "eq"]
   ];
-  var kw = 86, kh = 36, gap = 7, x0 = 8, y0 = 134;
+  var kw = 86, kh = 30, gap = 5, x0 = 8, y0 = 126;
   for (var i = 0; i < keys.length; i++) {
     var k = keys[i];
     var col = i % 4;
@@ -357,24 +434,31 @@ function build(st, settings, nowMs) {
     var y = y0 + row * (kh + gap);
     var fill = k[2] === "eq" ? "$accent" : k[2] === "op" ? "$track" : "$card";
     var isFlash = flashing && st.flash === k[0];
-    nodes.push({ rect: [x, y, kw, kh], r: 10, fill: fill, id: "bg-" + k[0], animate: ANIM });
+    nodes.push({ rect: [x, y, kw, kh], r: 9, fill: fill, id: "bg-" + k[0], animate: ANIM });
     var labelNode = {
-      text: k[1], at: [x + kw / 2, y + 24], size: 18, weight: 600, align: "center",
+      text: k[1], at: [x + kw / 2, y + 21], size: 16, weight: 600, align: "center",
       fill: k[2] === "eq" ? "#FFFFFF" : "$text", id: "tx-" + k[0], animate: ANIM
     };
     if (isFlash) {
       labelNode.translate = [{ bind: "flash", map: [0, 1] }, { bind: "flash", map: [1, 0] }];
     }
     nodes.push(labelNode);
-    nodes.push({ rect: [x, y, kw, kh], r: 10, fill: "#00000000", hover: { fill: "$accent", opacity: 0.12, hint: "按 " + k[1] }, hit: { action: k[0] } });
+    nodes.push({ rect: [x, y, kw, kh], r: 9, fill: "#00000000", hover: { fill: "$accent", opacity: 0.12, hint: "按 " + k[1] }, hit: { action: k[0] } });
     if (isFlash) {
-      nodes.push({ rect: [x, y, kw, kh], r: 10, fill: "$accent", opacity: { bind: "flash", map: [0.32, 0] }, id: "flash", animate: ANIM });
+      nodes.push({ rect: [x, y, kw, kh], r: 9, fill: "$accent", opacity: { bind: "flash", map: [0.32, 0] }, id: "flash", animate: ANIM });
     }
   }
 
-  // 底部：最近一次记录
-  var foot = last ? "上次 " + last.expr + " = " + last.result : "点按键或直接敲键盘输入";
-  nodes.push({ text: foot, at: [8, 355], size: 10, fill: "$muted", max_width: 371 });
+  // 底部：真实列出最近 5 笔记录，每条保留产生时的日期
+  if (st.history.length) {
+    for (var h = 0; h < st.history.length; h++) {
+      var item = st.history[h];
+      var line = (item.date ? item.date + "  " : "") + item.expr + " = " + item.result;
+      nodes.push({ text: line, at: [8, 308 + h * 11], size: 9, fill: "$muted", max_width: 371 });
+    }
+  } else {
+    nodes.push({ text: "点按键或敲键盘输入算式，回车计算", at: [8, 312], size: 10, fill: "$muted", max_width: 371 });
+  }
 
   var canvas = { height: 358, nodes: nodes };
   if (flashing) canvas.binds = { flash: { progress: [st.flashAt, st.flashAt + 1] } };
@@ -382,14 +466,15 @@ function build(st, settings, nowMs) {
   return {
     status: {
       state: "idle",
-      label: "计算器 · " + (last ? last.expr + " = " + last.result : "就绪"),
+      label: "计算器 · " + (st.justEval ? pretty(st.expr) + " = " + (st.exact || showMain) : pretty(st.expr || "0")),
       summary: name + " · " + date + " · 已记录 " + st.history.length + " 笔",
-      fields: [{ key: "expr", label: "算式", value: st.justEval ? "" : st.expr, max: 60 }],
+      fields: [{ key: "expr", label: "算式", value: st.justEval ? "" : st.expr, max: 80 }],
       actions: [{ id: "submit", label: "计算" }]
     },
     canvas: canvas,
     storage: {
       expr: st.expr,
+      exact: st.exact,
       justEval: st.justEval ? 1 : 0,
       error: st.error,
       repeatOp: st.repeatOp,
