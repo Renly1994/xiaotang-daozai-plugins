@@ -1,6 +1,6 @@
 // 热点速览 · 岛仔插件（api: 1 / runtime: js / owner: status）
 // 三路数据：百度热搜（可选频道）、哔哩哔哩全站热门、立创开源硬件。
-// 界面为自绘画布：来源概览 + 可滚动列表 + 点击行直接打开原文，全部使用皮肤令牌。
+// 界面为自绘画布：来源概览 + 可滚动列表 + 点击行打开榜单或原文，全部使用皮肤令牌。
 
 const CH1_NAME = {
     realtime: "百度热搜",
@@ -47,7 +47,9 @@ function fmtHeat(n) {
 function parseBaidu(text, tab) {
     const out = [];
     try {
-        const cards = JSON.parse(text)?.data?.cards || [];
+        const reply = JSON.parse(text);
+        const cards = reply?.data?.cards;
+        if (reply?.success === false || !Array.isArray(cards)) return null;
         for (const card of cards) {
             if (out.length >= PER_CHANNEL) break;
             for (const group of card.content || []) {
@@ -68,7 +70,7 @@ function parseBaidu(text, tab) {
                 }
             }
         }
-    } catch { }
+    } catch { return null; }
     return out;
 }
 
@@ -76,7 +78,10 @@ function parseBaidu(text, tab) {
 function parseBili(text) {
     const out = [];
     try {
-        const list = JSON.parse(text)?.data?.list || [];
+        const reply = JSON.parse(text);
+        const list = reply?.data?.list;
+        // HTTP 成功时仍可能返回错误码，不能把失败显示成空榜。
+        if (!Array.isArray(list) || (reply.code !== undefined && reply.code !== 0 && reply.code !== "0")) return null;
         for (const it of list) {
             if (out.length >= PER_CHANNEL) break;
             const title = decode(it?.title);
@@ -87,7 +92,8 @@ function parseBili(text) {
             const heat = fmtHeat(it.stat?.view);
             out.push({ t: cut(title, 26), u: link, h: heat ? heat + "播放" : "" });
         }
-    } catch { }
+        if (list.length && !out.length) return null;
+    } catch { return null; }
     return out;
 }
 
@@ -95,7 +101,9 @@ function parseBili(text) {
 function parseOshwhub(text) {
     const out = [];
     try {
-        const lists = JSON.parse(text)?.result?.lists || [];
+        const reply = JSON.parse(text);
+        const lists = reply?.result?.lists;
+        if (reply?.success === false || !Array.isArray(lists)) return null;
         for (const p of lists) {
             if (out.length >= PER_CHANNEL) break;
             const name = decode(p?.name);
@@ -107,7 +115,7 @@ function parseOshwhub(text) {
                 h: views ? views + "浏览" : ""
             });
         }
-    } catch { }
+    } catch { return null; }
     return out;
 }
 
@@ -129,7 +137,7 @@ function interleave(groups) {
     return out;
 }
 
-function buildCanvas(items, stats) {
+function buildCanvas(items, stats, manual) {
     const nodes = [];
 
     // 顶部三来源概览
@@ -142,12 +150,15 @@ function buildCanvas(items, stats) {
     nodes.push({ line: [0, 24, 387, 24], stroke: "$track", width: 1 });
 
     if (!items.length) {
-        nodes.push({ text: "数据源暂不可用", at: [193.5, 140], size: 15, align: "center", weight: 700, fill: "$text" });
-        nodes.push({ text: "可检查网络或点右下角刷新", at: [193.5, 164], size: 11, align: "center", fill: "$muted" });
+        const available = stats.some(st => !st.state);
+        const hint = stats.every(st => st.state === "未授权") ? "请先授权数据源"
+            : available ? "稍后再来看看" : "请检查网络，稍后再试";
+        nodes.push({ text: available ? "暂无热点" : "数据源暂不可用", at: [193.5, 140], size: 15, align: "center", weight: 700, fill: "$text" });
+        nodes.push({ text: hint, at: [193.5, 164], size: 11, align: "center", fill: "$muted" });
     } else {
         const rows = [];
         items.forEach((it, i) => {
-            const y = i * ROW_H;
+            const y = LIST_TOP + i * ROW_H;
             rows.push({
                 rect: [0, y, 387, ROW_H - 2], r: 6,
                 fill: "#00000000",
@@ -169,7 +180,8 @@ function buildCanvas(items, stats) {
 
     // 底部说明与刷新
     nodes.push({
-        text: "共 " + items.length + " 条 · 滚轮查看 · 点击打开原文",
+        text: manual || !items.length ? "刷新间隔内沿用缓存"
+            : "共 " + items.length + " 条 · 滚轮查看 · 点击打开榜单或原文",
         at: [0, 294], size: 9.5, fill: "$dim"
     });
     nodes.push({
@@ -193,29 +205,30 @@ function refresh(input) {
     const shw = sources.hw || {};
 
     const groups = [
-        { name: CH1_NAME[ch1] || "百度", color: COLOR_BAIDU, status: s1.status, list: s1.status === "ready" ? parseBaidu(s1.text, ch1) : [] },
-        { name: "B站热门", color: COLOR_BILI, status: s2.status, list: s2.status === "ready" ? parseBili(s2.text) : [] }
+        { name: CH1_NAME[ch1] || "百度", color: COLOR_BAIDU, status: s1.status, list: s1.status === "ready" ? parseBaidu(s1.text, ch1) : null },
+        { name: "B站热门", color: COLOR_BILI, status: s2.status, list: s2.status === "ready" ? parseBili(s2.text) : null }
     ];
     if (settings.show_hw !== "off") {
-        groups.push({ name: "立创开源", color: COLOR_OSHW, status: shw.status, list: shw.status === "ready" ? parseOshwhub(shw.text) : [] });
+        groups.push({ name: "立创开源", color: COLOR_OSHW, status: shw.status, list: shw.status === "ready" ? parseOshwhub(shw.text) : null });
     }
 
     const stats = groups.map(g => ({
         name: g.name,
         color: g.color,
-        count: g.list.length,
-        state: g.status === "ready" ? "" : (g.status === "unconfigured" ? "未授权" : "不可用")
+        count: g.list?.length || 0,
+        state: g.list ? "" : (g.status === "unconfigured" ? "未授权" : "不可用")
     }));
 
-    const items = interleave(groups.map(g => g.list.map(it => ({ ...it, color: g.color }))));
+    const available = groups.some(g => g.list);
+    const items = interleave(groups.map(g => (g.list || []).map(it => ({ ...it, color: g.color }))));
 
     const out = {
         status: {
-            state: items.length ? "succeeded" : "offline",
+            state: available ? "succeeded" : "offline",
             label: "热点速览",
-            summary: "共 " + items.length + " 条"
+            summary: available ? "共 " + items.length + " 条" : "数据源暂不可用"
         },
-        canvas: buildCanvas(items, stats),
+        canvas: buildCanvas(items, stats, input.action?.id === "refresh"),
         storage: { noticeDay: storage.noticeDay || "" }
     };
 

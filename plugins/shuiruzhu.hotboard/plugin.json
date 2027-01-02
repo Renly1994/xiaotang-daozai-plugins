@@ -3,7 +3,7 @@
   "name": "热点速览",
   "titleAccent": "速览",
   "author": "shuiruzhu",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",

@@ -14,7 +14,7 @@
 不带输入（验证未授权 / 空数据分支）：
 
 ```text
-shuizhuzhu.hotboard v1.0.0 校验通过
+shuiruzhu.hotboard v1.0.0 校验通过
 能力自检
   status.page · 实验
   status.canvas · 实验
@@ -31,7 +31,7 @@ refresh 用时 16.26 ms
 带真实样本输入：
 
 ```text
-shuizhuzhu.hotboard v1.0.0 校验通过
+shuiruzhu.hotboard v1.0.0 校验通过
 refresh 用时 16.84 ms
 ```
 
@@ -40,6 +40,8 @@ refresh 用时 16.84 ms
 百度为 `top.baidu.com/board?tab=realtime`。
 
 ## 覆盖场景
+
+- 用 `node --test fixtures/test.cjs` 检查首尾点击位置、B 站接口返回 `-352`、正常空榜、未授权、刷新缓存提示和百度榜单跳转
 
 - 三路全部正常：32 条，状态 `succeeded`
 - 未授权：全部显示「未授权」，状态 `offline`
