@@ -456,3 +456,8 @@
 - 38A6:2F1A：狼蛛昆仑系列 2.4G 鼠标接收器。官方配置器同样标记为无线；独立实机 [昆仑 L5 #3384](https://github.com/wushuai0802/myfinder-device-battery/issues/3384) 与 [X5 mini #4836](https://github.com/wushuai0802/myfinder-device-battery/issues/4836) 报告均出现同一接收器 ID，因此采用共用名称，不推断具体型号。
 
 以上仅新增接收器识别，原 359 条不变。2915 为底座灯效接口，不加入无线鼠标接收器表。实际电量和充电协议未验证。
+## 1.5.51 新增证据
+
+- 373B:1040：CompX MAD 8K 2.4G 鼠标接收器。[岛仔反馈](https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-8310566808)、[独立 MAD R+ 实机记录](https://github.com/NasirA1991/atk-control/blob/main/docs/PROTOCOL.md)和[OpenBSD USB 实机枚举](https://marc.info/?l=openbsd-bugs&m=177303889827264)均指向相同 ID 的 MAD 8K 接收器。接收器可共用，暂不确认反馈中的具体配对鼠标型号。
+
+仅增加接收器识别记录，原有 361 条不变；不新增电量、充电协议，不宣称实机电量已支持。
