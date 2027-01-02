@@ -156,7 +156,7 @@ function calc(raw) {
     if (tk === "(") {
       p++;
       var inner = sum();
-      if (inner === null || inner === "div0" || inner === "overflow" || t[p] !== ")") return null;
+      if (inner === null || t[p] !== ")") return null;
       p++;
       return inner;
     }
@@ -243,22 +243,44 @@ function pretty(e) {
   return out.trim();
 }
 
-/* 把键盘输入规范化为内部算式：兼容 * / x − 全角符号与百分号后缀 */
+function isNumLike(c) {
+  return (c >= "0" && c <= "9") || c === "." || c === "%" || c === "e";
+}
+
+/* 把键盘输入规范化为内部算式：兼容 * / x − 全角符号与百分号后缀。
+ * 不删除数字之间的空格，不静默截断超长输入，逗号一律拒绝并提示。 */
 function normalizeInput(s) {
+  if (typeof s !== "string") return { expr: "", error: "算式有误" };
+  if (s.length > 80) return { expr: "", error: "算式过长" };
   var out = "";
+  var last = "";
+  var pendingSpace = false;
   for (var i = 0; i < s.length; i++) {
     var c = s.charAt(i);
-    if (c >= "0" && c <= "9") out += c;
-    else if (c === "." || c === "+" || c === "-" || c === "(" || c === ")" || c === "%") out += c;
-    else if (c === "*" || c === "x" || c === "X" || c === "×" || c === "＊") out += "×";
-    else if (c === "/" || c === "÷" || c === "／") out += "÷";
-    else if (c === "＋") out += "+";
-    else if (c === "－" || c === "−" || c === "—") out += "-";
-    else if (c === "％") out += "%";
-    else if (c === " " || c === "\t" || c === "," || c === "，") continue;
-    else return null;
+    if (c === "," || c === "，") return { expr: "", error: "不支持逗号" };
+    if (c === " " || c === "\t") {
+      if (out.length) pendingSpace = true;
+      continue;
+    }
+    var mapped = "";
+    if (c >= "0" && c <= "9") mapped = c;
+    else if (c === "." || c === "+" || c === "-" || c === "(" || c === ")" || c === "%") mapped = c;
+    else if (c === "e" || c === "E") mapped = "e";
+    else if (c === "*" || c === "x" || c === "X" || c === "×" || c === "＊") mapped = "×";
+    else if (c === "/" || c === "÷" || c === "／") mapped = "÷";
+    else if (c === "＋") mapped = "+";
+    else if (c === "－" || c === "−" || c === "—") mapped = "-";
+    else if (c === "％") mapped = "%";
+    else return { expr: "", error: "算式有误" };
+    if (pendingSpace && isNumLike(last) && isNumLike(mapped)) {
+      return { expr: "", error: "数字间不能有空格" };
+    }
+    pendingSpace = false;
+    out += mapped;
+    last = mapped;
   }
-  return out.slice(0, 80);
+  if (out.length > 80) return { expr: "", error: "算式过长" };
+  return { expr: out, error: "" };
 }
 
 /* 仅简单二元算式允许重复等号，避免 2*(3+4) 之后拼出 14+4) */
@@ -325,8 +347,14 @@ function press(st, id, settings, form) {
   if (id === "submit") {
     var raw = String((form && form.expr) || "").trim();
     if (!raw) return;
-    var norm = normalizeInput(raw);
-    var val = norm === null ? null : calc(norm);
+    var normRes = normalizeInput(raw);
+    if (normRes.error) {
+      st.error = normRes.error;
+      st.copy = null;
+      return;
+    }
+    var norm = normRes.expr;
+    var val = calc(norm);
     if (val === null) {
       st.error = "算式有误";
       st.copy = null;
