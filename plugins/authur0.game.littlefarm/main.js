@@ -703,6 +703,74 @@ function act(st, id, cfg, env, input, now) {
     return "选中「" + cr.n + "」· " + cr.tip + "（去牧场页点空田播种）";
   }
 
+  /* 商队订单的「去播种 / 去养殖」快捷入口：一键选中并跳转 */
+  if (id.indexOf("goto_crop_") === 0) {
+    var gcid = id.slice(10);
+    var gcr = byId(G.crops, gcid);
+    if (!gcr) return "未知作物";
+    st.sel_crop = gcid;
+    st.tab = "farm";
+    st.page = 0;
+    return "已选中「" + gcr.n + "」· 点空田就能播种";
+  }
+  if (id.indexOf("goto_animal_") === 0) {
+    var gaid = id.slice(12);
+    var gan = byId(G.animals, gaid);
+    if (!gan) return "未知动物";
+    st.tab = "shop";
+    st.shop_tab = "animal";
+    var gai = 0;
+    for (var gi = 0; gi < G.animals.length; gi++) if (G.animals[gi].id === gaid) { gai = gi; break; }
+    st.page = Math.floor(gai / 5);
+    return "已定位到「" + gan.n + "」· 点一下即可领养";
+  }
+
+  /* 一键种植：所有空田都种上当前选中作物 */
+  if (id === "plant_all") {
+    var paCrop = cropOf(st, G, st.sel_crop);
+    var paCnt = 0, paErr = "";
+    for (i = 0; i < cfg.plotsCap; i++) {
+      if (st.plots[i]) continue;
+      paErr = canPlant(st, cfg, env, paCrop);
+      if (paErr) break;
+      plant(st, cfg, env, i, now);
+      paCnt++;
+    }
+    if (!paCnt) return paErr || "没有空田可种";
+    addLog(st, "一键种植 " + paCnt + " 格「" + (paCrop ? paCrop.n : "作物") + "」", now);
+    return "一键种植 " + paCnt + " 格「" + (paCrop ? paCrop.n : "作物") + "」" + (paErr ? "（" + paErr + "，其余空田没种上）" : "");
+  }
+  /* 一键成熟：所有未熟田按格计费用水晶催熟（只变熟，不收获，收获仍由「一键收获」完成） */
+  if (id === "rush_all") {
+    var raMin = num(G.meta && G.meta.rush_minutes, 30);
+    var raNeed = 0, raCnt = 0;
+    for (i = 0; i < cfg.plotsCap; i++) {
+      var rap = st.plots[i];
+      if (!rap) continue;
+      var rae = plotEnd(rap, G, st, env, cfg);
+      if (rae <= now) continue;
+      raCnt++;
+      raNeed += Math.max(1, Math.ceil(Math.max(1, Math.ceil((rae - now) / 60000)) / raMin));
+    }
+    if (!raCnt) return "没有正在生长的作物";
+    if (st.crystals < raNeed) return "水晶不够：一键成熟 " + raCnt + " 格需要 " + raNeed + " 水晶，现有 " + fmt(st.crystals);
+    for (i = 0; i < cfg.plotsCap; i++) {
+      var rp = st.plots[i];
+      if (!rp) continue;
+      var rend = plotEnd(rp, G, st, env, cfg);
+      if (rend <= now) continue;
+      var rleft = Math.max(1, Math.ceil((rend - now) / 60000));
+      var rcost = Math.max(1, Math.ceil(rleft / raMin));
+      st.crystals -= rcost;
+      var rc = byId(G.crops, rp.crop);
+      var rg = rc ? rc.m * 60000 * (rp.gm || 1) : (rend - rp.at);
+      st.plots[i].at = now - rg;
+    }
+    addLog(st, "一键成熟 " + raCnt + " 格，花 " + raNeed + " 水晶", now);
+    checkAch(st, cfg, now);
+    return "一键成熟 " + raCnt + " 格（-" + raNeed + " 水晶） · 现在可以点「一键收获」";
+  }
+
   /* 田地：空则播种，熟则收获，未熟则可用水晶催熟 */
   if (id.indexOf("plot_") === 0) {
     var idx = num(id.slice(5), -1);
@@ -1199,7 +1267,29 @@ function drawFarm(st, cfg, env, now) {
     p = st.plots[i];
     if (p && plotEnd(p, G, st, env, cfg) <= now) readyN++;
   }
-  text("田地 " + cfg.plotsCap + " 格 · 成熟 " + readyN + " · 点空田播种 / 点熟田收获 / 点未熟田用水晶催熟", 8, 120, 9, P.muted);
+  /* 田地快捷按钮：一键种植（空田种当前选中作物）/ 一键成熟（未熟田用水晶催熟，只变熟不收获；显示 水晶现有/需要） */
+  var qEmptyN = 0, qGrowN = 0, qRushNeed = 0, qCrop = byId(G.crops, st.sel_crop) || G.crops[0];
+  var qRushMin = num(G.meta && G.meta.rush_minutes, 30);
+  for (i = 0; i < cfg.plotsCap; i++) {
+    var qp = st.plots[i];
+    if (!qp) { qEmptyN++; continue; }
+    var qEnd = plotEnd(qp, G, st, env, cfg);
+    if (qEnd > now) {
+      qGrowN++;
+      qRushNeed += Math.max(1, Math.ceil(Math.max(1, Math.ceil((qEnd - now) / 60000)) / qRushMin));
+    }
+  }
+  text("田地 " + cfg.plotsCap + " 格 · 成熟 " + readyN, 8, 120, 9, P.muted);
+  var qbY = 109, qbH = 15;
+  var qOkPlant = qEmptyN > 0 && !canPlant(st, cfg, env, qCrop);
+  rect(227, qbY, 64, qbH, qOkPlant ? P.accent : P.track, { r: 4 });
+  text("一键种植", 259, qbY + 11, 9, qOkPlant ? "#FFFFFF" : P.muted, { align: "center", weight: 700 });
+  if (qOkPlant) hit(227, qbY, 64, qbH, "plant_all", "一键把 " + qEmptyN + " 块空田种上「" + qCrop.n + "」");
+  var qOkRush = qGrowN > 0 && st.crystals >= qRushNeed;
+  rect(295, qbY, 84, qbH, qOkRush ? P.accent : P.track, { r: 4 });
+  var qRushTxt = "一键成熟 " + fmt(st.crystals) + "/" + fmt(qRushNeed);
+  text(qRushTxt, 337, qbY + 11, 9, qOkRush ? "#FFFFFF" : (qGrowN > 0 ? P.warn : P.muted), { align: "center", weight: 700 });
+  if (qOkRush) hit(295, qbY, 84, qbH, "rush_all", "催熟 " + qGrowN + " 格，需 " + qRushNeed + " 水晶");
   for (i = 0; i < G.meta.max_plots; i++) {
     x = 8 + i * 62; y = 126;
     var open = i < cfg.plotsCap;
@@ -1434,8 +1524,11 @@ function drawOrders(st, cfg, env, now) {
     text("仓库 " + have + "/" + o.qty + " · " + (o.expire > now ? "剩 " + Math.ceil((o.expire - now) / 60000) + " 分" : "已过期"),
          48, y + 27, 9, ok ? P.accent : P.muted);
     text("×" + o.mult.toFixed(1) + " 溢价 · +" + o.xp + " 经验" + (o.crystal ? " · +1 水晶" : ""), 48, y + 38, 9, P.muted);
-    text("+" + fmt(o.reward) + " 金", W - 74, y + 18, 11, P.gold, { align: "right", weight: 700 });
-    btn(W - 70, y + 22, 56, 18, ok ? "交付" : "备货中", "deliver_" + (ostart + i), "", ok);
+    var isAnimalOrder = o.key.indexOf("ap_") === 0;
+    var goId = (isAnimalOrder ? "goto_animal_" : "goto_crop_") + (isAnimalOrder ? o.key.slice(3) : o.key);
+    text("+" + fmt(o.reward) + " 金", W - 108, y + 18, 11, P.gold, { align: "right", weight: 700 });
+    btn(W - 104, y + 22, 46, 18, isAnimalOrder ? "去养殖" : "去播种", goId, "", true);
+    btn(W - 54, y + 22, 46, 18, ok ? "交付" : "备货中", "deliver_" + (ostart + i), "", ok);
   }
   pager(st, st.orders.length, oper, 290);
 }
